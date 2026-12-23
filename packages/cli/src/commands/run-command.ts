@@ -1,4 +1,4 @@
-import { EXIT_FAILED, EXIT_OK, EXIT_USAGE, parsePairs } from '../cli-app.js';
+import { EXIT_FAILED, EXIT_USAGE, followRun, parsePairs } from '../cli-app.js';
 import type { Command, CommandArgs, CommandContext } from '../cli-app.js';
 import type { ProgressLevel } from '../progress-renderer.js';
 
@@ -15,7 +15,8 @@ export class RunCommand implements Command {
     verbose: { type: 'boolean', short: 'v' },
   } as const;
 
-  public async execute(args: CommandArgs, { engine, formatter, progress, out }: CommandContext): Promise<number> {
+  public async execute(args: CommandArgs, context: CommandContext): Promise<number> {
+    const { engine, formatter, out } = context;
     const [path, ...extra] = args.positionals;
     const inputs = parsePairs(args.values['input'], 'input');
     const repos = parsePairs(args.values['repo'], 'repo');
@@ -38,9 +39,6 @@ export class RunCommand implements Command {
       return EXIT_FAILED;
     }
     const level: ProgressLevel = quiet ? 'quiet' : verbose ? 'verbose' : 'default';
-    const detach = progress.attach(started.handle, level);
-    const run = await started.handle.done;
-    detach();
-    return run.status === 'succeeded' ? EXIT_OK : EXIT_FAILED;
+    return followRun(started.handle, level, context);
   }
 }

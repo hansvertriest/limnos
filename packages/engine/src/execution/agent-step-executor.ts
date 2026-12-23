@@ -1,7 +1,7 @@
 /**
  * @mechanic agent-step-executor
  * @responsibility Run an agent step as one fresh Agent SDK session.
- * @hides A step-executor (Adapter over the Agent SDK `query()`). Hides the SDK: building the system prompt from the instructions file, composing the task message from the prompt, the context paths, the output dir and the repo folders, permissionMode acceptEdits with the tools allowlist, model and maxTurns, mapping SDK messages to sink entries, and reading cost, tokens and the final message from the result.
+ * @hides A step-executor (Adapter over the Agent SDK `query()`). Hides the SDK: building the system prompt from the instructions file, composing the task message from the prompt, the context paths, the output dir and the repo folders, permissionMode acceptEdits with the tools allowlist, model and maxTurns, mapping SDK messages to sink entries, reading cost, tokens and the final message from the result, and aborting the session when the run is cancelled.
  * @interface step-invocation + sink → step-result (final message becomes the summary).
  * @dependsOn step-executor, step-invocation, step-result
  * @rejected Calling the SDK from the step-runner: SDK types would leak into the lifecycle and tests would need a live model.
@@ -12,6 +12,7 @@ import { readFile } from 'node:fs/promises';
 import { query as sdkQuery } from '@anthropic-ai/claude-agent-sdk';
 import type { Options, PermissionMode, SDKMessage, SDKResultMessage } from '@anthropic-ai/claude-agent-sdk';
 import type { TokenUsage } from '../run/step-run.js';
+import { CANCELLED_ERROR } from './step-executor.js';
 import type { ExecutionSink, StepExecutor } from './step-executor.js';
 import type { AgentInvocation, StepInvocation } from './step-invocation.js';
 import type { StepResult } from './step-result.js';
@@ -29,20 +30,37 @@ export class AgentStepExecutor implements StepExecutor {
     private readonly baseEnv: Readonly<Record<string, string | undefined>> = process.env,
   ) {}
 
-  public async execute(invocation: StepInvocation, sink: ExecutionSink): Promise<StepResult> {
+  public async execute(invocation: StepInvocation, sink: ExecutionSink, signal?: AbortSignal): Promise<StepResult> {
     if (invocation.kind !== 'agent') {
       return { ok: false, error: `the agent executor can't run a ${invocation.kind} step`, durationMs: 0 };
     }
+    if (signal?.aborted === true) {
+      return { ok: false, error: CANCELLED_ERROR, durationMs: 0 };
+    }
     const started = Date.now();
+    const abort = new AbortController();
+    const onAbort = (): void => abort.abort();
+    signal?.addEventListener('abort', onAbort, { once: true });
+    try {
+      return await this.session(invocation, sink, abort, started);
+    } finally {
+      signal?.removeEventListener('abort', onAbort);
+    }
+  }
+
+  private async session(invocation: AgentInvocation, sink: ExecutionSink, abort: AbortController, started: number): Promise<StepResult> {
     let options: Options;
     try {
-      options = await this.options(invocation);
+      options = { ...await this.options(invocation), abortController: abort };
     } catch (error) {
       return { ok: false, error: `could not read the instructions: ${messageOf(error)}`, durationMs: Date.now() - started };
     }
     let result: SDKResultMessage | undefined;
     try {
       for await (const message of this.query({ prompt: taskMessage(invocation), options })) {
+        if (abort.signal.aborted) {
+          break;
+        }
         if (message.type === 'result') {
           result = message;
         } else {
@@ -50,7 +68,13 @@ export class AgentStepExecutor implements StepExecutor {
         }
       }
     } catch (error) {
+      if (abort.signal.aborted) {
+        return { ok: false, error: CANCELLED_ERROR, durationMs: Date.now() - started, ...result !== undefined ? usage(result) : {} };
+      }
       return { ok: false, error: `the agent session failed: ${messageOf(error)}`, durationMs: Date.now() - started, ...result !== undefined ? usage(result) : {} };
+    }
+    if (abort.signal.aborted) {
+      return { ok: false, error: CANCELLED_ERROR, durationMs: Date.now() - started, ...result !== undefined ? usage(result) : {} };
     }
     if (result === undefined) {
       return { ok: false, error: 'the agent session ended without a result', durationMs: Date.now() - started };

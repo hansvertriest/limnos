@@ -2,7 +2,7 @@
  * @mechanic step-executor
  * @responsibility Define how one resolved step is executed, independent of its kind.
  * @hides A Strategy interface plus a registry (Factory) by step kind. Hides which executor runs a kind; the step-runner never branches on kind.
- * @interface execute(step-invocation, sink) → step-result, where sink receives message and log entries as they happen. Registry: executorFor(kind) → executor or an error.
+ * @interface execute(step-invocation, sink, abort signal?) → step-result, where sink receives message and log entries as they happen; an aborted signal stops the step and fails it as cancelled. Registry: executorFor(kind) → executor or an error.
  * @dependsOn step-invocation, step-result, engine-event
  * @rejected A switch on kind inside the runner: every new kind (later: loop, checks) edits the runner.
  */
@@ -16,9 +16,13 @@ export interface ExecutionSink {
   message(role: 'assistant' | 'tool', text: string): void;
 }
 
+/** The error of a step that was stopped because its run was cancelled. */
+export const CANCELLED_ERROR = 'cancelled';
+
 /** Runs one kind of step (Strategy). Sees only the invocation and the sink (r6). */
 export interface StepExecutor {
-  execute(invocation: StepInvocation, sink: ExecutionSink): Promise<StepResult>;
+  /** When `signal` aborts, the executor stops the step and resolves to a failed result with {@link CANCELLED_ERROR}. */
+  execute(invocation: StepInvocation, sink: ExecutionSink, signal?: AbortSignal): Promise<StepResult>;
 }
 
 export type ExecutableKind = StepInvocation['kind'];

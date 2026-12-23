@@ -13,6 +13,7 @@ import { forNode } from '../execution/execution-scope.js';
 import type { ExecutionScope } from '../execution/execution-scope.js';
 import type { Fingerprint, FingerprintComponent } from '../fingerprint/fingerprint.js';
 import type { Fingerprinter } from '../fingerprint/fingerprinter.js';
+import { CANCELLED_ERROR } from '../execution/step-executor.js';
 import type { ExecutionSink, ExecutorRegistry } from '../execution/step-executor.js';
 import type { StepInvocation } from '../execution/step-invocation.js';
 import type { StepResult } from '../execution/step-result.js';
@@ -37,6 +38,8 @@ export interface NodeRequest {
   /** Pipeline-level settings the step inherits. */
   readonly pipeline: Pick<Pipeline, 'defaults' | 'env'>;
   readonly order: number;
+  /** Aborts when the run is cancelled: the executor stops the step and it fails as cancelled. */
+  readonly signal?: AbortSignal;
 }
 
 /** A reused node, and a warning when it would not resolve the same now. */
@@ -83,7 +86,10 @@ export class StepRunner {
       const dirs = await this.store.nodeDirs(runId, path);
       const invocation = await this.invocation(request, path, dirs);
       fingerprint = await this.fingerprints.fingerprint({ step, invocation, inputs: scope.inputs, runId, runDir: this.store.runDir(runId) });
-      result = await found.executor.execute(invocation, this.sink(runId, path));
+      if (request.signal?.aborted === true) {
+        throw new StepFailure(CANCELLED_ERROR);
+      }
+      result = await found.executor.execute(invocation, this.sink(runId, path), request.signal);
       if (!result.ok) {
         throw new StepFailure(result.error ?? 'the step failed', result);
       }

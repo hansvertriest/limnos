@@ -39,6 +39,8 @@ export interface StackRequest {
   readonly order: number;
   /** In a rerun: the nodes to reuse. With the stack itself among them, the whole stack is reused. */
   readonly reused?: ReusedNodes;
+  /** Aborts when the run is cancelled; handed to every sub-step. */
+  readonly signal?: AbortSignal;
 }
 
 export interface StackResult {
@@ -231,6 +233,7 @@ export class StackRunner {
         }
         const stepRun = await this.steps.run({
           step: sub, node: { ...sliceNode, subStep: sub.id }, scope, workspace: sliceWorkspace, pipeline, order: node?.order ?? request.order,
+          ...request.signal !== undefined ? { signal: request.signal } : {},
         });
         runs.push(stepRun);
         if (stepRun.status !== 'succeeded') {

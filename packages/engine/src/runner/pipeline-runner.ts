@@ -1,8 +1,8 @@
 /**
  * @mechanic pipeline-runner
- * @responsibility Own a run from creation to its final status: walk the steps in order, stop on failure, stop after `to`, and skip reused nodes.
+ * @responsibility Own a run from creation to its final status: walk the steps in order, stop on failure, stop after `to`, stop when cancelled, and skip reused nodes.
  * @hides A service. Hides run creation (store, snapshot, workspace, journal), dispatching each top-level step to step-runner or stack-runner, applying a rerun plan (record parent and from, snapshot from the right root, restore branches, reuse the nodes before the point and collect their warnings), the growing execution scope, run status transitions, skipped nodes and totals (reused nodes cost nothing).
- * @interface create(pipeline, bound request, { to, rerun? }) → a prepared run (run id) whose execute() walks it and resolves to the final run. Creation and execution are split so a client can subscribe before the first event.
+ * @interface create(pipeline, bound request, { to, rerun? }) → a prepared run (run id) whose execute(abort signal?) walks it and resolves to the final run; an aborted signal stops the current step and fails the run as cancelled. Creation and execution are split so a client can subscribe before the first event.
  * @dependsOn step-runner, stack-runner, run-workspace, run-store, event-bus, event-journal, execution-scope, run, input-binder, step-path-codec, rerun-plan
  * @rejected Making reruns a separate runner: two walkers that drift. A rerun is a normal run with a plan of reused nodes.
  */
@@ -40,9 +40,16 @@ export interface RerunOptions {
 /** A run that exists on disk and has not started executing yet. */
 export interface PreparedRun {
   readonly runId: string;
-  /** Walks the run and resolves to its final record; never rejects for a failed step. */
-  execute(): Promise<Run>;
+  /**
+   * Walks the run and resolves to its final record; never rejects for a failed step. When `signal`
+   * aborts, the current step is stopped and fails as cancelled, the rest is skipped and the run
+   * fails with {@link RUN_CANCELLED_ERROR}.
+   */
+  execute(signal?: AbortSignal): Promise<Run>;
 }
+
+/** The error of a run that was cancelled. */
+export const RUN_CANCELLED_ERROR = 'the run was cancelled';
 
 export class PipelineRunner {
   constructor(
@@ -89,10 +96,10 @@ export class PipelineRunner {
     for (const stepRun of pending) {
       await this.store.writeStepRun(runId, stepRun);
     }
-    return { runId, execute: () => this.execute(pipeline, run, workspace, pending, options) };
+    return { runId, execute: signal => this.execute(pipeline, run, workspace, pending, options, signal) };
   }
 
-  private async execute(pipeline: Pipeline, created: Run, workspace: RunWorkspace, pending: StepRun[], options: RunOptions): Promise<Run> {
+  private async execute(pipeline: Pipeline, created: Run, workspace: RunWorkspace, pending: StepRun[], options: RunOptions, signal?: AbortSignal): Promise<Run> {
     const runId = created.id;
     const detach = this.journal.attach(runId);
     const started = Date.parse(created.startedAt);
@@ -116,15 +123,20 @@ export class PipelineRunner {
         if (step === undefined) {
           break;
         }
+        if (cancelled(signal)) {
+          failure = { error: RUN_CANCELLED_ERROR };
+          break;
+        }
+        const cancel = signal !== undefined ? { signal } : {};
         const parentNode = reused?.nodes.get(step.id);
         let result: { stepRun: StepRun; outputs: NodeOutputs; warnings: readonly string[] };
         if (step.kind === 'stack') {
-          result = await this.stacks.run({ stack: step, scope, workspace, pipeline, order: next, ...reused !== undefined ? { reused } : {} });
+          result = await this.stacks.run({ stack: step, scope, workspace, pipeline, order: next, ...reused !== undefined ? { reused } : {}, ...cancel });
         } else if (reused !== undefined && parentNode !== undefined) {
           const { stepRun, warning } = await this.steps.reuse({ step, node: { step: step.id }, scope, workspace, pipeline, order: next }, parentNode, reused.parent);
           result = { stepRun, outputs: stepRun.outputs, warnings: warning !== undefined ? [warning] : [] };
         } else {
-          const stepRun = await this.steps.run({ step, node: { step: step.id }, scope, workspace, pipeline, order: next });
+          const stepRun = await this.steps.run({ step, node: { step: step.id }, scope, workspace, pipeline, order: next, ...cancel });
           result = { stepRun, outputs: stepRun.outputs, warnings: [] };
         }
         const { stepRun, outputs } = result;
@@ -134,7 +146,7 @@ export class PipelineRunner {
         }
         run = addTotals(run, stepRun);
         if (stepRun.status !== 'succeeded' && stepRun.status !== 'reused') {
-          failure = { error: stepRun.error ?? 'the step failed', path: stepRun.path };
+          failure = { error: cancelled(signal) ? RUN_CANCELLED_ERROR : stepRun.error ?? 'the step failed', path: stepRun.path };
         }
         scope = withOutputs(scope, step.id, outputs);
         if (step.id === options.to) {
@@ -147,7 +159,7 @@ export class PipelineRunner {
       }
       return await this.finish(run, started, failure);
     } catch (error) {
-      return await this.finish(run, started, { error: message(error) });
+      return await this.finish(run, started, { error: cancelled(signal) ? RUN_CANCELLED_ERROR : message(error) });
     } finally {
       detach();
     }
@@ -184,6 +196,11 @@ function addTotals(run: Run, stepRun: StepRun): Run {
     costUsd: run.costUsd + (stepRun.costUsd ?? 0),
     tokens: { input: run.tokens.input + (stepRun.tokens?.input ?? 0), output: run.tokens.output + (stepRun.tokens?.output ?? 0) },
   };
+}
+
+/** A function, not an inline check, so TypeScript doesn't narrow `aborted` across awaits. */
+function cancelled(signal: AbortSignal | undefined): boolean {
+  return signal?.aborted === true;
 }
 
 function message(error: unknown): string {

@@ -69,6 +69,7 @@ describe('AgentStepExecutor options', () => {
       model: 'claude-haiku-4-5',
       maxTurns: 5,
       env: { PATH: '/bin', STEP: 'yes', CLAUDE_AGENT_SDK_CLIENT_APP: 'limnos/0.0.0' },
+      abortController: expect.any(AbortController) as AbortController,
     });
   });
 
@@ -187,5 +188,35 @@ describe('AgentStepExecutor results', () => {
   it('refuses a command invocation', async () => {
     const command = { kind: 'command', command: 'ls', cwd: dir, env: {}, outputDir: dir, repoDirs: {}, context: [] } as const;
     expect((await new AgentStepExecutor(fakeQuery(() => scriptedSession('x')), {}).execute(command, sink)).ok).toBe(false);
+  });
+});
+
+describe('AgentStepExecutor cancel', () => {
+  it('aborts the session when the signal aborts and fails the step as cancelled', async () => {
+    const cancel = new AbortController();
+    const query: QueryFunction = params => {
+      calls.push(params);
+      return (async function* (): AsyncGenerator<SDKMessage> {
+        yield assistant({ type: 'text', text: 'Working.' });
+        cancel.abort();
+        // The SDK ends the session with an error once its abort controller fires.
+        await Promise.resolve();
+        if (params.options.abortController?.signal.aborted === true) {
+          throw new Error('Operation aborted');
+        }
+        yield* scriptedSession('done');
+      })();
+    };
+    const outcome = await new AgentStepExecutor(query, {}).execute(invocation(), sink, cancel.signal);
+    expect(outcome).toMatchObject({ ok: false, error: 'cancelled' });
+    expect(calls[0]?.options.abortController?.signal.aborted).toBe(true);
+  });
+
+  it('does not start a session when the run was already cancelled', async () => {
+    const cancel = new AbortController();
+    cancel.abort();
+    const outcome = await new AgentStepExecutor(fakeQuery(() => scriptedSession('done')), {}).execute(invocation(), sink, cancel.signal);
+    expect(outcome).toMatchObject({ ok: false, error: 'cancelled' });
+    expect(calls).toHaveLength(0);
   });
 });

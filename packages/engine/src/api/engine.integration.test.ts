@@ -140,6 +140,28 @@ describe('a command-only run over two repos', () => {
     expect(steps).toEqual([['write-a', 'succeeded', 0], ['list', 'succeeded', 0], ['write-b', 'failed', 4], ['check', 'skipped', undefined]]);
   });
 
+  it('cancels: stops the running command, fails the step and the run, skips the rest and never leaves `running`', async () => {
+    const yaml = await readFile(join(fixtures, 'pipelines/command-demo.yaml'), 'utf8');
+    await writeFile(join(root.dir, 'project/pipelines/slow.yaml'), yaml
+      .replace('name: command-demo', 'name: slow')
+      .replace('run: ls {{repos.a.path}} {{repos.b.path}} > files.txt', 'run: echo listing && sleep 30 && ls > files.txt'));
+    const handle = await start({ pipeline: 'pipelines/slow.yaml' });
+    handle.subscribe(event => {
+      if (event.type === 'Log' && event.path === 'list') {
+        handle.cancel();
+      }
+    });
+    const run = await handle.done;
+    expect(run).toMatchObject({ status: 'failed', error: 'the run was cancelled' });
+    expect(run.durationMs).toBeLessThan(10_000);
+    const details = await engine.getRun(run.id);
+    expect(details?.run.status).toBe('failed');
+    expect(details?.steps.map(s => `${s.path} ${s.status}${s.error !== undefined ? ` (${s.error})` : ''}`)).toEqual([
+      'write-a succeeded', 'list failed (cancelled)', 'write-b skipped', 'check skipped',
+    ]);
+    handle.cancel();
+  });
+
   it('rejects a bad request before creating anything', async () => {
     const result = await engine.startRun({ pipeline: 'pipelines/command-demo.yaml', repos: { a }, to: 'nope' });
     expect(result.ok ? [] : result.errors.map(e => [e.code, e.path])).toEqual([['unknown-step', 'to'], ['missing-repo', 'repos.b']]);

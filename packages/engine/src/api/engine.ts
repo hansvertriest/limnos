@@ -2,7 +2,7 @@
  * @mechanic engine-api
  * @responsibility Be the engine's whole public surface: one facade object plus the exported types.
  * @hides A Facade and composition root (Factory: `createEngine(config)`). Hides every internal class and how they're wired; nothing else is exported from the package except step-path-codec and the entity types.
- * @interface createEngine(engine-config) → Engine { loadPipeline(path) → pipeline | validation-error[]; startRun(run-request) → RunHandle | validation-error[]; rerun(rerun request) → RunHandle | validation-error[]; listRuns(filter) → summaries; getRun(id) → run + step-runs; getStep(id, step-path) → step-run; getNodes(id, step-path) → the step-runs at or under it; readOutput(id, step-path, name); readTranscript(id, step-path); getRefs(id, repo?); subscribe(listener, filter) }. RunHandle { runId, subscribe(listener), done → run }. Request errors come back as validation errors before a run is created.
+ * @interface createEngine(engine-config) → Engine { loadPipeline(path) → pipeline | validation-error[]; startRun(run-request) → RunHandle | validation-error[]; rerun(rerun request) → RunHandle | validation-error[]; listRuns(filter) → summaries; getRun(id) → run + step-runs; getStep(id, step-path) → step-run; getNodes(id, step-path) → the step-runs at or under it; readOutput(id, step-path, name); readTranscript(id, step-path); getRefs(id, repo?); subscribe(listener, filter) }. RunHandle { runId, subscribe(listener), cancel(), done → run }. Request errors come back as validation errors before a run is created.
  * @dependsOn pipeline-loader, pipeline-validator, template-engine, input-binder, pipeline-runner, rerun-planner, step-runner, stack-runner, run-workspace, run-store, event-bus, event-journal, git-client, step-executor, agent-step-executor, command-step-executor, context-resolver, output-collector, fingerprinter, step-path-codec, engine-config, pipeline, run, step-run, refs, engine-event, validation-error, run-request, step-path
  * @rejected Exporting the classes for clients to compose: every client then depends on internals and can't survive a refactor.
  * @invariant Returns plain data or handles, never formatted text.
@@ -58,6 +58,12 @@ export interface RunHandle {
   readonly runId: string;
   /** Receives every event of the run, including those published before subscribing. */
   subscribe(listener: EventListener): () => void;
+  /**
+   * Stops the run: the current step is stopped (agent session aborted, command killed) and fails
+   * as cancelled, later steps are skipped, and the run ends `failed` with the error
+   * `the run was cancelled`. `done` still resolves; calling it again does nothing.
+   */
+  cancel(): void;
   /** Resolves to the final run, succeeded or failed. */
   readonly done: Promise<Run>;
 }
@@ -101,6 +107,7 @@ class LiveRunHandle implements RunHandle {
   private readonly seen: EngineEvent[] = [];
   private readonly listeners = new Set<EventListener>();
   private readonly stop: () => void;
+  private readonly abort = new AbortController();
   public done: Promise<Run> = Promise.resolve(undefined as unknown as Run);
 
   constructor(public readonly runId: string, events: EventSource) {
@@ -112,9 +119,13 @@ class LiveRunHandle implements RunHandle {
     }, { runId });
   }
 
-  public start(done: Promise<Run>): this {
-    this.done = done.finally(() => this.stop());
+  public start(execute: (signal: AbortSignal) => Promise<Run>): this {
+    this.done = execute(this.abort.signal).finally(() => this.stop());
     return this;
+  }
+
+  public cancel(): void {
+    this.abort.abort();
   }
 
   public subscribe(listener: EventListener): () => void {
@@ -167,7 +178,7 @@ class LimnosEngine implements Engine {
     }
     const prepared = await this.runner.create(pipeline, bound.value, request.to !== undefined ? { to: request.to } : {});
     const handle = new LiveRunHandle(prepared.runId, this.bus);
-    return { ok: true, handle: handle.start(prepared.execute()) };
+    return { ok: true, handle: handle.start(signal => prepared.execute(signal)) };
   }
 
   public async rerun(request: RerunRequest): Promise<StartResult> {
@@ -190,7 +201,7 @@ class LimnosEngine implements Engine {
       rerun: { plan, pipelineRoot, pipelineFile },
     });
     const handle = new LiveRunHandle(prepared.runId, this.bus);
-    return { ok: true, handle: handle.start(prepared.execute()) };
+    return { ok: true, handle: handle.start(signal => prepared.execute(signal)) };
   }
 
   public listRuns(filter?: RunFilter): Promise<RunSummary[]> {

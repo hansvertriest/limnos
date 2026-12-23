@@ -42,6 +42,30 @@ describe('CommandStepExecutor', () => {
     expect(result).toMatchObject({ ok: false, exitCode: 3, error: 'the command exited with code 3' });
   });
 
+  it('kills the command and everything it started when the signal aborts', async () => {
+    const cancel = new AbortController();
+    const running = new CommandStepExecutor().execute(invocation('echo started; sleep 30 & wait; echo never > after.txt'), {
+      log: (stream, text) => {
+        logs.push([stream, text]);
+        if (text.includes('started')) {
+          cancel.abort();
+        }
+      },
+      message: () => undefined,
+    }, cancel.signal);
+    const result = await running;
+    expect(result).toMatchObject({ ok: false, error: 'cancelled' });
+    expect(result.durationMs).toBeLessThan(10_000);
+    await expect(readFile(join(dir, 'after.txt'), 'utf8')).rejects.toThrow();
+  });
+
+  it('does not start a command when the run was already cancelled', async () => {
+    const cancel = new AbortController();
+    cancel.abort();
+    expect(await new CommandStepExecutor().execute(invocation('echo x > x.txt'), sink, cancel.signal)).toMatchObject({ ok: false, error: 'cancelled' });
+    await expect(readFile(join(dir, 'x.txt'), 'utf8')).rejects.toThrow();
+  });
+
   it('refuses an agent invocation', async () => {
     const agent = { ...invocation('x'), kind: 'agent', prompt: 'p', permissionMode: 'acceptEdits', outputs: [] } as const;
     expect((await new CommandStepExecutor().execute(agent, sink)).ok).toBe(false);

@@ -1,12 +1,12 @@
 // `limnos run`, `list` and `show` against the real engine on throwaway git repos.
 import { execFileSync } from 'node:child_process';
-import { copyFile, mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createEngine } from '@limnos/engine';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { CliApp, EXIT_FAILED, EXIT_OK, EXIT_USAGE } from '../cli-app.js';
+import { CliApp, EXIT_FAILED, EXIT_INTERRUPTED, EXIT_OK, EXIT_USAGE } from '../cli-app.js';
 import { ListCommand } from './list-command.js';
 import { RerunCommand } from './rerun-command.js';
 import { RunCommand } from './run-command.js';
@@ -83,6 +83,41 @@ describe('limnos run, list and show', () => {
     expect(transcript.out).toContain(`--- stdout\nhi from ${id}`);
     const showJson = JSON.parse((await cli('show', id, '--json')).out) as { run: { id: string }; steps: unknown[]; refs: Record<string, unknown> };
     expect([showJson.run.id, showJson.steps.length, Object.keys(showJson.refs)]).toEqual([id, 4, ['a', 'b']]);
+  });
+
+  it('cancels the run on Ctrl-C: the step and the run end failed, and the exit code is 130', async () => {
+    const yaml = await readFile(join(root, 'pipelines/command-demo.yaml'), 'utf8');
+    await writeFile(join(root, 'pipelines/slow.yaml'), yaml.replace('name: command-demo', 'name: slow').replace('run: ls {{repos.a.path}}', 'run: sleep 30 && ls {{repos.a.path}}'));
+    let interrupt: () => void = () => undefined;
+    let listening = 0;
+    let out = '';
+    const app = new CliApp([new RunCommand(), new ShowCommand()], {
+      cwd: root,
+      out: t => {
+        out += `${t}\n`;
+        if (t.includes('list')) {
+          setTimeout(() => interrupt(), 50);
+        }
+      },
+      err: t => (out += `${t}\n`),
+      interrupts: listener => {
+        interrupt = listener;
+        listening++;
+        return () => {
+          listening--;
+        };
+      },
+    });
+    const code = await app.main(['run', 'pipelines/slow.yaml', '--repo', 'a=a', '--repo', 'b=b']);
+    expect(code).toBe(EXIT_INTERRUPTED);
+    expect(listening).toBe(0);
+    expect(out).toContain('limnos: cancelling');
+    expect(out).toContain('the run was cancelled');
+    const id = /^run (\S+)/.exec(out)?.[1] ?? '';
+    const show = await cli('show', id, '--json');
+    const details = JSON.parse(show.out) as { run: { status: string }; steps: { path: string; status: string }[] };
+    expect(details.run.status).toBe('failed');
+    expect(details.steps.map(s => `${s.path} ${s.status}`)).toEqual(['write-a succeeded', 'list failed', 'write-b skipped', 'check skipped']);
   });
 
   it('stops after --to and fails clearly on bad requests', async () => {
