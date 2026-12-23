@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { NodeFileSystem } from '../config/engine-config.js';
 import { PipelineLoader } from '../loader/pipeline-loader.js';
 import { RUN_FORMAT_VERSION } from '../run/run.js';
+import type { Refs } from '../run/refs.js';
 import type { Run } from '../run/run.js';
 import type { StepRun } from '../run/step-run.js';
 import type { RerunRequest } from '../run/run-request.js';
@@ -35,7 +36,7 @@ function node(path: string, kind: StepRun['kind'], order: number, extra: Partial
 }
 
 /** A finished parent run: prepare commits in a, three slices, then report. */
-async function parentRun(overrides: { nodes?: (nodes: StepRun[]) => StepRun[] } = {}): Promise<void> {
+async function parentRun(overrides: { nodes?: (nodes: StepRun[]) => StepRun[]; slices?: unknown[]; refs?: Refs } = {}): Promise<void> {
   const run: Run = {
     formatVersion: RUN_FORMAT_VERSION, id: PARENT, pipeline: 'stack-demo', pipelineFile: join(project, 'pipelines/stack-demo.yaml'),
     inputs: {},
@@ -46,7 +47,7 @@ async function parentRun(overrides: { nodes?: (nodes: StepRun[]) => StepRun[] } 
     status: 'succeeded', startedAt: '2026-12-23T12:00:00Z', costUsd: 0, tokens: { input: 0, output: 0 }, warnings: [],
   };
   await store.writeRun(run);
-  const slices = await store.writeOutputFile(PARENT, 'slice', 'slices.json', JSON.stringify({ slices: SLICES }));
+  const slices = await store.writeOutputFile(PARENT, 'slice', 'slices.json', JSON.stringify({ slices: overrides.slices ?? SLICES }));
   let nodes = [
     node('prepare', 'command', 0, { commits: { a: 'a1' } }),
     node('slice', 'agent', 1, { outputs: { slices } }),
@@ -64,7 +65,7 @@ async function parentRun(overrides: { nodes?: (nodes: StepRun[]) => StepRun[] } 
     await store.writeStepRun(PARENT, n);
   }
   const branch = (key: string) => `limnos/${PARENT}/${key}`;
-  await store.writeRefs(PARENT, {
+  await store.writeRefs(PARENT, overrides.refs ?? {
     a: { branch: branch('run'), sha: 'a1', slices: { '01-model': { branch: branch('01-model'), sha: 'a2' }, '02-api': { branch: branch('02-api'), sha: 'a4' } } },
     b: { branch: branch('run'), sha: 'b0', slices: { '02-api': { branch: branch('02-api'), sha: 'b1' }, '03-ui': { branch: branch('03-ui'), sha: 'b2' } } },
   });
@@ -119,6 +120,35 @@ describe('RerunPlanner: the point', () => {
       b: { sha: 'b0', slices: [] },
     });
     expect(p.repos.map(r => `${r.name} ${r.path} ${r.baseSha}`)).toEqual(['a /repos/a a0', 'b /repos/b b0']);
+  });
+
+  it('keeps three-digit slice keys of a list of 100 slices', async () => {
+    const slices = Array.from({ length: 100 }, (_, i) => ({ id: `s${i + 1}`, title: `S${i + 1}`, description: '', repos: ['a'] }));
+    const key = (i: number) => `${String(i).padStart(3, '0')}-s${i}`;
+    const branch = (name: string) => `limnos/${PARENT}/${name}`;
+    await parentRun({
+      slices,
+      nodes: nodes => [
+        ...nodes.filter(n => !n.path.startsWith('build/') && n.path !== 'report'),
+        ...slices.flatMap((_, i) => [
+          node(`build/${key(i + 1)}/implement`, 'command', 3 + i * 0.01, { commits: { a: `a-s${i + 1}` } }),
+          node(`build/${key(i + 1)}/check`, 'command', 3 + i * 0.01 + 0.005),
+        ]),
+      ],
+      refs: {
+        a: { branch: branch('run'), sha: 'a1', slices: Object.fromEntries(slices.map((_, i) => [key(i + 1), { branch: branch(key(i + 1)), sha: `a-s${i + 1}` }])) },
+        b: { branch: branch('run'), sha: 'b0', slices: {} },
+      },
+    });
+    const result = await plan({ from: { step: 'build', slice: { index: 100 } } });
+    if (!result.ok) {
+      throw new Error(JSON.stringify(result.errors));
+    }
+    const { plan: p } = result.value;
+    expect(p.from).toBe('build:100');
+    expect(p.restore['a']?.slices).toHaveLength(99);
+    expect(p.restore['a']?.slices[0]).toEqual({ key: '001-s1', path: 'build/001-s1', sha: 'a-s1' });
+    expect(p.restore['a']?.slices[98]).toEqual({ key: '099-s99', path: 'build/099-s99', sha: 'a-s99' });
   });
 
   it('resolves a slice by id as well as by index', async () => {

@@ -227,7 +227,7 @@ function checkSubSteps(pipeline: Pipeline, index: number, start: NodePath, reuse
     if (stack.id === start.step && start.slice !== undefined) {
       const expected = start.slice.index - 1;
       if (bySlice.size < expected) {
-        errors.push(error('parent-not-reached', 'from', `run ${parentId} ran ${bySlice.size} of the ${expected} slices before ${stack.id}:${String(start.slice.index).padStart(2, '0')}`));
+        errors.push(error('parent-not-reached', 'from', `run ${parentId} ran ${bySlice.size} of the ${expected} slices before ${stepPathCodec.format({ step: stack.id, slice: start.slice }, 'user')}`));
       }
     }
   }

@@ -46,4 +46,13 @@ describe('step-path codec', () => {
     expect(codec.parseStorage('scope')).toEqual({ ok: true, value: { step: 'scope' } });
     expect(codec.parseStorage('build:02').ok).toBe(false);
   });
+
+  it('keeps the padding width of a long list when a storage path is parsed and formatted again', () => {
+    for (const path of ['build/100-last/implement', 'build/007-x', 'build/0042-y/check', 'build/02-auth-api']) {
+      const parsed = codec.parseStorage(path);
+      expect(parsed.ok && codec.format(parsed.value, 'storage')).toBe(path);
+    }
+    const parsed = codec.parseStorage('build/007-x');
+    expect(parsed.ok && parsed.value.slice && codec.sliceKey(parsed.value.slice)).toBe('007-x');
+  });
 });

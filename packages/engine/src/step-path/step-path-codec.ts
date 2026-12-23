@@ -33,14 +33,18 @@ export class StepPathCodec {
     return { ok: true, value: { step, ...slice ? { slice } : {}, ...subStep !== undefined ? { subStep } : {} } };
   }
 
-  /** Parses the storage form, e.g. `build/02-auth-api/implement`. The list length is unknown there, so `total` is 0. */
+  /**
+   * Parses the storage form, e.g. `build/02-auth-api/implement`. The list length is unknown there,
+   * so `total` is the shortest length with the key's padding width (0 for two digits, 100 for
+   * three): formatting the result gives back the same key (`100-x`, `007-y`).
+   */
   public parseStorage(text: string): Checked<NodePath> {
     const match = STORAGE_FORM.exec(text);
     if (match === null) {
       return invalid(text, 'expected `<step>[/<nn>-<slice-id>[/<sub-step>]]`');
     }
     const [, step = '', index, id, subStep] = match;
-    const slice = index !== undefined && id !== undefined ? { index: Number(index), total: 0, id } : undefined;
+    const slice = index !== undefined && id !== undefined ? { index: Number(index), total: totalForWidth(index.length), id } : undefined;
     return { ok: true, value: { step, ...slice ? { slice } : {}, ...subStep !== undefined ? { subStep } : {} } };
   }
 
@@ -94,6 +98,11 @@ export class StepPathCodec {
   private pad(index: number, total: number): string {
     return String(index).padStart(Math.max(MIN_KEY_DIGITS, String(total).length), '0');
   }
+}
+
+/** The shortest list length whose keys are padded to `width` digits. */
+function totalForWidth(width: number): number {
+  return width > MIN_KEY_DIGITS ? 10 ** (width - 1) : 0;
 }
 
 function invalid<T>(text: string, hint: string): Checked<T> {
