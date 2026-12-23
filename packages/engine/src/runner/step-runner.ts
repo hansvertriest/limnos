@@ -1,8 +1,8 @@
 /**
  * @mechanic step-runner
  * @responsibility Own the lifecycle of one agent or command node: from pending to succeeded or failed.
- * @hides A service (Template Method in composition form). Hides the fixed sequence: mark running and emit, pick the executor, resolve context, render prompt/command, execute, forward sink entries to logs/transcript and events, collect outputs, commit by policy, record step-run, emit finished or failed. The fingerprint is computed from the resolved invocation, just before execute.
- * @interface run({ step, node, scope, workspace, settings, order }) → step-run.
+ * @hides A service (Template Method in composition form). Hides the fixed sequence: mark running and emit, pick the executor, resolve context, render prompt/command, execute, forward sink entries to logs/transcript and events, collect outputs, commit by policy, record step-run, emit finished or failed. The fingerprint is computed from the resolved invocation, just before execute. For a rerun it also owns the reused lifecycle: copy the parent's node, resolve the invocation as it would be now, compare its fingerprint with the parent's (a change is a warning, never a failure), record `reused` and emit it.
+ * @interface run({ step, node, scope, workspace, settings, order }) → step-run; reuse(request, parent node, parent run id) → the reused step-run and a warning if its fingerprint changed.
  * @dependsOn step-executor, context-resolver, fingerprinter, fingerprint, template-engine, output-collector, run-workspace, run-store, event-bus, execution-scope, step-run, step-invocation, step-path-codec
  * @rejected Spreading these phases over the pipeline runner and the executors: then agent and command steps each repeat the bookkeeping and miss steps.
  * @invariant The status is written before the matching event is published (r8).
@@ -11,7 +11,7 @@ import type { ContextResolver } from '../context/context-resolver.js';
 import type { EventPublisher } from '../events/event-bus.js';
 import { forNode } from '../execution/execution-scope.js';
 import type { ExecutionScope } from '../execution/execution-scope.js';
-import type { Fingerprint } from '../fingerprint/fingerprint.js';
+import type { Fingerprint, FingerprintComponent } from '../fingerprint/fingerprint.js';
 import type { Fingerprinter } from '../fingerprint/fingerprinter.js';
 import type { ExecutionSink, ExecutorRegistry } from '../execution/step-executor.js';
 import type { StepInvocation } from '../execution/step-invocation.js';
@@ -27,7 +27,7 @@ import type { TemplateEngine } from '../template/template-engine.js';
 import type { RunWorkspace } from '../workspace/run-workspace.js';
 
 /** The part of run-store the step runner uses. */
-export type StepStore = Pick<RunStore, 'writeStepRun' | 'nodeDirs' | 'runDir' | 'appendLog' | 'appendTranscript' | 'snapshotFile'>;
+export type StepStore = Pick<RunStore, 'writeStepRun' | 'nodeDirs' | 'runDir' | 'appendLog' | 'appendTranscript' | 'snapshotFile' | 'copyNode'>;
 
 export interface NodeRequest {
   readonly step: DeepReadonly<AgentStep | CommandStep>;
@@ -37,6 +37,12 @@ export interface NodeRequest {
   /** Pipeline-level settings the step inherits. */
   readonly pipeline: Pick<Pipeline, 'defaults' | 'env'>;
   readonly order: number;
+}
+
+/** A reused node, and a warning when it would not resolve the same now. */
+export interface ReuseResult {
+  readonly stepRun: StepRun;
+  readonly warning?: string;
 }
 
 /** A failure inside the sequence, with the result so far (exit code, cost). */
@@ -52,7 +58,7 @@ export class StepRunner {
     private readonly context: ContextResolver,
     private readonly templates: TemplateEngine,
     private readonly outputs: OutputCollector,
-    private readonly fingerprints: Pick<Fingerprinter, 'fingerprint'>,
+    private readonly fingerprints: Pick<Fingerprinter, 'fingerprint' | 'diff'>,
     private readonly store: StepStore,
     private readonly events: EventPublisher,
     private readonly now: () => Date = () => new Date(),
@@ -108,6 +114,46 @@ export class StepRunner {
       this.events.publish({ runId, type: 'StepFailed', path, error: message, durationMs: failed.durationMs ?? 0 });
       return failed;
     }
+  }
+
+  /**
+   * Reuses a node of a parent run: copies its files, marks it `reused` and emits that. Its
+   * fingerprint as it would resolve now (current pipeline and files, this run's scope) is compared
+   * with the parent's; when they differ a warning event names the changed components. The parent's
+   * fingerprint is kept, since that is what produced the outputs.
+   */
+  public async reuse(request: NodeRequest, parent: StepRun, parentRunId: string): Promise<ReuseResult> {
+    const { node, scope, order } = request;
+    const runId = scope.runId;
+    const path = stepPathCodec.format(node, 'storage');
+    const copied = await this.store.copyNode(parentRunId, runId, path) ?? parent;
+    const from = copied.reusedFrom ?? parentRunId;
+    const reused: StepRun = { ...copied, status: 'reused', order, reusedFrom: from };
+    let changed: FingerprintComponent[] = [];
+    let problem: string | undefined;
+    try {
+      const dirs = await this.store.nodeDirs(runId, path);
+      const now = await this.fingerprints.fingerprint({
+        step: request.step, invocation: await this.invocation(request, path, dirs), inputs: scope.inputs, runId, runDir: this.store.runDir(runId),
+      });
+      changed = parent.fingerprint === undefined ? [] : this.fingerprints.diff(parent.fingerprint, now);
+    } catch (error) {
+      problem = error instanceof Error ? error.message : String(error);
+    }
+    await this.store.writeStepRun(runId, reused);
+    this.events.publish({ runId, type: 'StepReused', path, from });
+    const user = stepPathCodec.format(node, 'user');
+    if (problem !== undefined) {
+      const warning = `reused step \`${user}\` could not be compared with run ${parentRunId}: ${problem}`;
+      this.events.publish({ runId, type: 'Warning', path, message: warning });
+      return { stepRun: reused, warning };
+    }
+    if (changed.length > 0) {
+      const warning = `reused step \`${user}\` changed since run ${parentRunId}: ${changed.join(', ')}`;
+      this.events.publish({ runId, type: 'Warning', path, message: warning, changed });
+      return { stepRun: reused, warning };
+    }
+    return { stepRun: reused };
   }
 
   /** Resolves context, renders templates and settles cwd and env: the fully resolved invocation. */

@@ -12,7 +12,8 @@ import { stepPathCodec } from '../step-path/step-path-codec.js';
 import type { NodePath } from '../step-path/step-path.js';
 import type { CommitOutcome, CommitPolicy, RunWorkspace } from '../workspace/run-workspace.js';
 import { StackRunner } from './stack-runner.js';
-import type { NodeRequest } from './step-runner.js';
+import type { ReusedNodes } from './stack-runner.js';
+import type { NodeRequest, ReuseResult } from './step-runner.js';
 
 let dir: string;
 let store: RunStore;
@@ -20,6 +21,7 @@ let runId: string;
 let events: EngineEvent[];
 let bus: EventBus;
 let requests: NodeRequest[];
+let reusedRequests: NodeRequest[];
 let commits: { node: string; allowed: readonly string[] | undefined }[];
 let opened: { key: string; repos: readonly string[] | undefined }[];
 
@@ -39,6 +41,7 @@ beforeEach(async () => {
   bus = new EventBus();
   events = [];
   requests = [];
+  reusedRequests = [];
   commits = [];
   opened = [];
   bus.subscribe(event => events.push(event));
@@ -63,10 +66,17 @@ function fakeSteps(failAt?: string) {
       await store.writeStepRun(runId, stepRun);
       return stepRun;
     },
+    async reuse(request: NodeRequest, parent: StepRun, parentRunId: string): Promise<ReuseResult> {
+      reusedRequests.push(request);
+      const stepRun: StepRun = { ...parent, status: 'reused', order: request.order, reusedFrom: parentRunId };
+      await store.writeStepRun(runId, stepRun);
+      return { stepRun, ...parent.path.endsWith('verify') ? { warning: `changed ${parent.path}` } : {} };
+    },
   };
 }
 
-const workspace: Pick<RunWorkspace, 'openSlice' | 'commitStep'> = {
+const workspace: Pick<RunWorkspace, 'openSlice' | 'commitStep' | 'sliceBranch'> = {
+  sliceBranch: node => ({ branch: `limnos/r/${stepPathCodec.sliceKey(node.slice)}`, repos: ['a'] }),
   openSlice: (node, repos) => {
     const key = stepPathCodec.sliceKey(node.slice);
     opened.push({ key, repos });
@@ -83,8 +93,18 @@ async function scope(list: unknown = { slices }): Promise<ExecutionScope> {
   return { runId, workspace: '/ws', repos: {}, inputs: {}, outputs: { slice: { slices: file } }, outputDir: '' };
 }
 
-function run(steps = fakeSteps(), list?: unknown) {
-  return scope(list).then(s => new StackRunner(steps, store, bus).run({ stack, scope: s, workspace, pipeline: { defaults: { permissionMode: 'acceptEdits' } }, order: 2 }));
+function run(steps = fakeSteps(), list?: unknown, reused?: ReusedNodes) {
+  return scope(list).then(s => new StackRunner(steps, store, bus).run({
+    stack, scope: s, workspace, pipeline: { defaults: { permissionMode: 'acceptEdits' } }, order: 2, ...reused !== undefined ? { reused } : {},
+  }));
+}
+
+/** The parent's state of the given nodes. */
+function parentNodes(...paths: string[]): ReusedNodes {
+  return {
+    parent: 'p',
+    nodes: new Map(paths.map(path => [path, { path, kind: path === 'build' ? 'stack' : 'command', status: 'succeeded', order: 0, outputs: { summary: `/p/${path}/summary.md` }, commits: {} }])),
+  };
 }
 
 describe('StackRunner', () => {
@@ -156,5 +176,32 @@ describe('StackRunner', () => {
     await run();
     await new Promise(resolve => setTimeout(resolve, 20));
     expect(seen.filter(s => s.startsWith('StepStarted:running') || s.startsWith('StepFinished:succeeded'))).toEqual(['StepStarted:running', 'StepFinished:succeeded']);
+  });
+
+  it('reuses the slices before the point and runs the rest on top', async () => {
+    const { stepRun, outputs, warnings } = await run(fakeSteps(), undefined, parentNodes('build/01-model/implement', 'build/01-model/verify'));
+    expect(reusedRequests.map(r => stepPathCodec.format(r.node, 'storage'))).toEqual(['build/01-model/implement', 'build/01-model/verify']);
+    expect(reusedRequests[1]?.scope.slice?.branch).toBe('limnos/r/01-model');
+    expect(reusedRequests[1]?.scope.outputs['implement']).toEqual({ summary: '/p/build/01-model/implement/summary.md' });
+    expect(opened.map(o => o.key)).toEqual(['02-api', '03-ui']);
+    // The first rebuilt slice sees the reused slice's outputs as the earlier ones.
+    expect(requests[0]?.scope.slice?.previous).toEqual([{ implement: { summary: '/p/build/01-model/implement/summary.md' }, verify: { summary: '/p/build/01-model/verify/summary.md' } }]);
+    expect(outputs['summary']?.[0]).toBe('/p/build/01-model/implement/summary.md');
+    // Only the nodes that ran count towards the stack's cost.
+    expect(stepRun).toMatchObject({ status: 'succeeded', costUsd: 2 });
+    expect(warnings).toEqual(['changed build/01-model/verify']);
+    expect((await store.readStepRuns(runId)).map(n => `${n.path} ${n.status}`).slice(0, 3)).toEqual(['build succeeded', 'build/01-model/implement reused', 'build/01-model/verify reused']);
+    expect(events.filter(e => e.type === 'SliceStarted').map(e => 'path' in e && e.path)).toEqual(['build/02-api', 'build/03-ui']);
+  });
+
+  it('reuses the whole stack when the stack itself is among the reused nodes', async () => {
+    const all = ['build', ...['01-model', '02-api', '03-ui'].flatMap(key => [`build/${key}/implement`, `build/${key}/verify`])];
+    const { stepRun, outputs, warnings } = await run(fakeSteps(), undefined, parentNodes(...all));
+    expect(requests).toEqual([]);
+    expect(opened).toEqual([]);
+    expect(stepRun).toMatchObject({ path: 'build', status: 'reused', reusedFrom: 'p', order: 2 });
+    expect(outputs['summary']).toHaveLength(6);
+    expect(warnings).toHaveLength(3);
+    expect(events.filter(e => e.type === 'StepReused').map(e => 'path' in e && e.path)).toEqual(['build']);
   });
 });

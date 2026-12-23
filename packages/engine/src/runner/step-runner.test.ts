@@ -120,4 +120,26 @@ describe('StepRunner', () => {
     expect(stepRun.status).toBe('failed');
     expect(stepRun.error).toMatch(/^agent executor not available/);
   });
+
+  it('reuses a parent\'s node: copies it, marks it reused and warns only when its fingerprint changed', async () => {
+    // The parent ran the step; this run reuses it.
+    const parentId = runId;
+    const parentRun = await runner(fakeExecutor({ 'files.txt': 'a b' })).run(request(command));
+    runId = await store.createRun();
+    events = [];
+    const same = await runner().reuse(request(command), parentRun, parentId);
+    expect(same.warning).toBeUndefined();
+    expect(same.stepRun).toMatchObject({ status: 'reused', reusedFrom: parentId, fingerprint: parentRun.fingerprint, commits: { a: 'sha1' } });
+    expect(same.stepRun.outputs['files']).toBe(join(store.runDir(runId), 'steps/list/out/files.txt'));
+    expect(await readFile(same.stepRun.outputs['files'] ?? '', 'utf8')).toBe('a b');
+    expect((await store.readStepRun(runId, 'list'))?.status).toBe('reused');
+    expect(events.map(e => e.type)).toEqual(['StepReused']);
+
+    events = [];
+    const changed = await runner().reuse(request({ ...command, env: { STEP: '2' } }), parentRun, parentId);
+    expect(changed.warning).toBe(`reused step \`list\` changed since run ${parentId}: definition, settings`);
+    expect(events.at(-1)).toMatchObject({ type: 'Warning', path: 'list', changed: ['definition', 'settings'] });
+    // The parent's fingerprint is kept: it is what produced the outputs.
+    expect(changed.stepRun.fingerprint).toEqual(parentRun.fingerprint);
+  });
 });

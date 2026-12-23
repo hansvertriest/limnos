@@ -1,8 +1,8 @@
 /**
  * @mechanic stack-runner
  * @responsibility Run a stack node: expand `foreach` over the slice list and run its sub-steps once per slice, each slice on its own stacked branch.
- * @hides A service. Hides reading the validated slice list, slice keys, the sub-nodes' run order, which repos a slice applies to, opening the slice branch per repo, the slice's execution scope (slice, position, branch, the slice list and the earlier slices' outputs), restricting commits to the slice's repos, stopping at the first failed node (the rest are skipped), and the stack's aggregated outputs (each output as the list across slices). Skipping reused slices arrives with the rerun step: `runSlice` is the unit it replaces with a reused one.
- * @interface run({ stack, scope, workspace, pipeline, order }) → the stack's step-run and its aggregated outputs; the sub-nodes are recorded through run-store.
+ * @hides A service. Hides reading the validated slice list, slice keys, the sub-nodes' run order, which repos a slice applies to, opening the slice branch per repo, the slice's execution scope (slice, position, branch, the slice list and the earlier slices' outputs), restricting commits to the slice's repos, stopping at the first failed node (the rest are skipped), the stack's aggregated outputs (each output as the list across slices), and in a rerun reusing the slices before the point (their branches were restored, their nodes are copied through step-runner) or the whole stack when the point is after it.
+ * @interface run({ stack, scope, workspace, pipeline, order, reused? }) → the stack's step-run, its aggregated outputs and the reuse warnings; the sub-nodes are recorded through run-store.
  * @dependsOn step-runner, run-workspace, run-store, step-path-codec, event-bus, execution-scope, slice, step-run, step-path
  * @rejected A generic `foreach` in the pipeline runner: stacking branches per repo is not generic iteration, and mixing it in makes the runner own git.
  * @invariant Every state change is written through run-store before its event is published (r8).
@@ -21,22 +21,32 @@ import type { RunWorkspace } from '../workspace/run-workspace.js';
 import type { StepRunner } from './step-runner.js';
 
 /** The part of run-store the stack runner uses. */
-export type StackStore = Pick<RunStore, 'writeStepRun' | 'readRunFile'>;
+export type StackStore = Pick<RunStore, 'writeStepRun' | 'readRunFile' | 'copyNode'>;
+
+/** In a rerun: the parent run and its state of every node to reuse, by storage path. */
+export interface ReusedNodes {
+  readonly parent: string;
+  readonly nodes: ReadonlyMap<string, StepRun>;
+}
 
 export interface StackRequest {
   readonly stack: DeepReadonly<StackStep>;
   /** The scope after the steps before the stack. */
   readonly scope: ExecutionScope;
-  readonly workspace: Pick<RunWorkspace, 'openSlice' | 'commitStep'>;
+  readonly workspace: Pick<RunWorkspace, 'openSlice' | 'commitStep' | 'sliceBranch'>;
   readonly pipeline: Pick<Pipeline, 'defaults' | 'env'>;
   /** The stack's place among the top-level steps; its sub-nodes sort between it and the next step. */
   readonly order: number;
+  /** In a rerun: the nodes to reuse. With the stack itself among them, the whole stack is reused. */
+  readonly reused?: ReusedNodes;
 }
 
 export interface StackResult {
   readonly stepRun: StepRun;
   /** Each sub-step output name → its paths across slices, in slice then sub-step order. */
   readonly outputs: NodeOutputs;
+  /** Reused nodes whose fingerprint changed. */
+  readonly warnings: readonly string[];
 }
 
 /** One slice to run, with everything its nodes need. */
@@ -51,11 +61,12 @@ interface SliceOutcome {
   readonly outputs: Readonly<Record<string, Readonly<Record<string, string>>>>;
   readonly runs: readonly StepRun[];
   readonly error?: string;
+  readonly warnings?: readonly string[];
 }
 
 export class StackRunner {
   constructor(
-    private readonly steps: Pick<StepRunner, 'run'>,
+    private readonly steps: Pick<StepRunner, 'run' | 'reuse'>,
     private readonly store: StackStore,
     private readonly events: EventPublisher,
     private readonly now: () => Date = () => new Date(),
@@ -65,6 +76,10 @@ export class StackRunner {
     const { stack, scope, order } = request;
     const runId = scope.runId;
     const path = stepPathCodec.format({ step: stack.id }, 'storage');
+    const reusedStack = request.reused?.nodes.get(path);
+    if (request.reused !== undefined && reusedStack !== undefined) {
+      return this.reuseStack(request, request.reused, reusedStack);
+    }
     const started = this.now();
     const running: StepRun = { path, kind: 'stack', status: 'running', order, startedAt: started.toISOString(), outputs: {}, commits: {} };
     await this.store.writeStepRun(runId, running);
@@ -72,11 +87,12 @@ export class StackRunner {
 
     const list = await this.sliceList(request);
     if (!list.ok) {
-      return { stepRun: await this.finish(runId, running, started, [], list.error), outputs: {} };
+      return { stepRun: await this.finish(runId, running, started, [], list.error), outputs: {}, warnings: [] };
     }
     const jobs = await this.plan(request, list.slices);
     const previous: SliceOutcome['outputs'][] = [];
     const runs: StepRun[] = [];
+    const warnings: string[] = [];
     let error: string | undefined;
     for (const job of jobs) {
       if (error !== undefined) {
@@ -85,14 +101,66 @@ export class StackRunner {
         }
         continue;
       }
-      const outcome = await this.runSlice(request, job, list.file, previous);
+      const reused = request.reused;
+      const outcome = reused !== undefined && job.nodes.every(node => reused.nodes.has(node.path))
+        ? await this.reuseSlice(request, reused, job, list.file, previous)
+        : await this.runSlice(request, job, list.file, previous);
       runs.push(...outcome.runs);
+      warnings.push(...outcome.warnings ?? []);
       previous.push(outcome.outputs);
       if (outcome.error !== undefined) {
         error = `slice ${stepPathCodec.sliceKey(job.position)}: ${outcome.error}`;
       }
     }
-    return { stepRun: await this.finish(runId, running, started, runs, error), outputs: error === undefined ? aggregate(stack, previous) : {} };
+    return { stepRun: await this.finish(runId, running, started, runs, error), outputs: error === undefined ? aggregate(stack, previous) : {}, warnings };
+  }
+
+  /** The point is after the stack: the stack node and every slice are reused, nothing runs. */
+  private async reuseStack(request: StackRequest, reused: ReusedNodes, parent: StepRun): Promise<StackResult> {
+    const runId = request.scope.runId;
+    const copied = await this.store.copyNode(reused.parent, runId, parent.path) ?? parent;
+    const from = copied.reusedFrom ?? reused.parent;
+    const stepRun: StepRun = { ...copied, status: 'reused', order: request.order, reusedFrom: from };
+    await this.store.writeStepRun(runId, stepRun);
+    this.events.publish({ runId, type: 'StepReused', path: stepRun.path, from });
+    const list = await this.sliceList(request);
+    if (!list.ok) {
+      throw new Error(`reusing \`${request.stack.id}\`: ${list.error}`);
+    }
+    const previous: SliceOutcome['outputs'][] = [];
+    const warnings: string[] = [];
+    for (const job of await this.plan(request, list.slices)) {
+      const outcome = await this.reuseSlice(request, reused, job, list.file, previous);
+      previous.push(outcome.outputs);
+      warnings.push(...outcome.warnings ?? []);
+    }
+    return { stepRun, outputs: aggregate(request.stack, previous), warnings };
+  }
+
+  /** Reuses a slice before the rerun point: its branch was restored, and its nodes are copied from the parent. */
+  private async reuseSlice(request: StackRequest, reused: ReusedNodes, job: SliceJob, slicesFile: string, previous: readonly SliceOutcome['outputs'][]): Promise<SliceOutcome> {
+    const { stack, workspace, pipeline } = request;
+    const sliceNode = { step: stack.id, slice: job.position };
+    const branch = workspace.sliceBranch(sliceNode);
+    const outputs: Record<string, Readonly<Record<string, string>>> = {};
+    const warnings: string[] = [];
+    let scope: ExecutionScope = { ...request.scope, slice: { slice: job.slice, position: job.position, branch: branch.branch, slicesFile, previous: [...previous] } };
+    for (const [j, sub] of stack.steps.entries()) {
+      const node = job.nodes[j];
+      const parent = node === undefined ? undefined : reused.nodes.get(node.path);
+      if (node === undefined || parent === undefined) {
+        throw new Error(`slice ${stepPathCodec.sliceKey(job.position)}: no node \`${sub.id}\` to reuse`);
+      }
+      const result = await this.steps.reuse({
+        step: sub, node: { ...sliceNode, subStep: sub.id }, scope, workspace, pipeline, order: node.order,
+      }, parent, reused.parent);
+      if (result.warning !== undefined) {
+        warnings.push(result.warning);
+      }
+      outputs[sub.id] = result.stepRun.outputs;
+      scope = withOutputs(scope, sub.id, result.stepRun.outputs);
+    }
+    return { outputs, runs: [], warnings };
   }
 
   /** Reads the slice list the `foreach` points at; the collector validated it when the slicer finished. */

@@ -4,7 +4,7 @@ export { createEngine } from './api/engine.js';
 export type { Engine, LoadResult, RunHandle, StartResult } from './api/engine.js';
 export type { EngineEvent, EventBody, EventEnvelope, EventType, LogStream } from './events/engine-event.js';
 export type { EventFilter, EventListener } from './events/event-bus.js';
-export type { RunRequest } from './run/run-request.js';
+export type { RerunRequest, RunRequest } from './run/run-request.js';
 export type { InputValue, Run, RunDetails, RunStatus, RunSummary } from './run/run.js';
 export type { RepoBinding } from './run/repo-binding.js';
 export type { BranchRef, Refs, RepoRefs } from './run/refs.js';

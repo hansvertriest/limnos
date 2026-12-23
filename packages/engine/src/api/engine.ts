@@ -2,8 +2,8 @@
  * @mechanic engine-api
  * @responsibility Be the engine's whole public surface: one facade object plus the exported types.
  * @hides A Facade and composition root (Factory: `createEngine(config)`). Hides every internal class and how they're wired; nothing else is exported from the package except step-path-codec and the entity types.
- * @interface createEngine(engine-config) → Engine { loadPipeline(path) → pipeline | validation-error[]; startRun(run-request) → RunHandle | validation-error[]; listRuns(filter) → summaries; getRun(id) → run + step-runs; getStep(id, step-path) → step-run; getNodes(id, step-path) → the step-runs at or under it; readOutput(id, step-path, name); readTranscript(id, step-path); getRefs(id, repo?); subscribe(listener, filter) }. RunHandle { runId, subscribe(listener), done → run }. Request errors come back as validation errors before a run is created. rerun arrives with rerun-planner.
- * @dependsOn pipeline-loader, pipeline-validator, template-engine, input-binder, pipeline-runner, step-runner, stack-runner, run-workspace, run-store, event-bus, event-journal, git-client, step-executor, agent-step-executor, command-step-executor, context-resolver, output-collector, fingerprinter, step-path-codec, engine-config, pipeline, run, step-run, refs, engine-event, validation-error, run-request, step-path
+ * @interface createEngine(engine-config) → Engine { loadPipeline(path) → pipeline | validation-error[]; startRun(run-request) → RunHandle | validation-error[]; rerun(rerun request) → RunHandle | validation-error[]; listRuns(filter) → summaries; getRun(id) → run + step-runs; getStep(id, step-path) → step-run; getNodes(id, step-path) → the step-runs at or under it; readOutput(id, step-path, name); readTranscript(id, step-path); getRefs(id, repo?); subscribe(listener, filter) }. RunHandle { runId, subscribe(listener), done → run }. Request errors come back as validation errors before a run is created.
+ * @dependsOn pipeline-loader, pipeline-validator, template-engine, input-binder, pipeline-runner, rerun-planner, step-runner, stack-runner, run-workspace, run-store, event-bus, event-journal, git-client, step-executor, agent-step-executor, command-step-executor, context-resolver, output-collector, fingerprinter, step-path-codec, engine-config, pipeline, run, step-run, refs, engine-event, validation-error, run-request, step-path
  * @rejected Exporting the classes for clients to compose: every client then depends on internals and can't survive a refactor.
  * @invariant Returns plain data or handles, never formatted text.
  * @invariant In-process only in v1; a server can wrap it later without changing it.
@@ -25,7 +25,9 @@ import { PipelineLoader } from '../loader/pipeline-loader.js';
 import { OutputCollector } from '../output/output-collector.js';
 import type { Pipeline } from '../pipeline/pipeline.js';
 import type { Refs, RepoRefs } from '../run/refs.js';
-import type { RunRequest } from '../run/run-request.js';
+import { RerunPlanner } from '../rerun/rerun-planner.js';
+import type { BoundInput } from '../store/run-store.js';
+import type { RerunRequest, RunRequest } from '../run/run-request.js';
 import type { Run, RunDetails, RunSummary } from '../run/run.js';
 import type { StepRun } from '../run/step-run.js';
 import { PipelineRunner } from '../runner/pipeline-runner.js';
@@ -66,6 +68,12 @@ export interface Engine {
   loadPipeline(path: string): Promise<LoadResult>;
   /** Checks the request, creates the run and starts it. */
   startRun(request: RunRequest): Promise<StartResult>;
+  /**
+   * Starts a rerun: a new run that reuses its parent up to `from` and runs again from there, on
+   * the parent's repos. Structural problems come back as errors before anything is created; a
+   * reused step that changed since the parent only warns (a `Warning` event and `run.warnings`).
+   */
+  rerun(request: RerunRequest): Promise<StartResult>;
   /** Run summaries, newest first. */
   listRuns(filter?: RunFilter): Promise<RunSummary[]>;
   /** A run and the state of every node, or undefined if there is no such run. */
@@ -125,6 +133,7 @@ class LimnosEngine implements Engine {
     private readonly loader: PipelineLoader,
     private readonly binder: InputBinder,
     private readonly runner: PipelineRunner,
+    private readonly planner: RerunPlanner,
     private readonly store: RunStore,
     private readonly bus: EventBus,
   ) {}
@@ -157,6 +166,29 @@ class LimnosEngine implements Engine {
       return { ok: false, errors };
     }
     const prepared = await this.runner.create(pipeline, bound.value, request.to !== undefined ? { to: request.to } : {});
+    const handle = new LiveRunHandle(prepared.runId, this.bus);
+    return { ok: true, handle: handle.start(prepared.execute()) };
+  }
+
+  public async rerun(request: RerunRequest): Promise<StartResult> {
+    const planned = await this.planner.plan(request);
+    if (!planned.ok) {
+      return planned;
+    }
+    const { plan, pipeline, pipelineRoot, pipelineFile, inputs, origins } = planned.value;
+    const bound = await this.binder.bind(pipeline, { inputs, repos: Object.fromEntries(plan.repos.map(repo => [repo.name, repo.path])) });
+    if (!bound.ok) {
+      return bound;
+    }
+    // The parent's repos as they were (base commits included), and its file inputs with their original source.
+    const carried = Object.fromEntries(Object.entries(bound.value.inputs).map(([name, input]): [string, BoundInput] => {
+      const origin = origins[name];
+      return [name, input.type === 'file' && origin !== undefined ? { ...input, origin } : input];
+    }));
+    const prepared = await this.runner.create(pipeline, { inputs: carried, repos: plan.repos }, {
+      ...request.to !== undefined ? { to: request.to } : {},
+      rerun: { plan, pipelineRoot, pipelineFile },
+    });
     const handle = new LiveRunHandle(prepared.runId, this.bus);
     return { ok: true, handle: handle.start(prepared.execute()) };
   }
@@ -239,5 +271,5 @@ export function createEngine(config: EngineConfig): Engine {
   const executors = new ExecutorRegistry({ agent: new AgentStepExecutor(), command: new CommandStepExecutor(), ...overrides.executors });
   const steps = new StepRunner(executors, new ContextResolver(store), templates, new OutputCollector(store), new Fingerprinter(templates), store, bus, now);
   const runner = new PipelineRunner(store, bus, new EventJournal(bus, store), new RunWorkspaceFactory(git, bus), steps, new StackRunner(steps, store, bus, now), config.projectRoot, now);
-  return new LimnosEngine(loader, new InputBinder(fileSystem, git, config.projectRoot), runner, store, bus);
+  return new LimnosEngine(loader, new InputBinder(fileSystem, git, config.projectRoot), runner, new RerunPlanner(store, loader, config.projectRoot), store, bus);
 }
