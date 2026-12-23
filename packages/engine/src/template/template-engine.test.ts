@@ -51,7 +51,7 @@ describe('template engine render', () => {
   const scope: ExecutionScope = {
     runId: 'r1',
     workspace: '/runs/r1/workspace',
-    repos: { backend: { name: 'backend', path: '/src/api', base: 'main', baseSha: 'abc', worktree: '/runs/r1/workspace/backend', branch: 'limnos/r1' } },
+    repos: { backend: { name: 'backend', path: '/src/api', base: 'main', baseSha: 'abc', worktree: '/runs/r1/workspace/backend', branch: 'limnos/r1/run' } },
     inputs: { scope: { type: 'file', source: '/doc.md', path: '/runs/r1/inputs/scope.md' }, note: { type: 'text', value: 'hi' } },
     outputs: { plan: { plan: '/runs/r1/steps/plan/out/plan.md' }, build: { summary: ['/a.md', '/b.md'] } },
     outputDir: '/runs/r1/steps/x/out',

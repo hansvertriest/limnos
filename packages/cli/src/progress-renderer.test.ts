@@ -8,7 +8,7 @@ const events: EngineEvent[] = [
   { ...base, seq: 1, type: 'RunStarted', pipeline: 'demo', repos: ['a', 'b'] },
   { ...base, seq: 2, type: 'StepStarted', path: 'lint', kind: 'command' },
   { ...base, seq: 3, type: 'Log', path: 'lint', stream: 'stdout', text: 'one\ntwo\n' },
-  { ...base, seq: 4, type: 'Committed', path: 'lint', repo: 'a', branch: 'limnos/r1', sha: 'abcdef123456', message: 'limnos(lint): x\n\nbody' },
+  { ...base, seq: 4, type: 'Committed', path: 'lint', repo: 'a', branch: 'limnos/r1/run', sha: 'abcdef123456', message: 'limnos(lint): x\n\nbody' },
   { ...base, seq: 5, type: 'StepFinished', path: 'lint', durationMs: 1200, outputs: {} },
   { ...base, seq: 6, type: 'StepFailed', path: 'build/02-auth/verify', error: 'exit 1', durationMs: 50 },
   { ...base, seq: 7, type: 'RunFailed', path: 'build/02-auth/verify', error: 'exit 1', durationMs: 2000 },

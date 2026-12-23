@@ -68,7 +68,7 @@ const command: CommandStep = {
 function request(step: NodeRequest['step'], commit: CommitOutcome = { ok: true, commits: { a: 'sha1' } }): NodeRequest {
   const scope: ExecutionScope = {
     runId, workspace: join(dir, 'ws'), inputs: {}, outputs: {}, outputDir: '',
-    repos: { a: { name: 'a', path: '/a', base: 'main', baseSha: 'abc', worktree: join(dir, 'ws/a'), branch: `limnos/${runId}` } },
+    repos: { a: { name: 'a', path: '/a', base: 'main', baseSha: 'abc', worktree: join(dir, 'ws/a'), branch: `limnos/${runId}/run` } },
   };
   return {
     step, node: { step: step.id }, scope, order: 1,

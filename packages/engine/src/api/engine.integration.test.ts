@@ -58,7 +58,7 @@ describe('a command-only run over two repos', () => {
     expect(run.status).toBe('succeeded');
 
     const dir = join(root.dir, 'project/runs', run.id);
-    const branch = `limnos/${run.id}`;
+    const branch = `limnos/${run.id}/run`;
     // Worktrees on the run branch; the source checkouts stay on main and untouched.
     expect(git(join(dir, 'workspace/a'), 'branch', '--show-current')).toBe(branch);
     expect(git(join(dir, 'workspace/b'), 'branch', '--show-current')).toBe(branch);
@@ -111,14 +111,14 @@ describe('a command-only run over two repos', () => {
     const run = await (await start()).done;
     const details = await engine.getRun(run.id);
     expect(details?.steps.map(s => [s.path, s.status])).toEqual([['write-a', 'succeeded'], ['list', 'succeeded'], ['write-b', 'succeeded'], ['check', 'succeeded']]);
-    expect(details?.steps[0]?.commits['a']).toBe(git(a, 'rev-parse', `limnos/${run.id}`));
+    expect(details?.steps[0]?.commits['a']).toBe(git(a, 'rev-parse', `limnos/${run.id}/run`));
     expect(await engine.listRuns()).toEqual([expect.objectContaining({ id: run.id, pipeline: 'command-demo', status: 'succeeded' })]);
     expect((await engine.getStep(run.id, { step: 'list' }))?.status).toBe('succeeded');
     expect(await engine.getStep(run.id, { step: 'nope' })).toBeUndefined();
     expect(await engine.readOutput(run.id, { step: 'list' }, 'files')).toContain('README.md');
     expect(await engine.readOutput(run.id, { step: 'list' }, 'nope')).toBeUndefined();
     expect(await engine.readTranscript(run.id, { step: 'write-a' })).toEqual([{ type: 'log', stream: 'stdout', text: 'wrote a/note.txt\n' }]);
-    expect((await engine.getRefs(run.id, 'b'))?.sha).toBe(git(b, 'rev-parse', `limnos/${run.id}`));
+    expect((await engine.getRefs(run.id, 'b'))?.sha).toBe(git(b, 'rev-parse', `limnos/${run.id}/run`));
     expect(Object.keys(await engine.getRefs(run.id) ?? {})).toEqual(['a', 'b']);
     expect(await engine.getRun('nope')).toBeUndefined();
   });
@@ -128,7 +128,7 @@ describe('a command-only run over two repos', () => {
     expect(run).toMatchObject({ status: 'succeeded', to: 'list' });
     const steps = (await engine.getRun(run.id))?.steps.map(s => [s.path, s.status]);
     expect(steps).toEqual([['write-a', 'succeeded'], ['list', 'succeeded'], ['write-b', 'skipped'], ['check', 'skipped']]);
-    expect(git(b, 'rev-list', '--count', `limnos/${run.id}`)).toBe('1');
+    expect(git(b, 'rev-list', '--count', `limnos/${run.id}/run`)).toBe('1');
   });
 
   it('stops on a failing step and fails the run', async () => {

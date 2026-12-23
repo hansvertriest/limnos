@@ -59,7 +59,7 @@ describe('limnos run, list and show', () => {
     expect(run.out).toContain(`branch a  limnos/${id}`);
     expect(run.out).toMatch(/↳ b {2}[0-9a-f]{7} {2}limnos\(write-b\)/);
     expect(run.out).toMatch(new RegExp(`✓ run ${id} succeeded`));
-    expect(git(join(root, 'a'), 'show', `limnos/${id}:note.txt`)).toBe('hey');
+    expect(git(join(root, 'a'), 'show', `limnos/${id}/run:note.txt`)).toBe('hey');
 
     const list = await cli('list');
     expect(list.out).toMatch(new RegExp(`^ID +PIPELINE +STATUS.*\\n${id} +command-demo +succeeded`));
@@ -69,7 +69,7 @@ describe('limnos run, list and show', () => {
     const show = await cli('show', id);
     expect(show.out).toContain(`run ${id}  command-demo  succeeded`);
     expect(show.out).toContain('  ✓ write-a  command  succeeded');
-    expect(show.out).toContain(`    limnos/${id} @ ${git(join(root, 'b'), 'rev-parse', '--short=7', `limnos/${id}`)}`);
+    expect(show.out).toContain(`    limnos/${id}/run @ ${git(join(root, 'b'), 'rev-parse', '--short=7', `limnos/${id}/run`)}`);
     const onlyB = await cli('show', id, '--repo', 'b');
     expect(onlyB.out).not.toContain('commit a ');
     expect(onlyB.out).toContain('commit b ');

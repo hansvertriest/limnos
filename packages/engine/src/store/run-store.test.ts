@@ -102,7 +102,7 @@ describe('RunStore', () => {
 
   it('writes refs and appends events and run.log lines', async () => {
     const id = await store.createRun();
-    await store.writeRefs(id, { a: { branch: `limnos/${id}`, sha: 'abc', slices: {} } });
+    await store.writeRefs(id, { a: { branch: `limnos/${id}/run`, sha: 'abc', slices: {} } });
     expect((await store.readRefs(id))?.['a']?.sha).toBe('abc');
     store.appendEvent(id, { runId: id, seq: 1, time: 't', type: 'Warning', message: 'x' });
     store.appendRunLog(id, 'hello');

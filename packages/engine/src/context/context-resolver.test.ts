@@ -33,7 +33,7 @@ beforeEach(async () => {
   scope = {
     runId: 'r1',
     workspace: join(dir, 'workspace'),
-    repos: { backend: { name: 'backend', path: '/src', base: 'main', baseSha: 'abc', worktree, branch: 'limnos/r1' } },
+    repos: { backend: { name: 'backend', path: '/src', base: 'main', baseSha: 'abc', worktree, branch: 'limnos/r1/run' } },
     inputs: { scope: { type: 'file', source: '/doc.md', path: '/runs/r1/inputs/scope.md' }, note: { type: 'text', value: 'hi' } },
     outputs: { plan: { plan: '/runs/r1/steps/plan/out/plan.md', summary: '/runs/r1/steps/plan/out/summary.md' } },
     outputDir: '/runs/r1/steps/impl/out',

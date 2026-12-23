@@ -48,17 +48,17 @@ afterEach(async () => {
 describe('RunWorkspace', () => {
   it('binds each repo to a worktree under the workspace and the run branch', () => {
     expect(workspace.bindings.map(b => [b.name, b.worktree, b.branch])).toEqual([
-      ['a', join(root.dir, 'run/workspace/a'), 'limnos/r1'],
-      ['b', join(root.dir, 'run/workspace/b'), 'limnos/r1'],
+      ['a', join(root.dir, 'run/workspace/a'), 'limnos/r1/run'],
+      ['b', join(root.dir, 'run/workspace/b'), 'limnos/r1/run'],
     ]);
   });
 
   it('prepares a worktree per repo on limnos/<run-id> and records refs', async () => {
     const refs = await workspace.prepare();
     expect(await readFile(join(root.dir, 'run/workspace/a/README.md'), 'utf8')).toBe('# a\n');
-    expect(git(join(root.dir, 'run/workspace/b'), 'branch', '--show-current')).toBe('limnos/r1');
+    expect(git(join(root.dir, 'run/workspace/b'), 'branch', '--show-current')).toBe('limnos/r1/run');
     expect(git(join(root.dir, 'a'), 'branch', '--show-current')).toBe('main');
-    expect(refs['a']).toEqual({ branch: 'limnos/r1', sha: git(join(root.dir, 'a'), 'rev-parse', 'main'), slices: {} });
+    expect(refs['a']).toEqual({ branch: 'limnos/r1/run', sha: git(join(root.dir, 'a'), 'rev-parse', 'main'), slices: {} });
     expect(events.map(e => e.type === 'BranchCreated' && e.repo)).toEqual(['a', 'b']);
   });
 
@@ -68,19 +68,19 @@ describe('RunWorkspace', () => {
     const outcome = await workspace.commitStep({ step: 'lint' }, 'auto');
     const bSha = git(join(root.dir, 'run/workspace/b'), 'rev-parse', 'HEAD');
     expect(outcome).toEqual({ ok: true, commits: { b: bSha } });
-    expect(git(join(root.dir, 'b'), 'log', '-1', '--format=%s', 'limnos/r1')).toBe('limnos(lint): changes from step lint');
-    expect(git(join(root.dir, 'a'), 'rev-list', '--count', 'limnos/r1')).toBe('1');
+    expect(git(join(root.dir, 'b'), 'log', '-1', '--format=%s', 'limnos/r1/run')).toBe('limnos(lint): changes from step lint');
+    expect(git(join(root.dir, 'a'), 'rev-list', '--count', 'limnos/r1/run')).toBe('1');
     expect(workspace.tips()['b']?.sha).toBe(bSha);
     expect(recorded.at(-1)?.['b']?.sha).toBe(bSha);
     const committed = events.filter(e => e.type === 'Committed');
-    expect(committed).toEqual([expect.objectContaining({ repo: 'b', sha: bSha, path: 'lint', branch: 'limnos/r1' })]);
+    expect(committed).toEqual([expect.objectContaining({ repo: 'b', sha: bSha, path: 'lint', branch: 'limnos/r1/run' })]);
   });
 
   it('names the slice in the commit message of a sub-step', async () => {
     await workspace.prepare();
     await writeFile(join(root.dir, 'run/workspace/a/x.txt'), 'x');
     await workspace.commitStep({ step: 'build', slice: { index: 2, total: 3, id: 'auth-api' }, subStep: 'implement' }, 'auto');
-    expect(git(join(root.dir, 'a'), 'log', '-1', '--format=%s', 'limnos/r1')).toBe('limnos(build/02-auth-api): changes from implement');
+    expect(git(join(root.dir, 'a'), 'log', '-1', '--format=%s', 'limnos/r1/run')).toBe('limnos(build/02-auth-api): changes from implement');
   });
 
   it('fails a commit: none step that changed files, and passes one that did not', async () => {
@@ -90,5 +90,69 @@ describe('RunWorkspace', () => {
     const outcome = await workspace.commitStep({ step: 'check' }, 'none');
     expect(outcome.ok).toBe(false);
     expect(!outcome.ok && outcome.error).toContain('a (x.txt)');
+  });
+
+  describe('slices', () => {
+    const slice = (index: number, id: string) => ({ step: 'build', slice: { index, total: 3, id } });
+    const ws = (repo: string) => join(root.dir, 'run/workspace', repo);
+
+    it('stacks each slice on that repo\'s previous slice branch, only in the repos it lists', async () => {
+      await workspace.prepare();
+      const first = await workspace.openSlice(slice(1, 'model'), ['a']);
+      expect(first).toEqual({ branch: 'limnos/r1/01-model', repos: ['a'] });
+      expect(git(ws('a'), 'branch', '--show-current')).toBe('limnos/r1/01-model');
+      expect(git(ws('b'), 'branch', '--show-current')).toBe('limnos/r1/run');
+      await writeFile(join(ws('a'), 'model.txt'), 'm');
+      const one = await workspace.commitStep({ ...slice(1, 'model'), subStep: 'implement' }, 'auto', first.repos);
+      const aOne = one.ok ? one.commits['a'] ?? '' : '';
+      expect(git(ws('a'), 'log', '-1', '--format=%s')).toBe('limnos(build/01-model): changes from implement');
+
+      // Slice 2 lists every repo: in a it starts at slice 1's tip, in b at the run branch.
+      const second = await workspace.openSlice(slice(2, 'api'), undefined);
+      expect(second.repos).toEqual(['a', 'b']);
+      expect(git(ws('a'), 'rev-parse', 'HEAD')).toBe(aOne);
+      expect(git(ws('b'), 'rev-parse', 'HEAD')).toBe(git(ws('b'), 'rev-parse', 'limnos/r1/run'));
+      await writeFile(join(ws('b'), 'api.txt'), 'b');
+      await workspace.commitStep({ ...slice(2, 'api'), subStep: 'implement' }, 'auto', second.repos);
+
+      // Slice 3 lists only b: a keeps slice 2 as its top.
+      await workspace.openSlice(slice(3, 'ui'), ['b']);
+      const tips = workspace.tips();
+      expect(Object.keys(tips['a']?.slices ?? {})).toEqual(['01-model', '02-api']);
+      expect(Object.keys(tips['b']?.slices ?? {})).toEqual(['02-api', '03-ui']);
+      expect(tips['a']?.slices['02-api']).toEqual({ branch: 'limnos/r1/02-api', sha: aOne });
+      expect(tips['b']?.slices['03-ui']?.sha).toBe(git(ws('b'), 'rev-parse', 'limnos/r1/02-api'));
+      expect(tips['a']?.sha).toBe(git(ws('a'), 'rev-parse', 'limnos/r1/run'));
+      expect(recorded.at(-1)).toEqual(tips);
+      expect(git(ws('a'), 'branch', '--show-current')).toBe('limnos/r1/02-api');
+      expect(git(ws('b'), 'branch', '--show-current')).toBe('limnos/r1/03-ui');
+      const created = events.filter(e => e.type === 'BranchCreated' && e.path !== undefined).map(e => e.type === 'BranchCreated' && `${e.repo} ${e.branch} ${e.path ?? ''}`);
+      expect(created).toEqual([
+        'a limnos/r1/01-model build/01-model', 'a limnos/r1/02-api build/02-api', 'b limnos/r1/02-api build/02-api', 'b limnos/r1/03-ui build/03-ui',
+      ]);
+    });
+
+    it('fails a node that changed a repo the slice does not list', async () => {
+      await workspace.prepare();
+      const opened = await workspace.openSlice(slice(1, 'model'), ['a']);
+      await writeFile(join(ws('b'), 'stray.txt'), 'x');
+      const outcome = await workspace.commitStep({ ...slice(1, 'model'), subStep: 'implement' }, 'auto', opened.repos);
+      expect(outcome).toEqual({ ok: false, error: 'changed files in b (stray.txt), a repo slice 01-model doesn\'t list (it lists a)' });
+      expect(git(ws('a'), 'rev-list', '--count', 'HEAD')).toBe('1');
+    });
+
+    it('commits after the stack on the top of each repo\'s stack', async () => {
+      await workspace.prepare();
+      await workspace.openSlice(slice(1, 'model'), ['a']);
+      await writeFile(join(ws('a'), 'report.txt'), 'r');
+      await writeFile(join(ws('b'), 'report.txt'), 'r');
+      const outcome = await workspace.commitStep({ step: 'report' }, 'auto');
+      expect(outcome.ok).toBe(true);
+      const tips = workspace.tips();
+      expect(tips['a']?.slices['01-model']?.sha).toBe(git(ws('a'), 'rev-parse', 'limnos/r1/01-model'));
+      expect(git(ws('a'), 'log', '-1', '--format=%s', 'limnos/r1/01-model')).toBe('limnos(report): changes from step report');
+      expect(tips['b']?.sha).toBe(git(ws('b'), 'rev-parse', 'limnos/r1/run'));
+      expect(events.filter(e => e.type === 'Committed').map(e => e.type === 'Committed' && `${e.repo} ${e.branch}`)).toEqual(['a limnos/r1/01-model', 'b limnos/r1/run']);
+    });
   });
 });
