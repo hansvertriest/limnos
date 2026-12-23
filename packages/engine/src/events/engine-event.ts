@@ -1,0 +1,51 @@
+/**
+ * @entity engine-event
+ * @holds A typed event: RunStarted/Finished/Failed, StepStarted/Finished/Failed/Reused, SliceStarted/Finished/Failed, BranchCreated, Committed, Log, Message (agent text and tool activity), Warning. Each carries run id, sequence number, time and step-path; git events carry the repo name.
+ * @invariant Plain data, JSON-serialisable: the same objects go to subscribers and events.jsonl.
+ * @invariant Carries no presentation (no colours, no formatted text beyond the agent's own messages).
+ * @dependsOn step-path
+ */
+export type EngineEvent = EventEnvelope & EventBody;
+
+/**
+ * What every event carries. `path` is the node's step-path in storage form; run-level events
+ * have none.
+ * @entity engine-event
+ */
+export interface EventEnvelope {
+  readonly runId: string;
+  /** 1-based, per run, in publish order. */
+  readonly seq: number;
+  /** ISO time of publishing. */
+  readonly time: string;
+}
+
+/** @entity engine-event */
+export type EventBody =
+  | { readonly type: 'RunStarted'; readonly pipeline: string; readonly repos: readonly string[] }
+  | { readonly type: 'RunFinished'; readonly durationMs: number; readonly costUsd: number }
+  | { readonly type: 'RunFailed'; readonly error: string; readonly durationMs: number; readonly path?: string }
+  | { readonly type: 'StepStarted'; readonly path: string; readonly kind: 'agent' | 'command' | 'stack' }
+  | { readonly type: 'StepFinished'; readonly path: string; readonly durationMs: number; readonly outputs: Readonly<Record<string, string>> }
+  | { readonly type: 'StepFailed'; readonly path: string; readonly error: string; readonly durationMs: number }
+  | { readonly type: 'StepReused'; readonly path: string; readonly from: string }
+  | { readonly type: 'SliceStarted'; readonly path: string; readonly title: string }
+  | { readonly type: 'SliceFinished'; readonly path: string; readonly durationMs: number }
+  | { readonly type: 'SliceFailed'; readonly path: string; readonly error: string }
+  | { readonly type: 'BranchCreated'; readonly repo: string; readonly branch: string; readonly sha: string; readonly path?: string }
+  | { readonly type: 'Committed'; readonly repo: string; readonly branch: string; readonly sha: string; readonly message: string; readonly path: string }
+  | { readonly type: 'Log'; readonly path: string; readonly stream: LogStream; readonly text: string }
+  | { readonly type: 'Message'; readonly path: string; readonly role: 'assistant' | 'tool'; readonly text: string }
+  | { readonly type: 'Warning'; readonly message: string; readonly path?: string };
+
+/** @entity engine-event */
+export type LogStream = 'stdout' | 'stderr';
+
+/** @entity engine-event */
+export type EventType = EventBody['type'];
+
+/**
+ * An event as a component publishes it: the bus adds the sequence number and time.
+ * @entity engine-event
+ */
+export type EventInput = { readonly runId: string } & EventBody;

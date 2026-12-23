@@ -1,0 +1,39 @@
+/**
+ * @entity step-run
+ * @holds The state of one node (status.json): its step-path, kind, status (pending, running, succeeded, failed, reused, skipped), start/finish, duration, cost and tokens (agent), exit code (command), output paths by name, fingerprint, error, and for reused nodes the run it came from.
+ * @invariant A reused node keeps its parent's outputs, transcript and fingerprint byte for byte.
+ * @invariant succeeded means its declared outputs exist and validated and its commit policy held.
+ * @dependsOn step-path
+ */
+export interface StepRun {
+  /** The node's step-path in storage form, e.g. `lint` or `build/02-auth-api/implement`. */
+  readonly path: string;
+  readonly kind: 'agent' | 'command' | 'stack';
+  readonly status: StepStatus;
+  /** Position of the node in the run, so a reader can list nodes in run order. */
+  readonly order: number;
+  readonly startedAt?: string;
+  readonly finishedAt?: string;
+  readonly durationMs?: number;
+  readonly costUsd?: number;
+  readonly tokens?: TokenUsage;
+  readonly exitCode?: number;
+  /** Absolute output paths by output name. */
+  readonly outputs: Readonly<Record<string, string>>;
+  /** Commit SHAs this node made, by repo name. */
+  readonly commits: Readonly<Record<string, string>>;
+  /** Filled by the fingerprinter (build 2b). */
+  readonly fingerprint?: string;
+  readonly error?: string;
+  /** For a reused node: the run it was copied from. */
+  readonly reusedFrom?: string;
+}
+
+/** @entity step-run */
+export type StepStatus = 'pending' | 'running' | 'succeeded' | 'failed' | 'reused' | 'skipped';
+
+/** @entity step-run */
+export interface TokenUsage {
+  readonly input: number;
+  readonly output: number;
+}

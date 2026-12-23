@@ -1,0 +1,112 @@
+import { mkdtemp, readFile, rm, writeFile, mkdir } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import type { Pipeline } from '../pipeline/pipeline.js';
+import { RUN_FORMAT_VERSION } from '../run/run.js';
+import type { Run } from '../run/run.js';
+import type { StepRun } from '../run/step-run.js';
+import { RunStore, UnknownFormatError } from './run-store.js';
+
+let root: string;
+let store: RunStore;
+
+beforeEach(async () => {
+  root = await mkdtemp(join(tmpdir(), 'limnos-store-'));
+  store = new RunStore(join(root, 'runs'), () => new Date(2026, 11, 23, 14, 12));
+});
+
+afterEach(async () => {
+  await rm(root, { recursive: true, force: true });
+});
+
+function run(id: string, overrides: Partial<Run> = {}): Run {
+  return {
+    formatVersion: RUN_FORMAT_VERSION, id, pipeline: 'demo', pipelineFile: '/p.yaml', inputs: {}, repos: {},
+    status: 'running', startedAt: '2026-12-23T14:12:00Z', costUsd: 0, tokens: { input: 0, output: 0 }, warnings: [], ...overrides,
+  };
+}
+
+function stepRun(path: string, order: number): StepRun {
+  return { path, kind: 'command', status: 'succeeded', order, outputs: {}, commits: {} };
+}
+
+describe('RunStore', () => {
+  it('creates run ids of the documented form, unique per call', async () => {
+    const a = await store.createRun();
+    const b = await store.createRun();
+    expect(a).toMatch(/^20261223-1412-[0-9a-f]{3}$/);
+    expect(a).not.toBe(b);
+  });
+
+  it('writes and reads run.json, and refuses a format it does not know', async () => {
+    const id = await store.createRun();
+    await store.writeRun(run(id));
+    expect((await store.readRun(id))?.id).toBe(id);
+    await store.writeRun({ ...run(id), formatVersion: 99 });
+    await expect(store.readRun(id)).rejects.toBeInstanceOf(UnknownFormatError);
+    expect(await store.readRun('nope')).toBeUndefined();
+  });
+
+  it('lists runs newest first, filtered and limited, skipping unreadable ones', async () => {
+    await store.writeRun(run('20261223-1000-aaa'));
+    await store.writeRun(run('20261223-1100-bbb', { pipeline: 'other' }));
+    await store.writeRun(run('20261223-1200-ccc'));
+    await store.writeRun({ ...run('20261223-1300-ddd'), formatVersion: 99 });
+    expect((await store.listRuns()).map(r => r.id)).toEqual(['20261223-1200-ccc', '20261223-1100-bbb', '20261223-1000-aaa']);
+    expect((await store.listRuns({ pipeline: 'demo', limit: 1 })).map(r => r.id)).toEqual(['20261223-1200-ccc']);
+  });
+
+  it('keeps node state under steps/<storage path>/ and reads it back in run order', async () => {
+    const id = await store.createRun();
+    await store.writeStepRun(id, stepRun('report', 2));
+    await store.writeStepRun(id, stepRun('build/01-data-model/implement', 1));
+    await store.writeStepRun(id, stepRun('scope', 0));
+    await store.writeOutputFile(id, 'scope', 'status.json', '{}');
+    expect((await store.readStepRuns(id)).map(s => s.path)).toEqual(['scope', 'build/01-data-model/implement', 'report']);
+    const dirs = await store.nodeDirs(id, 'build/01-data-model/implement');
+    expect(dirs.out).toBe(join(store.runDir(id), 'steps/build/01-data-model/implement/out'));
+    expect(() => store.appendLog(id, 'Not A Path', 'stdout', 'x')).toThrow();
+  });
+
+  it('appends transcripts and logs, and reads a command transcript from its logs', async () => {
+    const id = await store.createRun();
+    store.appendLog(id, 'lint', 'stdout', 'one\n');
+    store.appendLog(id, 'lint', 'stdout', 'two\n');
+    expect(await store.readTranscript(id, 'lint')).toEqual([{ type: 'log', stream: 'stdout', text: 'one\ntwo\n' }]);
+    store.appendTranscript(id, 'scope', { type: 'message', role: 'assistant', text: 'hi' });
+    expect(await store.readTranscript(id, 'scope')).toEqual([{ type: 'message', role: 'assistant', text: 'hi' }]);
+    expect(await store.readTranscript(id, 'missing')).toBeUndefined();
+  });
+
+  it('snapshots the pipeline, its referenced files and file inputs', async () => {
+    const project = join(root, 'project');
+    await mkdir(join(project, 'context'), { recursive: true });
+    await writeFile(join(project, 'p.yaml'), 'name: demo\n');
+    await writeFile(join(project, 'context/a.md'), 'A');
+    await writeFile(join(project, 'doc.md'), 'scope');
+    const pipeline = { sourceFile: join(project, 'p.yaml'), referencedFiles: ['context/a.md'] } as unknown as Pipeline;
+    const id = await store.createRun();
+    const values = await store.snapshot(id, pipeline, project, {
+      scope: { type: 'file', source: join(project, 'doc.md') },
+      note: { type: 'text', value: 'hi' },
+    });
+    const dir = store.runDir(id);
+    expect(await readFile(join(dir, 'pipeline/pipeline.yaml'), 'utf8')).toBe('name: demo\n');
+    expect(await readFile(join(dir, 'pipeline/context/a.md'), 'utf8')).toBe('A');
+    expect(values['scope']).toEqual({ type: 'file', source: join(project, 'doc.md'), path: join(dir, 'inputs/scope.md') });
+    expect(values['note']).toEqual({ type: 'text', value: 'hi' });
+    expect(store.snapshotFile(id, 'context/a.md')).toBe(join(dir, 'pipeline/context/a.md'));
+    expect(() => store.snapshotFile(id, '../escape.md')).toThrow();
+  });
+
+  it('writes refs and appends events and run.log lines', async () => {
+    const id = await store.createRun();
+    await store.writeRefs(id, { a: { branch: `limnos/${id}`, sha: 'abc', slices: {} } });
+    expect((await store.readRefs(id))?.['a']?.sha).toBe('abc');
+    store.appendEvent(id, { runId: id, seq: 1, time: 't', type: 'Warning', message: 'x' });
+    store.appendRunLog(id, 'hello');
+    expect(await readFile(join(store.runDir(id), 'events.jsonl'), 'utf8')).toBe('{"runId":"' + id + '","seq":1,"time":"t","type":"Warning","message":"x"}\n');
+    expect(await readFile(join(store.runDir(id), 'run.log'), 'utf8')).toBe('hello\n');
+  });
+});

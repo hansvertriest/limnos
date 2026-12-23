@@ -1,0 +1,345 @@
+/**
+ * @mechanic run-store
+ * @responsibility Be the only reader and writer of the documented `runs/<id>/` layout.
+ * @hides A repository (Repository pattern) over the file system. Hides the folder layout, file names, formatVersion, run-id generation, atomic writes (write-then-rename so a crash never leaves a half file), the pipeline/context/input snapshot, transcript appends, and copying a reused node from a parent run.
+ * @interface createRun() → run id + folders; snapshot(pipeline files, inputs); write/read run, step-run, refs; nodeDirs(step-path) → output and context dirs; appendTranscript / appendLog / appendEvent; listRuns(filter) → summaries; readOutput, readTranscript.
+ * @dependsOn run, step-run, refs, step-path-codec, engine-config, pipeline, engine-event
+ * @rejected Each component writing its own files: the layout is a public contract, and scattered writers break it silently.
+ * @invariant The layout it writes is exactly the documented one; a layout change bumps formatVersion.
+ */
+import { randomBytes } from 'node:crypto';
+import { appendFileSync, mkdirSync } from 'node:fs';
+import { copyFile, mkdir, readdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import type { EngineEvent, LogStream } from '../events/engine-event.js';
+import type { Pipeline } from '../pipeline/pipeline.js';
+import type { Refs } from '../run/refs.js';
+import { RUN_FORMAT_VERSION, summarize } from '../run/run.js';
+import type { InputValue, Run, RunSummary } from '../run/run.js';
+import type { StepRun } from '../run/step-run.js';
+import { stepPathCodec } from '../step-path/step-path-codec.js';
+
+/** The folders of one node. */
+export interface NodeDirs {
+  readonly dir: string;
+  /** Declared outputs live here (`out/`). */
+  readonly out: string;
+  /** Context files the engine writes for the node (`context/`). */
+  readonly context: string;
+}
+
+/** A file or text input as the input binder resolved it, before it is copied into the run. */
+export type BoundInput =
+  | { readonly type: 'text'; readonly value: string }
+  | { readonly type: 'file'; readonly source: string };
+
+export interface RunFilter {
+  readonly pipeline?: string;
+  readonly limit?: number;
+}
+
+/** One line of a node's transcript (`transcript.jsonl`). */
+export type TranscriptEntry =
+  | { readonly type: 'log'; readonly stream: LogStream; readonly text: string }
+  | { readonly type: 'message'; readonly role: 'assistant' | 'tool'; readonly text: string };
+
+/** Thrown when a run folder was written by a format this engine doesn't know. */
+export class UnknownFormatError extends Error {}
+
+const RUN_FILE = 'run.json';
+const REFS_FILE = 'refs.json';
+const STATUS_FILE = 'status.json';
+const TRANSCRIPT_FILE = 'transcript.jsonl';
+const STEPS_DIR = 'steps';
+const PIPELINE_DIR = 'pipeline';
+const PIPELINE_FILE = 'pipeline.yaml';
+const ID_ATTEMPTS = 20;
+
+export class RunStore {
+  constructor(
+    private readonly runsDir: string,
+    private readonly now: () => Date = () => new Date(),
+  ) {}
+
+  // ---- runs ----------------------------------------------------------------------------------
+
+  /** Reserves a new run id (`20261223-1412-a3f`) and creates its folder. */
+  public async createRun(): Promise<string> {
+    await mkdir(this.runsDir, { recursive: true });
+    for (let attempt = 0; attempt < ID_ATTEMPTS; attempt++) {
+      const id = `${timestamp(this.now())}-${randomBytes(2).toString('hex').slice(0, 3)}`;
+      try {
+        await mkdir(this.runDir(id));
+        return id;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'EEXIST') {
+          throw error;
+        }
+      }
+    }
+    throw new Error('could not reserve a run id');
+  }
+
+  public runDir(id: string): string {
+    return join(this.runsDir, id);
+  }
+
+  /** The run workspace (`workspace/`), which holds a worktree per repo. */
+  public workspaceDir(id: string): string {
+    return join(this.runDir(id), 'workspace');
+  }
+
+  /** The pipeline snapshot folder; the snapshot loads from here like a project root. */
+  public snapshotDir(id: string): string {
+    return join(this.runDir(id), PIPELINE_DIR);
+  }
+
+  /** Path of a referenced pipeline file (instructions, `file:` context) in the snapshot. */
+  public snapshotFile(id: string, file: string): string {
+    return this.inside(this.snapshotDir(id), file);
+  }
+
+  /**
+   * Copies the pipeline file and every file it references into `pipeline/`, and file inputs into
+   * `inputs/<name><ext>`. Returns the input values with their copies.
+   */
+  public async snapshot(
+    id: string,
+    pipeline: Pipeline,
+    projectRoot: string,
+    inputs: Readonly<Record<string, BoundInput>>,
+  ): Promise<Record<string, InputValue>> {
+    const snapshot = this.snapshotDir(id);
+    await copyInto(pipeline.sourceFile, join(snapshot, PIPELINE_FILE));
+    for (const file of pipeline.referencedFiles) {
+      await copyInto(resolve(projectRoot, file), this.inside(snapshot, file));
+    }
+    const values: Record<string, InputValue> = {};
+    for (const [name, input] of Object.entries(inputs)) {
+      if (input.type === 'text') {
+        values[name] = input;
+        continue;
+      }
+      const copy = join(this.runDir(id), 'inputs', `${name}${extname(input.source)}`);
+      await copyInto(input.source, copy);
+      values[name] = { type: 'file', source: input.source, path: copy };
+    }
+    return values;
+  }
+
+  public async writeRun(run: Run): Promise<void> {
+    await writeJsonAtomic(join(this.runDir(run.id), RUN_FILE), run);
+  }
+
+  /** The run record, or undefined if there is no such run. Throws for a format it doesn't know. */
+  public async readRun(id: string): Promise<Run | undefined> {
+    const run = await readJson<Run>(join(this.runDir(id), RUN_FILE));
+    if (run !== undefined && run.formatVersion !== RUN_FORMAT_VERSION) {
+      throw new UnknownFormatError(`run ${id} has format version ${String(run.formatVersion)}; this engine reads version ${RUN_FORMAT_VERSION}`);
+    }
+    return run;
+  }
+
+  /** Summaries of every readable run, newest first. */
+  public async listRuns(filter: RunFilter = {}): Promise<RunSummary[]> {
+    let ids: string[];
+    try {
+      ids = await readdir(this.runsDir);
+    } catch {
+      return [];
+    }
+    const summaries: RunSummary[] = [];
+    for (const id of ids.sort().reverse()) {
+      let run: Run | undefined;
+      try {
+        run = await this.readRun(id);
+      } catch {
+        continue;
+      }
+      if (run === undefined || (filter.pipeline !== undefined && run.pipeline !== filter.pipeline)) {
+        continue;
+      }
+      summaries.push(summarize(run));
+      if (filter.limit !== undefined && summaries.length >= filter.limit) {
+        break;
+      }
+    }
+    return summaries;
+  }
+
+  // ---- refs ----------------------------------------------------------------------------------
+
+  public async writeRefs(id: string, refs: Refs): Promise<void> {
+    await writeJsonAtomic(join(this.runDir(id), REFS_FILE), refs);
+  }
+
+  public async readRefs(id: string): Promise<Refs | undefined> {
+    return readJson<Refs>(join(this.runDir(id), REFS_FILE));
+  }
+
+  // ---- nodes ---------------------------------------------------------------------------------
+
+  /** The folders of a node (`steps/<storage path>/`), created if needed. */
+  public async nodeDirs(id: string, node: string): Promise<NodeDirs> {
+    const dir = this.nodeDir(id, node);
+    const dirs = { dir, out: join(dir, 'out'), context: join(dir, 'context') };
+    await mkdir(dirs.out, { recursive: true });
+    return dirs;
+  }
+
+  public async writeStepRun(id: string, stepRun: StepRun): Promise<void> {
+    await writeJsonAtomic(join(this.nodeDir(id, stepRun.path), STATUS_FILE), stepRun);
+  }
+
+  public async readStepRun(id: string, node: string): Promise<StepRun | undefined> {
+    return readJson<StepRun>(join(this.nodeDir(id, node), STATUS_FILE));
+  }
+
+  /** Every node's state, in run order. */
+  public async readStepRuns(id: string): Promise<StepRun[]> {
+    const root = join(this.runDir(id), STEPS_DIR);
+    let files: string[];
+    try {
+      files = (await readdir(root, { recursive: true }))
+        .filter(file => basename(file) === STATUS_FILE && stepPathCodec.parseStorage(dirname(file).split(sep).join('/')).ok);
+    } catch {
+      return [];
+    }
+    const runs: StepRun[] = [];
+    for (const file of files) {
+      const stepRun = await readJson<StepRun>(join(root, file));
+      if (stepRun !== undefined) {
+        runs.push(stepRun);
+      }
+    }
+    return runs.sort((a, b) => a.order - b.order);
+  }
+
+  /** Writes a file the engine makes for a node's context (`context/<name>`) and returns its path. */
+  public async writeContextFile(id: string, node: string, name: string, content: string): Promise<string> {
+    const file = this.inside(join(this.nodeDir(id, node), 'context'), name);
+    await mkdir(dirname(file), { recursive: true });
+    await writeFile(file, content);
+    return file;
+  }
+
+  /** Path of a file in a node's output dir. */
+  public outputPath(id: string, node: string, file: string): string {
+    return this.inside(join(this.nodeDir(id, node), 'out'), file);
+  }
+
+  /** Contents of a file in a node's output dir, or undefined if it doesn't exist. */
+  public async readOutputFile(id: string, node: string, file: string): Promise<string | undefined> {
+    try {
+      return await readFile(this.outputPath(id, node, file), 'utf8');
+    } catch {
+      return undefined;
+    }
+  }
+
+  public async writeOutputFile(id: string, node: string, file: string, content: string): Promise<string> {
+    const path = this.outputPath(id, node, file);
+    await mkdir(dirname(path), { recursive: true });
+    await writeFile(path, content);
+    return path;
+  }
+
+  /** Appends one entry to `transcript.jsonl`. Synchronous, so entries keep their order. */
+  public appendTranscript(id: string, node: string, entry: TranscriptEntry): void {
+    appendLine(join(this.nodeDir(id, node), TRANSCRIPT_FILE), JSON.stringify(entry));
+  }
+
+  /** Appends output of a command to `stdout.log` or `stderr.log`. */
+  public appendLog(id: string, node: string, stream: LogStream, text: string): void {
+    const file = join(this.nodeDir(id, node), `${stream}.log`);
+    mkdirSync(dirname(file), { recursive: true });
+    appendFileSync(file, text);
+  }
+
+  /**
+   * A node's transcript. A command node has none; its stdout and stderr logs are returned as log
+   * entries instead.
+   */
+  public async readTranscript(id: string, node: string): Promise<TranscriptEntry[] | undefined> {
+    const dir = this.nodeDir(id, node);
+    const transcript = await readText(join(dir, TRANSCRIPT_FILE));
+    if (transcript !== undefined) {
+      return transcript.split('\n').filter(line => line !== '').map(line => JSON.parse(line) as TranscriptEntry);
+    }
+    const entries: TranscriptEntry[] = [];
+    for (const stream of ['stdout', 'stderr'] as const) {
+      const text = await readText(join(dir, `${stream}.log`));
+      if (text !== undefined) {
+        entries.push({ type: 'log', stream, text });
+      }
+    }
+    return entries.length > 0 || await this.readStepRun(id, node) !== undefined ? entries : undefined;
+  }
+
+  // ---- events --------------------------------------------------------------------------------
+
+  /** Appends an event to `events.jsonl`. */
+  public appendEvent(id: string, event: EngineEvent): void {
+    appendLine(join(this.runDir(id), 'events.jsonl'), JSON.stringify(event));
+  }
+
+  /** Appends a line to the plain `run.log`. */
+  public appendRunLog(id: string, line: string): void {
+    appendLine(join(this.runDir(id), 'run.log'), line);
+  }
+
+  // ---- helpers -------------------------------------------------------------------------------
+
+  private nodeDir(id: string, node: string): string {
+    const parsed = stepPathCodec.parseStorage(node);
+    if (!parsed.ok) {
+      throw new Error(parsed.errors.map(e => e.message).join('; '));
+    }
+    return join(this.runDir(id), STEPS_DIR, ...node.split('/'));
+  }
+
+  /** `file` resolved inside `dir`; refuses paths that escape it. */
+  private inside(dir: string, file: string): string {
+    const path = resolve(dir, file);
+    const rel = relative(dir, path);
+    if (rel === '' || rel.startsWith('..') || isAbsolute(rel)) {
+      throw new Error(`\`${file}\` is not a path inside ${dir}`);
+    }
+    return path;
+  }
+}
+
+function timestamp(date: Date): string {
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${date.getFullYear()}${pad(date.getMonth() + 1)}${pad(date.getDate())}-${pad(date.getHours())}${pad(date.getMinutes())}`;
+}
+
+async function copyInto(from: string, to: string): Promise<void> {
+  await mkdir(dirname(to), { recursive: true });
+  await copyFile(from, to);
+}
+
+async function writeJsonAtomic(file: string, value: unknown): Promise<void> {
+  await mkdir(dirname(file), { recursive: true });
+  const temp = `${file}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
+  await writeFile(temp, `${JSON.stringify(value, null, 2)}\n`);
+  await rename(temp, file);
+}
+
+async function readText(file: string): Promise<string | undefined> {
+  try {
+    return await readFile(file, 'utf8');
+  } catch {
+    return undefined;
+  }
+}
+
+async function readJson<T>(file: string): Promise<T | undefined> {
+  const text = await readText(file);
+  return text === undefined ? undefined : JSON.parse(text) as T;
+}
+
+function appendLine(file: string, line: string): void {
+  mkdirSync(dirname(file), { recursive: true });
+  appendFileSync(file, `${line}\n`);
+}

@@ -1,0 +1,25 @@
+import { describe, expect, it } from 'vitest';
+import type { EngineEvent } from './engine-event.js';
+import { EventBus } from './event-bus.js';
+import { EventJournal } from './event-journal.js';
+
+describe('EventJournal', () => {
+  it('appends every event of its run to events.jsonl and a plain line to run.log', () => {
+    const events: EngineEvent[] = [];
+    const lines: string[] = [];
+    const bus = new EventBus();
+    const journal = new EventJournal(bus, {
+      appendEvent: (_id, event) => events.push(event),
+      appendRunLog: (_id, line) => lines.push(line),
+    });
+    const detach = journal.attach('r1');
+    bus.publish({ runId: 'r1', type: 'StepStarted', path: 'lint', kind: 'command' });
+    bus.publish({ runId: 'r1', type: 'Log', path: 'lint', stream: 'stdout', text: 'ok\n' });
+    bus.publish({ runId: 'r2', type: 'StepStarted', path: 'lint', kind: 'command' });
+    detach();
+    bus.publish({ runId: 'r1', type: 'StepFinished', path: 'lint', durationMs: 5, outputs: {} });
+    expect(events.map(e => e.type)).toEqual(['StepStarted', 'Log']);
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatch(/ lint started \(command\)$/);
+  });
+});
