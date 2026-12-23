@@ -171,10 +171,17 @@ describe('agent and stack steps before their build steps land', () => {
       yield* scriptedSession('scoped it', { costUsd: 0.25, turns: 3 });
     };
     const handle = await startFeature({ agent: new AgentStepExecutor(query, {}) });
+    const finished: EngineEvent[] = [];
+    handle.subscribe(event => {
+      if (event.type === 'StepFinished') {
+        finished.push(event);
+      }
+    });
     const run = await handle.done;
     const details = await createEngine({ projectRoot: fixtures, runsDir: join(root.dir, 'runs') }).getRun(run.id);
     const scope = details?.steps.find(step => step.path === 'scope');
     expect(scope).toMatchObject({ status: 'succeeded', costUsd: 0.25, turns: 3 });
+    expect(finished[0]).toMatchObject({ path: 'scope', costUsd: 0.25, turns: 3 });
     expect(await readFile(scope?.outputs['summary'] ?? '', 'utf8')).toBe('scoped it');
     expect(prompts[0]).toContain(`- input scope: ${join(root.dir, 'runs', run.id, 'inputs/scope.md')}`);
   });

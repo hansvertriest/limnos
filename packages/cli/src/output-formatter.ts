@@ -8,7 +8,7 @@
  */
 import { relative } from 'node:path';
 import type { LoadResult, Pipeline, Refs, RunDetails, RunSummary, StepRun, TranscriptEntry, ValidationError } from '@limnos/engine';
-import { seconds, short } from './progress-renderer.js';
+import { agentFacts, cost, seconds, short } from './progress-renderer.js';
 
 /** One output of a step, with its contents. */
 export interface OutputView {
@@ -100,7 +100,7 @@ export class TextFormatter implements OutputFormatter {
   }
 
   public step(step: StepRun, outputs: readonly OutputView[]): string {
-    const lines = this.stepLines(step);
+    const lines = [...this.stepLines(step), ...this.tokenLines(step)];
     for (const output of outputs) {
       lines.push('', `--- ${output.name}  ${this.path(output.path)}`, output.content === undefined ? '(missing)' : output.content.trimEnd());
     }
@@ -111,7 +111,7 @@ export class TextFormatter implements OutputFormatter {
   }
 
   public transcript(step: StepRun, entries: readonly TranscriptEntry[]): string {
-    const lines = this.stepLines(step);
+    const lines = [...this.stepLines(step), ...this.tokenLines(step)];
     for (const entry of entries) {
       lines.push('', entry.type === 'log' ? `--- ${entry.stream}` : `--- ${entry.role}`, entry.text.trimEnd());
     }
@@ -126,7 +126,7 @@ export class TextFormatter implements OutputFormatter {
     const facts = [
       step.durationMs !== undefined ? seconds(step.durationMs) : undefined,
       step.exitCode !== undefined ? `exit ${step.exitCode}` : undefined,
-      step.costUsd !== undefined ? cost(step.costUsd) : undefined,
+      ...agentFacts(step),
     ].filter(fact => fact !== undefined);
     const lines = [`${indent}${MARK[step.status]} ${step.path}  ${step.kind}  ${step.status}${facts.length > 0 ? `  ${facts.join('  ')}` : ''}`];
     if (step.error !== undefined) {
@@ -139,6 +139,19 @@ export class TextFormatter implements OutputFormatter {
       lines.push(`${indent}    commit ${name}  ${short(sha)}`);
     }
     return lines;
+  }
+
+  /** An agent step's token usage, for the single-step views. */
+  private tokenLines(step: StepRun): string[] {
+    const tokens = step.tokens;
+    if (tokens === undefined) {
+      return [];
+    }
+    const parts = [`in ${count(tokens.input)}`, `out ${count(tokens.output)}`];
+    if (tokens.cacheRead !== undefined || tokens.cacheWrite !== undefined) {
+      parts.push(`cache read ${count(tokens.cacheRead ?? 0)}`, `cache write ${count(tokens.cacheWrite ?? 0)}`);
+    }
+    return [`${'  '.repeat(step.path.split('/').length)}    tokens  ${parts.join('  ')}`];
   }
 
   private errorLines(title: string, errors: readonly ValidationError[]): string {
@@ -207,8 +220,8 @@ function json(value: unknown): string {
   return JSON.stringify(value, null, 2);
 }
 
-function cost(usd: number): string {
-  return `$${usd.toFixed(2)}`;
+function count(n: number): string {
+  return n.toLocaleString('en-US');
 }
 
 function table(header: readonly string[], rows: readonly (readonly string[])[]): string {

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { EngineEvent, EventListener } from '@limnos/engine';
-import { ProgressRenderer, seconds } from './progress-renderer.js';
+import { ProgressRenderer, cost, seconds } from './progress-renderer.js';
 import type { ProgressLevel } from './progress-renderer.js';
 
 const base = { runId: 'r1', time: 't' };
@@ -44,6 +44,34 @@ describe('ProgressRenderer', () => {
       '      ✗ build/02-auth/verify  0.1s  exit 1',
       '✗ run r1 failed at build/02-auth/verify after 2.0s: exit 1',
     ]);
+  });
+
+  it('shows cost and turns of an agent step, and its tool calls apart from its text when verbose', () => {
+    const agent: EngineEvent[] = [
+      { ...base, seq: 1, type: 'StepStarted', path: 'scope', kind: 'agent' },
+      { ...base, seq: 2, type: 'Message', path: 'scope', role: 'assistant', text: 'Writing the file.\n\nDone soon.' },
+      { ...base, seq: 3, type: 'Message', path: 'scope', role: 'tool', text: 'Write /tmp/a/hello.txt' },
+      { ...base, seq: 4, type: 'StepFinished', path: 'scope', durationMs: 4200, outputs: {}, costUsd: 0.0123, turns: 3 },
+    ];
+    const lines: string[] = [];
+    const handle = {
+      subscribe(listener: EventListener) {
+        agent.forEach(listener);
+        return () => undefined;
+      },
+    };
+    new ProgressRenderer(line => lines.push(line), false).attach(handle, 'verbose');
+    expect(lines).toEqual([
+      '  ▸ scope  agent',
+      '    │ Writing the file.',
+      '    │ Done soon.',
+      '    │ → Write /tmp/a/hello.txt',
+      '  ✓ scope  4.2s  $0.0123  3 turns',
+    ]);
+  });
+
+  it('formats cost with cents from a dollar up', () => {
+    expect([cost(0), cost(0.0123), cost(2.5)]).toEqual(['$0.00', '$0.0123', '$2.50']);
   });
 
   it('colours only on a terminal', () => {

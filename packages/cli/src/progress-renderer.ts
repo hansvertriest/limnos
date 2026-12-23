@@ -43,7 +43,7 @@ export class ProgressRenderer {
       case 'StepStarted':
         return quiet ? [] : [`${this.indent(event.path)}${this.paint('cyan', '▸')} ${event.path}  ${this.paint('dim', event.kind)}`];
       case 'StepFinished':
-        return quiet ? [] : [`${this.indent(event.path)}${this.paint('green', '✓')} ${event.path}  ${this.paint('dim', seconds(event.durationMs))}`];
+        return quiet ? [] : [`${this.indent(event.path)}${this.paint('green', '✓')} ${event.path}  ${this.paint('dim', [seconds(event.durationMs), ...agentFacts(event)].join('  '))}`];
       case 'StepFailed':
         return [`${this.indent(event.path)}${this.paint('red', '✗')} ${event.path}  ${this.paint('dim', seconds(event.durationMs))}  ${event.error}`];
       case 'StepReused':
@@ -59,13 +59,22 @@ export class ProgressRenderer {
       case 'Warning':
         return [`${this.indent(event.path)}${this.paint('yellow', '!')} ${event.message}`];
       case 'Log':
-      case 'Message':
         return level === 'verbose' ? this.stream(event.path, event.text) : [];
+      case 'Message':
+        return level === 'verbose' ? this.message(event.path, event.role, event.text) : [];
     }
   }
 
   private stream(path: string, text: string): string[] {
     return text.split('\n').filter(line => line.trim() !== '').map(line => `${this.indent(path)}  ${this.paint('dim', '│')} ${line}`);
+  }
+
+  /** Agent text streams like output; a tool call is one dimmed `→` line, so the two read apart. */
+  private message(path: string, role: 'assistant' | 'tool', text: string): string[] {
+    if (role === 'assistant') {
+      return this.stream(path, text);
+    }
+    return [`${this.indent(path)}  ${this.paint('dim', `│ → ${text.replace(/\s+/g, ' ').trim()}`)}`];
   }
 
   /** Two spaces per level of the step-path: a sub-step of a slice sits deeper than a top-level step. */
@@ -85,6 +94,19 @@ export class ProgressRenderer {
 
 export function seconds(ms: number): string {
   return ms < 10_000 ? `${(ms / 1000).toFixed(1)}s` : ms < 3_600_000 ? `${Math.floor(ms / 60_000)}m${String(Math.round(ms / 1000) % 60).padStart(2, '0')}s` : `${(ms / 3_600_000).toFixed(1)}h`;
+}
+
+/** Dollars: cents from a dollar up, otherwise four decimals so a cheap agent step doesn't read as $0.00. */
+export function cost(usd: number): string {
+  return usd >= 1 || usd === 0 ? `$${usd.toFixed(2)}` : `$${usd.toFixed(4)}`;
+}
+
+/** Cost and turns of an agent step, when it reported them. */
+export function agentFacts(facts: { readonly costUsd?: number; readonly turns?: number }): string[] {
+  return [
+    ...facts.costUsd !== undefined ? [cost(facts.costUsd)] : [],
+    ...facts.turns !== undefined ? [`${facts.turns} turn${facts.turns === 1 ? '' : 's'}`] : [],
+  ];
 }
 
 export function short(sha: string): string {

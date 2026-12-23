@@ -91,7 +91,15 @@ export class StepRunner {
       }
       const finished = this.finish(running, started, result, { status: 'succeeded', fingerprint, outputs: collected.outputs, commits: commit.commits });
       await this.store.writeStepRun(runId, finished);
-      this.events.publish({ runId, type: 'StepFinished', path, durationMs: finished.durationMs ?? 0, outputs: finished.outputs });
+      this.events.publish({
+        runId,
+        type: 'StepFinished',
+        path,
+        durationMs: finished.durationMs ?? 0,
+        outputs: finished.outputs,
+        ...finished.costUsd !== undefined ? { costUsd: finished.costUsd } : {},
+        ...finished.turns !== undefined ? { turns: finished.turns } : {},
+      });
       return finished;
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);

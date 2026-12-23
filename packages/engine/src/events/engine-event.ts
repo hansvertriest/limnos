@@ -26,7 +26,15 @@ export type EventBody =
   | { readonly type: 'RunFinished'; readonly durationMs: number; readonly costUsd: number }
   | { readonly type: 'RunFailed'; readonly error: string; readonly durationMs: number; readonly path?: string }
   | { readonly type: 'StepStarted'; readonly path: string; readonly kind: 'agent' | 'command' | 'stack' }
-  | { readonly type: 'StepFinished'; readonly path: string; readonly durationMs: number; readonly outputs: Readonly<Record<string, string>> }
+  | {
+    readonly type: 'StepFinished';
+    readonly path: string;
+    readonly durationMs: number;
+    readonly outputs: Readonly<Record<string, string>>;
+    /** Agent steps: what the session cost and how many turns it took. */
+    readonly costUsd?: number;
+    readonly turns?: number;
+  }
   | { readonly type: 'StepFailed'; readonly path: string; readonly error: string; readonly durationMs: number }
   | { readonly type: 'StepReused'; readonly path: string; readonly from: string }
   | { readonly type: 'SliceStarted'; readonly path: string; readonly title: string }
