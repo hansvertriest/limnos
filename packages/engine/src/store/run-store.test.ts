@@ -48,6 +48,22 @@ describe('RunStore', () => {
     expect(await store.readRun('nope')).toBeUndefined();
   });
 
+  it('treats anything that is not a run id as an unknown run, even if it names a folder with a run in it', async () => {
+    const elsewhere = join(root, 'elsewhere');
+    await mkdir(join(elsewhere, 'steps', 'a'), { recursive: true });
+    await writeFile(join(elsewhere, 'run.json'), JSON.stringify(run('20261223-1000-aaa')));
+    await writeFile(join(elsewhere, 'refs.json'), '{}');
+    await writeFile(join(elsewhere, 'steps', 'a', 'status.json'), JSON.stringify(stepRun('a', 0)));
+    expect(await store.readRun('../elsewhere')).toBeUndefined();
+    expect(await store.readRefs('../elsewhere')).toBeUndefined();
+    expect(await store.readStepRuns('../elsewhere')).toEqual([]);
+    expect(await store.readStepRun('../elsewhere', 'a')).toBeUndefined();
+    expect(await store.readTranscript('../elsewhere', 'a')).toBeUndefined();
+    expect(() => store.runDir('../elsewhere')).toThrow('not a run id');
+    expect(RunStore.isRunId('20261223-1412-a3f')).toBe(true);
+    expect(RunStore.isRunId('20261223-1412-A3F')).toBe(false);
+  });
+
   it('lists runs newest first, filtered and limited, skipping unreadable ones', async () => {
     await store.writeRun(run('20261223-1000-aaa', { startedAt: '2026-12-23T10:00:00Z' }));
     await store.writeRun(run('20261223-1100-bbb', { pipeline: 'other', startedAt: '2026-12-23T11:00:00Z' }));
@@ -58,9 +74,9 @@ describe('RunStore', () => {
   });
 
   it('orders runs started in the same minute by start time, not by their random suffix', async () => {
-    await store.writeRun(run('20261223-1412-zzz', { startedAt: '2026-12-23T14:12:01.000Z' }));
-    await store.writeRun(run('20261223-1412-aaa', { startedAt: '2026-12-23T14:12:40.000Z' }));
-    expect((await store.listRuns()).map(r => r.id)).toEqual(['20261223-1412-aaa', '20261223-1412-zzz']);
+    await store.writeRun(run('20261223-1412-fff', { startedAt: '2026-12-23T14:12:01.000Z' }));
+    await store.writeRun(run('20261223-1412-000', { startedAt: '2026-12-23T14:12:40.000Z' }));
+    expect((await store.listRuns()).map(r => r.id)).toEqual(['20261223-1412-000', '20261223-1412-fff']);
   });
 
   it('keeps node state under steps/<storage path>/ and reads it back in run order', async () => {

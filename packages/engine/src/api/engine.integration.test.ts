@@ -121,6 +121,9 @@ describe('a command-only run over two repos', () => {
     expect((await engine.getRefs(run.id, 'b'))?.sha).toBe(git(b, 'rev-parse', `limnos/${run.id}/run`));
     expect(Object.keys(await engine.getRefs(run.id) ?? {})).toEqual(['a', 'b']);
     expect(await engine.getRun('nope')).toBeUndefined();
+    expect(await engine.getRun(`../runs/${run.id}`)).toBeUndefined();
+    expect(await engine.getRefs(`./${run.id}`)).toBeUndefined();
+    expect(await engine.readTranscript(`../runs/${run.id}`, { step: 'write-a' })).toBeUndefined();
   });
 
   it('stops after --to and marks the rest skipped', async () => {

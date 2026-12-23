@@ -60,6 +60,8 @@ const STEPS_DIR = 'steps';
 const PIPELINE_DIR = 'pipeline';
 const PIPELINE_FILE = 'pipeline.yaml';
 const ID_ATTEMPTS = 20;
+/** The run id format `createRun` makes (`20261223-1412-a3f`). */
+const RUN_ID = /^\d{8}-\d{4}-[0-9a-f]{3}$/;
 /** What belongs to a node itself; a stack's slice folders are nodes of their own. */
 const NODE_ENTRIES = [STATUS_FILE, TRANSCRIPT_FILE, 'stdout.log', 'stderr.log', 'out', 'context'];
 
@@ -93,7 +95,16 @@ export class RunStore {
     await rm(this.runDir(id), { recursive: true, force: true });
   }
 
+  /** Whether `id` has the run id format; anything else is no run (and no path under `runs/`). */
+  public static isRunId(id: string): boolean {
+    return RUN_ID.test(id);
+  }
+
+  /** The run's folder. Throws for a string that is not a run id, so it can't name a path elsewhere. */
   public runDir(id: string): string {
+    if (!RunStore.isRunId(id)) {
+      throw new Error(`\`${id}\` is not a run id`);
+    }
     return join(this.runsDir, id);
   }
 
@@ -144,8 +155,11 @@ export class RunStore {
     await writeJsonAtomic(join(this.runDir(run.id), RUN_FILE), run);
   }
 
-  /** The run record, or undefined if there is no such run. Throws for a format it doesn't know. */
+  /** The run record, or undefined if there is no such run (or `id` is no run id). Throws for a format it doesn't know. */
   public async readRun(id: string): Promise<Run | undefined> {
+    if (!RunStore.isRunId(id)) {
+      return undefined;
+    }
     const run = await readJson<Run>(join(this.runDir(id), RUN_FILE));
     if (run !== undefined && run.formatVersion !== RUN_FORMAT_VERSION) {
       throw new UnknownFormatError(`run ${id} has format version ${String(run.formatVersion)}; this engine reads version ${RUN_FORMAT_VERSION}`);
@@ -184,6 +198,9 @@ export class RunStore {
   }
 
   public async readRefs(id: string): Promise<Refs | undefined> {
+    if (!RunStore.isRunId(id)) {
+      return undefined;
+    }
     return readJson<Refs>(join(this.runDir(id), REFS_FILE));
   }
 
@@ -202,11 +219,17 @@ export class RunStore {
   }
 
   public async readStepRun(id: string, node: string): Promise<StepRun | undefined> {
+    if (!RunStore.isRunId(id)) {
+      return undefined;
+    }
     return readJson<StepRun>(join(this.nodeDir(id, node), STATUS_FILE));
   }
 
   /** Every node's state, in run order. */
   public async readStepRuns(id: string): Promise<StepRun[]> {
+    if (!RunStore.isRunId(id)) {
+      return [];
+    }
     const root = join(this.runDir(id), STEPS_DIR);
     let files: string[];
     try {
@@ -315,6 +338,9 @@ export class RunStore {
    * entries instead.
    */
   public async readTranscript(id: string, node: string): Promise<TranscriptEntry[] | undefined> {
+    if (!RunStore.isRunId(id)) {
+      return undefined;
+    }
     const dir = this.nodeDir(id, node);
     const transcript = await readText(join(dir, TRANSCRIPT_FILE));
     if (transcript !== undefined) {
