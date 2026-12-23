@@ -5,18 +5,30 @@ Instructions for agents (and humans) working in this repo.
 ## What Limnos is
 
 Limnos runs end-to-end agent pipelines defined in YAML. Each step is a separate Claude Agent SDK
-session, and steps run in a fixed order. The input is a scoping doc; the output is code, artifacts
-and a dyffle visualization. A read-only UI sits on top of the run storage.
+session, and steps run in a fixed order. The input is a scoping doc; a run produces code (branches)
+and artifacts or step outputs. How those are presented (for example as a dyffle visualization) is
+up to the client.
 Stack: TypeScript on Node, the Claude Agent SDK for TS, and zod for the YAML schema.
+
+## Architecture: engine first, clients on top
+
+- `packages/engine` is a standalone library and the only place with pipeline logic.
+- It is **client-agnostic**: no CLI, terminal, UI or dyffle concerns in it. It exposes a typed
+  public API (load/validate pipelines, start and rerun runs, query runs) and an event stream for
+  progress. Anyone can build their own client on it.
+- `packages/cli` and `packages/ui` are clients. They depend on the engine's public API only, never
+  on its internals, and never on each other. The engine never depends on a client.
+- Run storage formats are part of the engine's contract, so clients can read them.
 
 ## Folder structure
 
 ```
 limnos/
   packages/
-    engine/      # YAML schema, loader, runner, context resolver, Agent SDK wrapper
-    cli/         # `limnos run <pipeline> --scope doc.md`
-    ui/          # read-only web app over run storage
+    engine/      # client-agnostic library: YAML schema, loader, runner, context resolver,
+                 # Agent SDK wrapper, public API + event stream
+    cli/         # a thin client over the engine API: `limnos run <pipeline> --scope doc.md`
+    ui/          # a read-only web app (one possible client)
   pipelines/     # pipeline YAML files (the library)
   context/       # md instruction / context files referenced by pipelines
   runs/          # run outputs, one folder per run (gitignored)
