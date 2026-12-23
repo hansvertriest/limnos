@@ -1,12 +1,16 @@
 #!/usr/bin/env node
 import { CliApp } from './cli-app.js';
+import { ListCommand } from './commands/list-command.js';
+import { RunCommand } from './commands/run-command.js';
+import { ShowCommand } from './commands/show-command.js';
 import { ValidateCommand } from './commands/validate-command.js';
 
-const app = new CliApp([new ValidateCommand()], {
+const app = new CliApp([new ValidateCommand(), new RunCommand(), new ListCommand(), new ShowCommand()], {
   // `npx limnos` inside a workspace runs from the package folder; INIT_CWD is where the user typed it.
   cwd: process.env['INIT_CWD'] ?? process.cwd(),
   out: text => console.log(text),
   err: text => console.error(text),
+  isTTY: process.stdout.isTTY,
 });
 
 process.exitCode = await app.main(process.argv.slice(2));

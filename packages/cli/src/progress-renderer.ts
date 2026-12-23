@@ -1,0 +1,92 @@
+/**
+ * @mechanic progress-renderer
+ * @responsibility Render a live run's events as terminal progress.
+ * @hides An Observer on a RunHandle. Hides TTY colours, indentation by step-path, quiet/default/verbose levels (verbose streams command output and agent messages) and the final line.
+ * @interface attach(RunHandle, level) → detach.
+ * @dependsOn engine-api, engine-event, step-path-codec
+ * @rejected Printing from inside the engine: rejected by the engine ↔ client contract.
+ */
+import { stepPathCodec } from '@limnos/engine';
+import type { EngineEvent, RunHandle } from '@limnos/engine';
+
+export type ProgressLevel = 'quiet' | 'default' | 'verbose';
+
+const COLORS = { green: 32, red: 31, yellow: 33, dim: 2, bold: 1, cyan: 36 } as const;
+type Color = keyof typeof COLORS;
+
+export class ProgressRenderer {
+  constructor(
+    private readonly out: (text: string) => void,
+    private readonly color: boolean,
+  ) {}
+
+  public attach(handle: Pick<RunHandle, 'subscribe'>, level: ProgressLevel): () => void {
+    return handle.subscribe(event => {
+      for (const line of this.lines(event, level)) {
+        this.out(line);
+      }
+    });
+  }
+
+  /** The lines an event prints at a level; most events print one line or none. */
+  private lines(event: EngineEvent, level: ProgressLevel): string[] {
+    const quiet = level === 'quiet';
+    switch (event.type) {
+      case 'RunStarted':
+        return quiet ? [] : [`${this.paint('bold', `run ${event.runId}`)}  ${event.pipeline}  ${this.paint('dim', `repos ${event.repos.join(', ')}`)}`];
+      case 'RunFinished':
+        return [`${this.paint('green', '✓')} run ${event.runId} succeeded in ${seconds(event.durationMs)}`];
+      case 'RunFailed':
+        return [`${this.paint('red', '✗')} run ${event.runId} failed${event.path !== undefined ? ` at ${event.path}` : ''} after ${seconds(event.durationMs)}: ${event.error}`];
+      case 'BranchCreated':
+        return quiet ? [] : [`${this.indent(event.path)}${this.paint('dim', `branch ${event.repo}  ${event.branch} @ ${short(event.sha)}`)}`];
+      case 'StepStarted':
+        return quiet ? [] : [`${this.indent(event.path)}${this.paint('cyan', '▸')} ${event.path}  ${this.paint('dim', event.kind)}`];
+      case 'StepFinished':
+        return quiet ? [] : [`${this.indent(event.path)}${this.paint('green', '✓')} ${event.path}  ${this.paint('dim', seconds(event.durationMs))}`];
+      case 'StepFailed':
+        return [`${this.indent(event.path)}${this.paint('red', '✗')} ${event.path}  ${this.paint('dim', seconds(event.durationMs))}  ${event.error}`];
+      case 'StepReused':
+        return quiet ? [] : [`${this.indent(event.path)}${this.paint('dim', `= ${event.path} reused from ${event.from}`)}`];
+      case 'SliceStarted':
+        return quiet ? [] : [`${this.indent(event.path)}${this.paint('cyan', '▸')} ${event.path}  ${event.title}`];
+      case 'SliceFinished':
+        return quiet ? [] : [`${this.indent(event.path)}${this.paint('green', '✓')} ${event.path}  ${this.paint('dim', seconds(event.durationMs))}`];
+      case 'SliceFailed':
+        return [`${this.indent(event.path)}${this.paint('red', '✗')} ${event.path}  ${event.error}`];
+      case 'Committed':
+        return quiet ? [] : [`${this.indent(event.path)}  ${this.paint('dim', `↳ ${event.repo}  ${short(event.sha)}  ${event.message.split('\n')[0] ?? ''}`)}`];
+      case 'Warning':
+        return [`${this.indent(event.path)}${this.paint('yellow', '!')} ${event.message}`];
+      case 'Log':
+      case 'Message':
+        return level === 'verbose' ? this.stream(event.path, event.text) : [];
+    }
+  }
+
+  private stream(path: string, text: string): string[] {
+    return text.split('\n').filter(line => line.trim() !== '').map(line => `${this.indent(path)}  ${this.paint('dim', '│')} ${line}`);
+  }
+
+  /** Two spaces per level of the step-path: a sub-step of a slice sits deeper than a top-level step. */
+  private indent(path: string | undefined): string {
+    if (path === undefined) {
+      return '  ';
+    }
+    const parsed = stepPathCodec.parseStorage(path);
+    const depth = parsed.ok ? 1 + (parsed.value.slice !== undefined ? 1 : 0) + (parsed.value.subStep !== undefined ? 1 : 0) : 1;
+    return '  '.repeat(depth);
+  }
+
+  private paint(color: Color, text: string): string {
+    return this.color ? `\u001b[${COLORS[color]}m${text}\u001b[0m` : text;
+  }
+}
+
+export function seconds(ms: number): string {
+  return ms < 10_000 ? `${(ms / 1000).toFixed(1)}s` : ms < 3_600_000 ? `${Math.floor(ms / 60_000)}m${String(Math.round(ms / 1000) % 60).padStart(2, '0')}s` : `${(ms / 3_600_000).toFixed(1)}h`;
+}
+
+export function short(sha: string): string {
+  return sha.slice(0, 7);
+}

@@ -3,16 +3,32 @@
  * @responsibility Render the engine's returned data for the terminal or as JSON.
  * @hides Strategy: a text formatter and a JSON formatter (`--json`). Hides tables, the step/slice tree, durations and cost formatting, and validation errors with their YAML paths.
  * @interface format(validation-errors | run summaries | run + step-runs | refs | output) → string.
- * @dependsOn engine-api, pipeline, validation-error
+ * @dependsOn engine-api, pipeline, validation-error, run, step-run, refs
  * @rejected Formatting inside each command: list and show would format runs differently and --json would be re-implemented five times.
  */
 import { relative } from 'node:path';
-import type { LoadResult, Pipeline, ValidationError } from '@limnos/engine';
+import type { LoadResult, Pipeline, Refs, RunDetails, RunSummary, StepRun, TranscriptEntry, ValidationError } from '@limnos/engine';
+import { seconds, short } from './progress-renderer.js';
+
+/** One output of a step, with its contents. */
+export interface OutputView {
+  readonly name: string;
+  readonly path: string;
+  readonly content: string | undefined;
+}
 
 /** Renders engine data as a string; one strategy per output mode. */
 export interface OutputFormatter {
   /** The result of validating the pipeline at `path` (as the user typed it). */
   validation(path: string, result: LoadResult): string;
+  /** Errors in a run request (bad inputs, repos or `--to`) for the pipeline at `path`. */
+  requestErrors(path: string, errors: readonly ValidationError[]): string;
+  runList(runs: readonly RunSummary[]): string;
+  /** A run, its node tree and its branches; `repo` narrows branches and commits to one repo. */
+  run(details: RunDetails, refs: Refs | undefined, repo?: string): string;
+  /** One node with its outputs. */
+  step(step: StepRun, outputs: readonly OutputView[]): string;
+  transcript(step: StepRun, entries: readonly TranscriptEntry[]): string;
 }
 
 /** Human-readable output for a terminal. */
@@ -24,11 +40,118 @@ export class TextFormatter implements OutputFormatter {
       return `OK  ${path}  ${this.describe(result.pipeline)}`;
     }
     const count = result.errors.length;
-    const lines = [`FAILED  ${path}  ${count} error${count === 1 ? '' : 's'}`];
-    for (const error of result.errors) {
+    return this.errorLines(`FAILED  ${path}  ${count} error${count === 1 ? '' : 's'}`, result.errors);
+  }
+
+  public requestErrors(path: string, errors: readonly ValidationError[]): string {
+    return this.errorLines(`FAILED  ${path}  the run was not started`, errors);
+  }
+
+  public runList(runs: readonly RunSummary[]): string {
+    if (runs.length === 0) {
+      return 'no runs yet';
+    }
+    return table(['ID', 'PIPELINE', 'STATUS', 'PARENT', 'DURATION', 'COST'], runs.map(run => [
+      run.id, run.pipeline, run.status, run.parent ?? '-', run.durationMs !== undefined ? seconds(run.durationMs) : '-', cost(run.costUsd),
+    ]));
+  }
+
+  public run({ run, steps }: RunDetails, refs: Refs | undefined, repo?: string): string {
+    const lines = [
+      `run ${run.id}  ${run.pipeline}  ${run.status}`,
+      `  started ${run.startedAt}${run.durationMs !== undefined ? `  took ${seconds(run.durationMs)}` : ''}  cost ${cost(run.costUsd)}`,
+    ];
+    if (run.parent !== undefined) {
+      lines.push(`  rerun of ${run.parent} from ${run.from ?? '?'}`);
+    }
+    if (run.to !== undefined) {
+      lines.push(`  stopped after ${run.to}`);
+    }
+    if (run.error !== undefined) {
+      lines.push(`  error: ${run.error}`);
+    }
+    for (const warning of run.warnings) {
+      lines.push(`  warning: ${warning}`);
+    }
+    const inputs = Object.entries(run.inputs);
+    if (inputs.length > 0) {
+      lines.push('', 'inputs');
+      for (const [name, value] of inputs) {
+        lines.push(`  ${name}  ${value.type === 'file' ? this.path(value.path) : JSON.stringify(value.value)}`);
+      }
+    }
+    lines.push('', 'steps');
+    for (const step of steps) {
+      lines.push(...this.stepLines(step, repo));
+    }
+    lines.push('', 'branches');
+    for (const binding of Object.values(run.repos).filter(b => repo === undefined || b.name === repo)) {
+      const repoRefs = refs?.[binding.name];
+      lines.push(`  ${binding.name}  ${binding.path}  (base ${binding.base} @ ${short(binding.baseSha)})`);
+      lines.push(`    ${binding.branch} @ ${repoRefs !== undefined ? short(repoRefs.sha) : '-'}  worktree ${this.path(binding.worktree)}`);
+      for (const [key, ref] of Object.entries(repoRefs?.slices ?? {})) {
+        lines.push(`    ${key}  ${ref.branch} @ ${short(ref.sha)}`);
+      }
+    }
+    if (repo !== undefined && run.repos[repo] === undefined) {
+      lines.push(`  the run has no repo \`${repo}\``);
+    }
+    return lines.join('\n');
+  }
+
+  public step(step: StepRun, outputs: readonly OutputView[]): string {
+    const lines = this.stepLines(step);
+    for (const output of outputs) {
+      lines.push('', `--- ${output.name}  ${this.path(output.path)}`, output.content === undefined ? '(missing)' : output.content.trimEnd());
+    }
+    if (outputs.length === 0) {
+      lines.push('', 'no outputs');
+    }
+    return lines.join('\n');
+  }
+
+  public transcript(step: StepRun, entries: readonly TranscriptEntry[]): string {
+    const lines = this.stepLines(step);
+    for (const entry of entries) {
+      lines.push('', entry.type === 'log' ? `--- ${entry.stream}` : `--- ${entry.role}`, entry.text.trimEnd());
+    }
+    if (entries.length === 0) {
+      lines.push('', 'no transcript');
+    }
+    return lines.join('\n');
+  }
+
+  private stepLines(step: StepRun, repo?: string): string[] {
+    const indent = '  '.repeat(step.path.split('/').length);
+    const facts = [
+      step.durationMs !== undefined ? seconds(step.durationMs) : undefined,
+      step.exitCode !== undefined ? `exit ${step.exitCode}` : undefined,
+      step.costUsd !== undefined ? cost(step.costUsd) : undefined,
+    ].filter(fact => fact !== undefined);
+    const lines = [`${indent}${MARK[step.status]} ${step.path}  ${step.kind}  ${step.status}${facts.length > 0 ? `  ${facts.join('  ')}` : ''}`];
+    if (step.error !== undefined) {
+      lines.push(`${indent}    error: ${step.error}`);
+    }
+    for (const [name, path] of Object.entries(step.outputs)) {
+      lines.push(`${indent}    output ${name}  ${this.path(path)}`);
+    }
+    for (const [name, sha] of Object.entries(step.commits).filter(([name]) => repo === undefined || name === repo)) {
+      lines.push(`${indent}    commit ${name}  ${short(sha)}`);
+    }
+    return lines;
+  }
+
+  private errorLines(title: string, errors: readonly ValidationError[]): string {
+    const lines = [title];
+    for (const error of errors) {
       lines.push(`  ${this.where(error)}  ${error.code}`, `      ${error.message}`);
     }
     return lines.join('\n');
+  }
+
+  private path(path: string): string {
+    const rel = relative(this.cwd, path);
+    return rel.startsWith('..') ? path : rel;
   }
 
   private describe(pipeline: Pipeline): string {
@@ -48,6 +171,48 @@ export class TextFormatter implements OutputFormatter {
 /** The engine's data as JSON, unchanged (`--json`). */
 export class JsonFormatter implements OutputFormatter {
   public validation(_path: string, result: LoadResult): string {
-    return JSON.stringify(result, null, 2);
+    return json(result);
   }
+
+  public requestErrors(_path: string, errors: readonly ValidationError[]): string {
+    return json({ ok: false, errors });
+  }
+
+  public runList(runs: readonly RunSummary[]): string {
+    return json(runs);
+  }
+
+  public run(details: RunDetails, refs: Refs | undefined, repo?: string): string {
+    if (repo === undefined) {
+      return json({ ...details, refs: refs ?? {} });
+    }
+    const repoRefs = refs?.[repo];
+    return json({ ...details, refs: repoRefs !== undefined ? { [repo]: repoRefs } : {} });
+  }
+
+  public step(step: StepRun, outputs: readonly OutputView[]): string {
+    return json({ step, outputs });
+  }
+
+  public transcript(step: StepRun, entries: readonly TranscriptEntry[]): string {
+    return json({ step, transcript: entries });
+  }
+}
+
+const MARK: Readonly<Record<StepRun['status'], string>> = {
+  pending: '·', running: '▸', succeeded: '✓', failed: '✗', reused: '=', skipped: '-',
+};
+
+function json(value: unknown): string {
+  return JSON.stringify(value, null, 2);
+}
+
+function cost(usd: number): string {
+  return `$${usd.toFixed(2)}`;
+}
+
+function table(header: readonly string[], rows: readonly (readonly string[])[]): string {
+  const widths = header.map((title, i) => Math.max(title.length, ...rows.map(row => (row[i] ?? '').length)));
+  const line = (cells: readonly string[]) => cells.map((cell, i) => cell.padEnd(widths[i] ?? 0)).join('  ').trimEnd();
+  return [line(header), ...rows.map(line)].join('\n');
 }

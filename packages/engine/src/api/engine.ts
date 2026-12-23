@@ -2,7 +2,7 @@
  * @mechanic engine-api
  * @responsibility Be the engine's whole public surface: one facade object plus the exported types.
  * @hides A Facade and composition root (Factory: `createEngine(config)`). Hides every internal class and how they're wired; nothing else is exported from the package except step-path-codec and the entity types.
- * @interface createEngine(engine-config) → Engine { loadPipeline(path) → pipeline | validation-error[]; startRun(run-request) → RunHandle | validation-error[]; listRuns(filter) → summaries; getRun(id) → run + step-runs; readOutput(id, step-path, name); readTranscript(id, step-path); getRefs(id, repo?); subscribe(listener, filter) }. RunHandle { runId, subscribe(listener), done → run }. Request errors come back as validation errors before a run is created. rerun arrives with rerun-planner.
+ * @interface createEngine(engine-config) → Engine { loadPipeline(path) → pipeline | validation-error[]; startRun(run-request) → RunHandle | validation-error[]; listRuns(filter) → summaries; getRun(id) → run + step-runs; getStep(id, step-path) → step-run; readOutput(id, step-path, name); readTranscript(id, step-path); getRefs(id, repo?); subscribe(listener, filter) }. RunHandle { runId, subscribe(listener), done → run }. Request errors come back as validation errors before a run is created. rerun arrives with rerun-planner.
  * @dependsOn pipeline-loader, pipeline-validator, template-engine, input-binder, pipeline-runner, step-runner, run-workspace, run-store, event-bus, event-journal, git-client, step-executor, command-step-executor, context-resolver, output-collector, step-path-codec, engine-config, pipeline, run, step-run, refs, engine-event, validation-error, run-request, step-path
  * @rejected Exporting the classes for clients to compose: every client then depends on internals and can't survive a refactor.
  * @invariant Returns plain data or handles, never formatted text.
@@ -67,6 +67,8 @@ export interface Engine {
   listRuns(filter?: RunFilter): Promise<RunSummary[]>;
   /** A run and the state of every node, or undefined if there is no such run. */
   getRun(runId: string): Promise<RunDetails | undefined>;
+  /** The state of one node, named by a user step-path (`build:02/implement`), or undefined. */
+  getStep(runId: string, step: StepPath): Promise<StepRun | undefined>;
   /** The contents of a node's output, or undefined. */
   readOutput(runId: string, step: StepPath, name: string): Promise<string | undefined>;
   /** A node's transcript (a command's stdout/stderr as log entries), or undefined. */
@@ -158,6 +160,10 @@ class LimnosEngine implements Engine {
   public async getRun(runId: string): Promise<RunDetails | undefined> {
     const run = await this.store.readRun(runId);
     return run === undefined ? undefined : { run, steps: await this.store.readStepRuns(runId) };
+  }
+
+  public getStep(runId: string, step: StepPath): Promise<StepRun | undefined> {
+    return this.findNode(runId, step);
   }
 
   public async readOutput(runId: string, step: StepPath, name: string): Promise<string | undefined> {

@@ -110,6 +110,8 @@ describe('a command-only run over two repos', () => {
     expect(details?.steps.map(s => [s.path, s.status])).toEqual([['write-a', 'succeeded'], ['list', 'succeeded'], ['write-b', 'succeeded'], ['check', 'succeeded']]);
     expect(details?.steps[0]?.commits['a']).toBe(git(a, 'rev-parse', `limnos/${run.id}`));
     expect(await engine.listRuns()).toEqual([expect.objectContaining({ id: run.id, pipeline: 'command-demo', status: 'succeeded' })]);
+    expect((await engine.getStep(run.id, { step: 'list' }))?.status).toBe('succeeded');
+    expect(await engine.getStep(run.id, { step: 'nope' })).toBeUndefined();
     expect(await engine.readOutput(run.id, { step: 'list' }, 'files')).toContain('README.md');
     expect(await engine.readOutput(run.id, { step: 'list' }, 'nope')).toBeUndefined();
     expect(await engine.readTranscript(run.id, { step: 'write-a' })).toEqual([{ type: 'log', stream: 'stdout', text: 'wrote a/note.txt\n' }]);
