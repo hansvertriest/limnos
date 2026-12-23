@@ -3,7 +3,7 @@
  * @responsibility Own the lifecycle of one agent or command node: from pending to succeeded or failed.
  * @hides A service (Template Method in composition form). Hides the fixed sequence: mark running and emit, pick the executor, resolve context, render prompt/command, execute, forward sink entries to logs/transcript and events, collect outputs, commit by policy, record step-run, emit finished or failed. The fingerprint is computed from the resolved invocation, just before execute. For a rerun it also owns the reused lifecycle: copy the parent's node, resolve the invocation as it would be now, compare its fingerprint with the parent's (a change is a warning, never a failure), record `reused` and emit it.
  * @interface run({ step, node, scope, workspace, settings, order }) → step-run; reuse(request, parent node, parent run id) → the reused step-run and a warning if its fingerprint changed.
- * @dependsOn step-executor, context-resolver, fingerprinter, fingerprint, template-engine, output-collector, run-workspace, run-store, event-bus, execution-scope, step-run, step-invocation, step-path-codec
+ * @dependsOn step-executor, context-resolver, fingerprinter, fingerprint, template-engine, output-collector, run-workspace, run-store, event-bus, execution-scope, step-run, step-invocation, step-path-codec, pipeline, repo-binding, step-definition, step-path, step-result
  * @rejected Spreading these phases over the pipeline runner and the executors: then agent and command steps each repeat the bookkeeping and miss steps.
  * @invariant The status is written before the matching event is published (r8).
  */

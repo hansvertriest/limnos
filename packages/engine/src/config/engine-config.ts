@@ -6,6 +6,7 @@ import type { GitClientFactory } from '../git/git-client.js';
  * @entity engine-config
  * @holds How an engine instance is set up: the runs folder, the project root that pipeline and context paths resolve against, and optional overrides of internal collaborators for tests.
  * @invariant An engine never reads the CLI's argv or env directly; a client passes config in.
+ * @dependsOn git-client, step-executor
  */
 export interface EngineConfig {
   /** Folder that holds one folder per run. */

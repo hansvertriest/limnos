@@ -3,7 +3,7 @@
  * @responsibility Decide what a rerun reuses and where it starts.
  * @hides A service. Hides loading the parent, choosing current files vs the parent's snapshot, resolving `from` (step or step:slice) against both pipelines and the reused slice list, the structural checks (from exists in both, reused ids kept, parent reached the point, same repos), replaying the reused nodes' commits into the branch tips to restore, and carrying the parent's input values with the overrides. Fingerprints are compared later, by step-runner, as each node is reused.
  * @interface plan(rerun request) → the plan, the pipeline to use and the run's input values, or validation errors.
- * @dependsOn run-store, pipeline-loader, pipeline-schema, pipeline, step-path-codec, rerun-plan, run-request, run, step-run, refs, slice, validation-error
+ * @dependsOn run-store, pipeline-loader, pipeline-schema, pipeline, step-path-codec, rerun-plan, run-request, run, step-run, refs, slice, validation-error, repo-binding, step-definition, step-path
  * @rejected Copying the parent run folder and deleting from the point on: it mutates history-shaped data by hand and can't compare fingerprints.
  */
 import type { PipelineLoader } from '../loader/pipeline-loader.js';

@@ -3,7 +3,7 @@
  * @responsibility Render the engine's returned data for the terminal or as JSON.
  * @hides Strategy: a text formatter and a JSON formatter (`--json`). Hides tables, the step/slice tree, durations and cost formatting, and validation errors with their YAML paths.
  * @interface format(validation-errors | run summaries | run + step-runs | refs | output) → string.
- * @dependsOn engine-api, pipeline, validation-error, run, step-run, refs, step-path-codec
+ * @dependsOn engine-api, pipeline, validation-error, run, step-run, refs, step-path-codec, progress-renderer
  * @rejected Formatting inside each command: list and show would format runs differently and --json would be re-implemented five times.
  */
 import { relative } from 'node:path';

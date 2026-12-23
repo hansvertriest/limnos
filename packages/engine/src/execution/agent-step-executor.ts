@@ -3,7 +3,7 @@
  * @responsibility Run an agent step as one fresh Agent SDK session.
  * @hides A step-executor (Adapter over the Agent SDK `query()`). Hides the SDK: building the system prompt from the instructions file, composing the task message from the prompt, the context paths, the output dir and the repo folders, permissionMode acceptEdits with the tools allowlist, model and maxTurns, mapping SDK messages to sink entries, reading cost, tokens and the final message from the result, and aborting the session when the run is cancelled.
  * @interface step-invocation + sink → step-result (final message becomes the summary).
- * @dependsOn step-executor, step-invocation, step-result, git-client
+ * @dependsOn step-executor, step-invocation, step-result, step-run, git-client
  * @rejected Calling the SDK from the step-runner: SDK types would leak into the lifecycle and tests would need a live model.
  * @invariant Context reaches the agent only as paths in the task message, never as inlined content (r7).
  * @invariant Nobody can approve a tool call: anything the permission mode and the allowlist don't allow is denied.

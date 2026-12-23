@@ -3,7 +3,7 @@
  * @responsibility Match a run request's input values and repo paths against the pipeline's declared inputs and produce the run's inputs and repo bindings.
  * @hides A service. Hides required/default handling, unknown-name errors, text vs file inputs (a file must exist; run-store copies it into the run), resolving repo paths to their top-level folder, rejecting one repository bound twice (also through a linked worktree) and looking up each repo's base commit SHA (through git-client).
  * @interface Pipeline + run request → bound input values + repo sources, or validation errors before anything is created.
- * @dependsOn pipeline, run-request, repo-binding, git-client, validation-error, engine-config
+ * @dependsOn pipeline, run-request, repo-binding, git-client, validation-error, engine-config, run-store
  * @rejected Validating inputs inside the CLI: every client would re-implement it, and the UI would accept runs the CLI rejects.
  */
 import { resolve } from 'node:path';

@@ -3,7 +3,7 @@
  * @responsibility Run a stack node: expand `foreach` over the slice list and run its sub-steps once per slice, each slice on its own stacked branch.
  * @hides A service. Hides reading the validated slice list, slice keys, the sub-nodes' run order, which repos a slice applies to, opening the slice branch per repo, the slice's execution scope (slice, position, branch, the slice list and the earlier slices' outputs), restricting commits to the slice's repos, stopping at the first failed node (the rest are skipped), the stack's aggregated outputs (each output as the list across slices), and in a rerun reusing the slices before the point (their branches were restored, their nodes are copied through step-runner) or the whole stack when the point is after it.
  * @interface run({ stack, scope, workspace, pipeline, order, reused? }) → the stack's step-run, its aggregated outputs and the reuse warnings; the sub-nodes are recorded through run-store.
- * @dependsOn step-runner, run-workspace, run-store, step-path-codec, event-bus, execution-scope, slice, step-run, step-path
+ * @dependsOn step-runner, run-workspace, run-store, step-path-codec, event-bus, execution-scope, slice, step-run, step-path, pipeline, pipeline-schema, step-definition, validation-error
  * @rejected A generic `foreach` in the pipeline runner: stacking branches per repo is not generic iteration, and mixing it in makes the runner own git.
  * @invariant Every state change is written through run-store before its event is published (r8).
  */

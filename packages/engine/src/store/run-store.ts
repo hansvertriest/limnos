@@ -3,7 +3,7 @@
  * @responsibility Be the only reader and writer of the documented `runs/<id>/` layout.
  * @hides A repository (Repository pattern) over the file system. Hides the folder layout, file names, formatVersion, run-id generation, atomic writes (write-then-rename so a crash never leaves a half file), the pipeline/context/input snapshot, transcript appends, and copying a reused node from a parent run.
  * @interface createRun() → run id + folders; snapshot(pipeline files, inputs, root); write/read run, step-run, refs; nodeDirs(step-path) → output and context dirs; appendTranscript / appendLog / appendEvent; copyNode(parent, run, step-path) → the node's state with its paths moved into the run; listRuns(filter) → summaries; readOutput, readTranscript.
- * @dependsOn run, step-run, refs, step-path-codec, engine-config, pipeline, engine-event
+ * @dependsOn run, step-run, refs, step-path-codec, pipeline, engine-event
  * @rejected Each component writing its own files: the layout is a public contract, and scattered writers break it silently.
  * @invariant The layout it writes is exactly the documented one; a layout change bumps formatVersion.
  */

@@ -274,7 +274,7 @@ export type InputSpec = PipelineDraft['inputs'][string];
 
 /**
  * @entity step-definition
- * @holds One step as written: a discriminated union on kind. Common: id, context sources, outputs, `git.commit` (auto or none), `onFailure` (stop). Agent: instructions file, prompt, model / tools / permissionMode / maxTurns overrides, env. Command: run, cwd (workspace, a repo name or output), env. Stack: `foreach.slices` ({ step, output }) and its sub-steps.
+ * @holds One step as written: a discriminated union on kind. Common: id, outputs, `git.commit` (auto or none), `onFailure` (stop). Agent: context sources, instructions file, prompt, model / tools / permissionMode / maxTurns overrides, env. Command: run, cwd (workspace, a repo name or output), env, and no `context[]` (the schema rejects it; a command reaches earlier outputs through templates). Stack: `foreach.slices` ({ step, output }) and its sub-steps.
  * @invariant A stack's sub-steps are agent or command steps; stacks don't nest in v1.
  * @invariant `foreach.slices` points at an earlier output of type slices.
  * @invariant No timeout, retries, when, loops, checks or budgets in v1: the schema rejects them.

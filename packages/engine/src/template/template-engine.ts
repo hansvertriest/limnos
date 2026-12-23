@@ -3,7 +3,7 @@
  * @responsibility Be the one place that knows the `{{…}}` language and its variable namespace (inputs, steps.<id>.outputs.<name>, slice.*, run.id, repos.<name>.path/baseRef, workspace, outputDir).
  * @hides A service. Hides the parser, which variables exist at which position in a pipeline (slice.* only inside a stack, steps.* only for earlier steps), and how each maps to a value in the execution scope (an output variable is a path).
  * @interface check(text, position in pipeline) → unknown-variable errors (used by validation); render(text, execution-scope) → string; renderCommand(text, execution-scope) → a shell command whose inserted values are shell-quoted.
- * @dependsOn validation-error, execution-scope
+ * @dependsOn validation-error, execution-scope, repo-binding, step-path
  * @rejected Ad-hoc string replace in each executor plus a separate list of valid names in the validator: validate and run then disagree about what a variable means.
  */
 import type { ExecutionScope } from '../execution/execution-scope.js';

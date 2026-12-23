@@ -3,6 +3,7 @@ import type { TokenUsage } from '../run/step-run.js';
 /**
  * @entity step-result
  * @holds Internal. What an executor reports: ok or failed, error, the final message (agent), exit code (command), cost, tokens, turns, duration.
+ * @dependsOn step-run
  */
 export interface StepResult {
   readonly ok: boolean;

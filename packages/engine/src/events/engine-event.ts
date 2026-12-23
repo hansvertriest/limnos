@@ -1,6 +1,6 @@
 /**
  * @entity engine-event
- * @holds A typed event: RunStarted/Finished/Failed, StepStarted/Finished/Failed/Reused, SliceStarted/Finished/Failed, BranchCreated, Committed, Log, Message (agent text and tool activity), Warning. Each carries run id, sequence number, time and step-path; git events carry the repo name.
+ * @holds A typed event: RunStarted/Finished/Failed, StepStarted/Finished/Failed/Reused, SliceStarted/Finished/Failed, BranchCreated, Committed, Log, Message (agent text and tool activity), Warning. Each carries run id, sequence number, time and step-path; git events carry the repo name; StepFinished carries cost and turns. A reused slice emits only the StepReused events of its nodes, no Slice events.
  * @invariant Plain data, JSON-serialisable: the same objects go to subscribers and events.jsonl.
  * @invariant Carries no presentation (no colours, no formatted text beyond the agent's own messages).
  * @dependsOn step-path, fingerprint
