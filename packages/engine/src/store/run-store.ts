@@ -156,23 +156,20 @@ export class RunStore {
     } catch {
       return [];
     }
-    const summaries: RunSummary[] = [];
-    for (const id of ids.sort().reverse()) {
-      let run: Run | undefined;
+    const runs: Run[] = [];
+    for (const id of ids) {
       try {
-        run = await this.readRun(id);
+        const run = await this.readRun(id);
+        if (run !== undefined && (filter.pipeline === undefined || run.pipeline === filter.pipeline)) {
+          runs.push(run);
+        }
       } catch {
         continue;
       }
-      if (run === undefined || (filter.pipeline !== undefined && run.pipeline !== filter.pipeline)) {
-        continue;
-      }
-      summaries.push(summarize(run));
-      if (filter.limit !== undefined && summaries.length >= filter.limit) {
-        break;
-      }
     }
-    return summaries;
+    // Newest first by start time: run ids sort by minute only, so two runs in one minute would tie.
+    runs.sort((x, y) => Date.parse(y.startedAt) - Date.parse(x.startedAt) || y.id.localeCompare(x.id));
+    return runs.slice(0, filter.limit ?? runs.length).map(summarize);
   }
 
   // ---- refs ----------------------------------------------------------------------------------

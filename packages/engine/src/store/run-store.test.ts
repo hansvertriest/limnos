@@ -49,12 +49,18 @@ describe('RunStore', () => {
   });
 
   it('lists runs newest first, filtered and limited, skipping unreadable ones', async () => {
-    await store.writeRun(run('20261223-1000-aaa'));
-    await store.writeRun(run('20261223-1100-bbb', { pipeline: 'other' }));
-    await store.writeRun(run('20261223-1200-ccc'));
+    await store.writeRun(run('20261223-1000-aaa', { startedAt: '2026-12-23T10:00:00Z' }));
+    await store.writeRun(run('20261223-1100-bbb', { pipeline: 'other', startedAt: '2026-12-23T11:00:00Z' }));
+    await store.writeRun(run('20261223-1200-ccc', { startedAt: '2026-12-23T12:00:00Z' }));
     await store.writeRun({ ...run('20261223-1300-ddd'), formatVersion: 99 });
     expect((await store.listRuns()).map(r => r.id)).toEqual(['20261223-1200-ccc', '20261223-1100-bbb', '20261223-1000-aaa']);
     expect((await store.listRuns({ pipeline: 'demo', limit: 1 })).map(r => r.id)).toEqual(['20261223-1200-ccc']);
+  });
+
+  it('orders runs started in the same minute by start time, not by their random suffix', async () => {
+    await store.writeRun(run('20261223-1412-zzz', { startedAt: '2026-12-23T14:12:01.000Z' }));
+    await store.writeRun(run('20261223-1412-aaa', { startedAt: '2026-12-23T14:12:40.000Z' }));
+    expect((await store.listRuns()).map(r => r.id)).toEqual(['20261223-1412-aaa', '20261223-1412-zzz']);
   });
 
   it('keeps node state under steps/<storage path>/ and reads it back in run order', async () => {
