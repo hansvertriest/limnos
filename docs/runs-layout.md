@@ -1,0 +1,208 @@
+# Run storage layout (`formatVersion` 1)
+
+Every run lives in its own folder, `runs/<id>/`. This layout is a **client contract**: any client
+(the CLI, a UI, a dyffle exporter, a script) may read it without going through the engine. The
+engine's `RunStore` (`packages/engine/src/store/run-store.ts`) is its only writer.
+
+A change to this layout bumps `formatVersion` (in `run.json`, `RUN_FORMAT_VERSION` in
+`run/run.ts`) and updates this document. The engine refuses to read a run with a version it doesn't
+know, and clients should do the same.
+
+## Run id
+
+`YYYYMMDD-HHMM-xxx`: the local start time to the minute plus 3 random hex characters, e.g.
+`20261223-1412-a3f`. Ids sort by minute only; to order runs, use `startedAt` in `run.json`.
+
+## The run folder
+
+```
+runs/<id>/
+  run.json             the run record
+  refs.json            branch state per repo
+  events.jsonl         every event, one JSON object per line
+  run.log              a plain, human-readable log
+  pipeline/            snapshot of the pipeline and the files it references
+    pipeline.yaml
+    <project-relative path of each referenced file>
+  inputs/              copies of file inputs: <name><ext>
+  steps/               one folder per node (see below)
+  workspace/
+    <repo>/            a git worktree per repo, on the run's branches
+```
+
+- **`pipeline/`** holds the pipeline file as `pipeline.yaml` plus each referenced file (agent
+  `instructions` and `file:` context sources) at its path relative to the project root, e.g.
+  `pipeline/context/scope.md`. Steps read instructions and `file:` context from this snapshot, and
+  `limnos rerun --snapshot` loads the pipeline from it.
+- **`inputs/`**: a file input is copied to `inputs/<name><ext>` (the source's extension), e.g.
+  `inputs/scope.md`. A text input is not copied: its value lives in `run.json`, and it is written
+  to `context/input-<name>.txt` of each node that uses it as context.
+- **`workspace/<repo>/`** is a worktree of the source repo. The source checkout is never touched.
+
+## Writes
+
+- JSON files (`run.json`, `refs.json`, `status.json`) are written atomically: to a temp file in
+  the same folder (`<file>.<pid>.<random>.tmp`), then renamed. A reader never sees half a file;
+  ignore stray `*.tmp` files.
+- `events.jsonl`, `run.log`, `transcript.jsonl` and the `*.log` files are append-only.
+- State is written on every change, so a crashed or still-running run is readable. A run whose
+  process died stays `running`.
+
+## `run.json`
+
+| Field | Type | Meaning |
+|---|---|---|
+| `formatVersion` | number | `1` |
+| `id` | string | The run id |
+| `pipeline` | string | The pipeline's `name` |
+| `pipelineFile` | string | Absolute path of the pipeline file the run started from (the snapshot is in `pipeline/`) |
+| `inputs` | object | Input values by name: `{ type: 'text', value }` or `{ type: 'file', source, path }` (`source` = where the value came from, `path` = its copy in `inputs/`) |
+| `repos` | object | Repo bindings by name (below) |
+| `parent` | string? | Reruns: the parent run's id |
+| `from` | string? | Reruns: the rerun point in user form, e.g. `build:03` |
+| `to` | string? | The step the run stops after |
+| `status` | `running` \| `succeeded` \| `failed` | |
+| `startedAt`, `finishedAt` | ISO string | `finishedAt` once finished |
+| `durationMs` | number? | Once finished |
+| `costUsd` | number | Total agent cost of the nodes this run executed (reused nodes count 0) |
+| `tokens` | `{ input, output }` | Token totals, same rule |
+| `error` | string? | Why the run failed; `the run was cancelled` after a cancel (Ctrl-C) |
+| `warnings` | string[] | E.g. reused steps whose fingerprint changed |
+
+A repo binding (`repos.<name>`):
+
+| Field | Meaning |
+|---|---|
+| `name` | The repo name (the pipeline's `type: git` input) |
+| `path` | Absolute path of the source repo |
+| `base` | The base branch |
+| `baseSha` | The commit the run started from |
+| `worktree` | Absolute path of `workspace/<name>/` |
+| `branch` | The run branch, `limnos/<run-id>/run` |
+
+## `refs.json`
+
+Branch state keyed by repo name. A repo has a slice entry only for the slices that applied to it.
+
+```json
+{
+  "backend": {
+    "branch": "limnos/20261223-1412-a3f/run",
+    "sha": "<run branch tip>",
+    "slices": {
+      "01-auth-api": { "branch": "limnos/20261223-1412-a3f/01-auth-api", "sha": "<tip>" }
+    }
+  }
+}
+```
+
+## Nodes: `steps/`
+
+A node is one top-level step, or one sub-step of one slice of a stack. Its folder is
+`steps/<storage path>/`:
+
+| Node | Storage path | Folder |
+|---|---|---|
+| Agent or command step | `scope` | `steps/scope/` |
+| Stack step | `build` | `steps/build/` (only `status.json`) |
+| Sub-step of a slice | `build/02-auth-api/implement` | `steps/build/02-auth-api/implement/` |
+
+The **slice key** is the 1-based slice index, zero-padded to at least 2 digits (more when the list
+has 100 or more slices: `007-x` of 100), a dash, and the slice id: `02-auth-api`. A slice folder
+(`steps/build/02-auth-api/`) has no `status.json`; only its sub-steps do.
+
+A node folder holds:
+
+| Entry | Who | Content |
+|---|---|---|
+| `status.json` | all | The node's state (below) |
+| `out/` | agent, command | Declared outputs at their `file` paths; agents also `out/summary.md` (the final message, the `summary` output) |
+| `context/` | agent | Files the engine wrote for the context: `input-<name>.txt` (text inputs), `slice.json` (`slice: current`) |
+| `transcript.jsonl` | agent | One JSON object per line: `{ "type": "message", "role": "assistant" \| "tool", "text" }` or `{ "type": "log", "stream": "stdout" \| "stderr", "text" }` |
+| `stdout.log`, `stderr.log` | command | The process's raw output |
+
+Other context sources are not copied: the agent gets the paths of the existing files (inputs
+copies, earlier `out/` files, `pipeline/` files, files in `workspace/<repo>/`).
+
+`context/slice.json` holds the slice's fields from the slice list (`id`, `title`, `description`,
+and `repos`, `acceptance`, `dependsOn` when given) plus `index` (1-based), `total`, `key` (the slice
+key) and `branch` (the slice branch name).
+
+### `status.json`
+
+| Field | Type | Meaning |
+|---|---|---|
+| `path` | string | Storage path, e.g. `build/02-auth-api/implement` |
+| `kind` | `agent` \| `command` \| `stack` | |
+| `status` | `pending` \| `running` \| `succeeded` \| `failed` \| `reused` \| `skipped` | |
+| `order` | number | Position in the run; sort by it to list nodes in run order |
+| `startedAt`, `finishedAt` | ISO string? | |
+| `durationMs` | number? | |
+| `costUsd` | number? | Agent; a stack sums its sub-nodes |
+| `tokens` | `{ input, output, cacheRead?, cacheWrite? }`? | Agent; a stack sums `input` and `output` |
+| `turns` | number? | Agent |
+| `exitCode` | number? | Command |
+| `outputs` | object | Absolute output paths by output name (a stack's is empty) |
+| `commits` | object | Commit SHAs this node made, by repo name |
+| `fingerprint` | `{ hash, components }`? | sha256 of what determined the result; `components` has one hash each for `definition`, `settings`, `instructions`, `context`, `inputs` |
+| `error` | string? | Why it failed |
+| `reusedFrom` | string? | Reused nodes: the run that executed it |
+
+**`order`**: top-level steps get `0, 1, 2, …` (their index). A stack's sub-nodes get fractional
+orders between the stack and the next step: with `n` = slices × sub-steps, the `k`-th sub-node
+(1-based, slice by slice) gets `stackOrder + k / (n + 1)`.
+
+All top-level nodes are written `pending` when the run is created, and all of a stack's sub-nodes
+when the stack has read its slice list, so the whole tree is visible early. Nodes after a failure,
+a cancel or `to` end as `skipped`.
+
+A **reused** node (rerun) is a byte-for-byte copy of the parent's node folder (status, transcript,
+logs, `out/`, `context/`) with `status: reused`, `reusedFrom`, its own `order`, and `outputs`
+pointing into the new run. It keeps the parent's `fingerprint`.
+
+## `events.jsonl`
+
+Every event the run published, in order. Each line is one object with the envelope `runId`, `seq`
+(1-based, per run) and `time` (ISO), plus `type` and its fields. `path` is a storage path.
+
+| `type` | Fields |
+|---|---|
+| `RunStarted` | `pipeline`, `repos` (names), `parent?`, `from?` |
+| `RunFinished` | `durationMs`, `costUsd` |
+| `RunFailed` | `error`, `durationMs`, `path?` (the failed node) |
+| `StepStarted` | `path`, `kind` |
+| `StepFinished` | `path`, `durationMs`, `outputs`, `costUsd?`, `turns?` |
+| `StepFailed` | `path`, `error`, `durationMs` |
+| `StepReused` | `path`, `from` (the run that executed it) |
+| `SliceStarted` | `path` (`build/02-auth-api`), `title` |
+| `SliceFinished` | `path`, `durationMs` |
+| `SliceFailed` | `path`, `error` |
+| `BranchCreated` | `repo`, `branch`, `sha`, `path?` (the slice) |
+| `Committed` | `repo`, `branch`, `sha`, `message`, `path` |
+| `Log` | `path`, `stream` (`stdout` \| `stderr`), `text` |
+| `Message` | `path`, `role` (`assistant` \| `tool`), `text` |
+| `Warning` | `message`, `path?`, `changed?` (fingerprint components that changed) |
+
+State files are written before the matching event, so a client that reacts to an event can read
+the new state.
+
+## `run.log`
+
+One line per event, `<ISO time> <text>`. `Log` and `Message` events are not in it (they are in the
+node's files and `events.jsonl`).
+
+| Event | Text |
+|---|---|
+| `RunStarted` | `run started: pipeline <name>, repos <a, b>` |
+| `RunFinished` | `run succeeded in <ms> ms` |
+| `RunFailed` | `run failed[ at <path>]: <error>` |
+| `StepStarted` | `<path> started (<kind>)` |
+| `StepFinished` | `<path> succeeded in <ms> ms` |
+| `StepFailed` | `<path> failed: <error>` |
+| `StepReused` | `<path> reused from <run-id>` |
+| `SliceStarted` | `<path> slice started: <title>` |
+| `SliceFinished` | `<path> slice succeeded in <ms> ms` |
+| `SliceFailed` | `<path> slice failed: <error>` |
+| `BranchCreated` | `<repo>: branch <branch> at <sha>` |
+| `Committed` | `<repo>: <path> committed <sha> on <branch>` |
+| `Warning` | `warning[ <path>]: <message>` |

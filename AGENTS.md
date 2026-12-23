@@ -20,6 +20,15 @@ Stack: TypeScript on Node, the Claude Agent SDK for TS, and zod for the YAML sch
   on its internals, and never on each other. The engine never depends on a client.
 - Run storage formats are part of the engine's contract, so clients can read them.
 
+## Docs
+
+- [`docs/pipeline-yaml.md`](docs/pipeline-yaml.md): the pipeline YAML spec v1. Keep it in step
+  with the schema and validator rules when you change them.
+- [`docs/runs-layout.md`](docs/runs-layout.md): the `runs/<id>/` layout. This is a **client
+  contract**: changing the layout (files, folders, field names or meanings) means bumping
+  `formatVersion` (`RUN_FORMAT_VERSION` in `packages/engine/src/run/run.ts`) and updating the doc
+  in the same commit.
+
 ## Folder structure
 
 ```

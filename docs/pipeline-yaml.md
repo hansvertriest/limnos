@@ -1,0 +1,252 @@
+# Pipeline YAML spec v1
+
+A pipeline is one YAML file: declared inputs, defaults, and an ordered list of steps. Steps run one
+after another, each agent step in its own fresh Agent SDK session. This document describes v1 as
+implemented (`packages/engine/src/schema/pipeline-schema.ts` and `validator/rules/`). Check a file
+with `limnos validate <pipeline>`.
+
+All objects are strict: an unknown key is an error. Ids and names (pipeline, inputs, steps,
+outputs, repos, slices) are kebab-case (`build-api`). Paths in a pipeline (instructions, `file:`
+context) resolve against the project root, the folder you run `limnos` from.
+
+## Top level
+
+| Key | Required | Meaning |
+|---|---|---|
+| `name` | yes | Kebab-case pipeline name |
+| `description` | no | Free text |
+| `inputs` | no | Declared inputs by name (below); at least one must be a repo (`type: git`) |
+| `defaults` | no | Settings every agent step inherits: `model`, `tools` (list), `permissionMode` (`default`, `acceptEdits`, `bypassPermissions`, `plan`; default `acceptEdits`), `maxTurns` (positive integer) |
+| `env` | no | Environment variables for every step; values may be strings, numbers or booleans (turned into strings) |
+| `steps` | yes | At least one step |
+
+## Inputs
+
+| `type` | Keys | Value |
+|---|---|---|
+| `file` | `description`, `required` (default false), `default` | A path relative to the project root; the file must exist and is copied into the run |
+| `text` | `description`, `required`, `default` | A string |
+| `git` | `description`, `base` (required), `default` | A repo. The input's name is the repo name everywhere (context, templates, `cwd`, refs, events, CLI); `base` is the branch the run starts from; `default` is the repo path when the run gives none |
+
+Values come from `--input name=value` and `--repo name=path`.
+
+## Steps
+
+Step ids are unique across the whole pipeline, sub-steps included.
+
+### Common keys (agent and command)
+
+| Key | Default | Meaning |
+|---|---|---|
+| `id` | | Kebab-case, unique |
+| `kind` | | `agent` or `command` (a stack has no `kind`) |
+| `outputs` | `[]` | Declared outputs (below) |
+| `git.commit` | `auto` | `auto` commits changes after the step; `none` fails the step if it changed any file |
+| `onFailure` | `stop` | The only value in v1: a failed step stops the run |
+
+### `kind: agent`
+
+| Key | Required | Meaning |
+|---|---|---|
+| `prompt` | yes | The task, templated |
+| `instructions` | no | An md file appended to the system prompt |
+| `context` | no | Context sources (below) |
+| `model`, `tools`, `permissionMode`, `maxTurns` | no | Override `defaults` |
+| `env` | no | Merged over the pipeline's `env` |
+
+The agent works in the run workspace (`runs/<id>/workspace/`, one folder per repo). Its message
+lists the prompt, the context as labelled paths, its output dir and the repo folders.
+
+### `kind: command`
+
+| Key | Required | Meaning |
+|---|---|---|
+| `run` | yes | A shell command, templated; inserted values are shell-quoted |
+| `cwd` | no | `workspace` (default), `output` (the step's output dir) or a repo name |
+| `env` | no | Merged over the process env and the pipeline's `env` |
+
+A command step takes **no `context[]`**: reach earlier outputs through templates, e.g.
+`{{steps.<id>.outputs.<name>}}`, which renders a path. A non-zero exit fails the step.
+
+### Stack (`foreach`)
+
+A step with `foreach` is a stack. It runs its sub-steps once per slice of a slice list, each slice
+on its own branch.
+
+| Key | Required | Meaning |
+|---|---|---|
+| `id` | yes | |
+| `foreach.slices` | yes | `{ step, output }`: an earlier output with `type: slices` |
+| `steps` | yes | At least one sub-step: agent or command steps (stacks don't nest) |
+| `onFailure` | no | `stop` |
+
+A stack has no `kind`, `outputs`, `context` or `git`. Inside a slice a sub-step sees the steps
+before the stack and the earlier sub-steps of the same slice. After the stack, later steps refer to
+the stack's id (not its sub-steps): its outputs are every sub-step output name, each as the list of
+paths across slices, in slice order. The first failed sub-step fails the slice and the stack.
+
+## Context sources (agent steps)
+
+Each entry of `context:` has exactly one of these keys. Context is always delivered as **paths**,
+never inlined; within a source, paths are sorted.
+
+| Source | Gives |
+|---|---|
+| `{ input: <name> }` | A file input's copy; a text input written to `context/input-<name>.txt` |
+| `{ step: <id>, output: <name> }` | That output of an earlier step; without `output`, all its outputs. A stack's output gives one path per slice |
+| `{ file: <path> }` | A file from the pipeline (read from the run's snapshot) |
+| `{ repo: <name>, paths: <glob or list> }` | Matching files in the repo's worktree (`.git` excluded) |
+| `slice: current` | Stack only: `context/slice.json`, the slice plus `index`, `total`, `key`, `branch` |
+| `{ slice: previous, output: <name> }` | Stack only: this sub-step's output in every earlier slice |
+| `slices: all` | Stack only: the slice list file |
+
+Validation checks that inputs and repos are declared (an input that is a repo must use `repo:`),
+steps are earlier, outputs exist, `file:` exists, and slice sources sit inside a stack.
+
+## Outputs
+
+```yaml
+outputs:
+  - { name: scope, file: scope.md, type: md }
+```
+
+| Key | Meaning |
+|---|---|
+| `name` | Unique per step |
+| `file` | Relative to the step's output dir (`out/`), no `..` |
+| `type` | `md`, `json` (must parse), `slices` (below), or omitted (untyped: must exist) |
+
+After the step, every declared file must exist and pass its type; otherwise the step fails.
+
+- **`summary`** is reserved on agent steps: every agent step has it implicitly, its final message
+  written to `out/summary.md`.
+- **`type: slices`** is allowed on agent steps only. The file is JSON:
+
+  ```json
+  { "slices": [ { "id": "auth-api", "title": "Auth API", "description": "…md…",
+                  "repos": ["backend"], "acceptance": ["…"], "dependsOn": [] } ] }
+  ```
+
+  At least one slice; `id` (kebab-case, unique), `title` and `description` are required; `repos`
+  may only name the run's repos (omitted = all repos); `dependsOn` may only name earlier slices; no
+  other keys. Order is list order.
+
+## Templates
+
+`{{…}}` in `prompt` and `run`. Every variable is checked at validation for the step's position.
+
+| Variable | Value |
+|---|---|
+| `inputs.<name>` | A file input's copy path or a text input's value; empty if optional and not given |
+| `steps.<id>.outputs.<name>` | An earlier step's output path; a stack's output is its paths joined by spaces |
+| `slice.id`, `slice.title`, `slice.index`, `slice.branch` | Stack only: the current slice; `index` is 1-based |
+| `slice.repos` | Stack only: the slice's repos, comma-separated (all repos if it lists none) |
+| `repos.<name>.path` | The repo's worktree |
+| `repos.<name>.baseRef` | The base **commit SHA** the run started from (not the branch name) |
+| `run.id` | The run id |
+| `workspace` | The run workspace folder |
+| `outputDir` | This step's output dir |
+
+In a command's `run:`, every inserted value is shell-quoted (one word; a list becomes one word per
+path), so a path or title with spaces stays intact. Don't add your own quotes around a variable.
+
+## Git: branches and commits
+
+Every repo gets a worktree at `runs/<id>/workspace/<repo>/` on the **run branch**
+`limnos/<run-id>/run`, made from the base commit. Source checkouts are never touched.
+
+**Slice branches** are `limnos/<run-id>/<nn>-<slice-id>` (the slice key: 1-based index padded to at
+least 2 digits). For each slice:
+
+- The branch is created in every repo the slice lists (all repos if it lists none), with the same
+  name in each.
+- In each repo it starts from that repo's head: its previous slice branch, or its run branch before
+  its first slice. So each repo gets its own stack of only the slices that touch it.
+- Repos the slice doesn't list stay where they are; changes in such a repo fail the sub-step.
+- After the stack every repo is on the top of its stack, so later steps see all changes.
+
+**Commits** (`git.commit: auto`): after a step succeeds, each repo with changes gets one commit on
+the branch it is on:
+
+```
+limnos(<step>[/<slice-key>]): changes from step <step>     # top-level step
+limnos(build/02-auth-api): changes from implement          # sub-step
+
+Limnos run <run-id>
+```
+
+With `git.commit: none`, any changed file fails the step. Commits are recorded in `refs.json` and the
+node's `status.json`.
+
+## Stopping early: `--to`
+
+`limnos run … --to <step>` stops after that top-level step; the rest are `skipped`, and the run
+succeeds if everything up to it did.
+
+## Reruns
+
+`limnos rerun <run-id> --from <point>` makes a **new** run (the parent is never changed) that reuses
+the parent's nodes before the point and runs again from there.
+
+- **Point**: a top-level step (`build`) or a slice of a stack (`build:03` by index, `build:auth-api`
+  by id), not a sub-step. With a slice, the earlier slices are reused against the parent's slice
+  list.
+- **Reuse**: reused nodes are copied byte for byte (outputs, transcript) and marked `reused`; their
+  branches are recreated under the new run id at the recorded SHAs. They cost nothing.
+- **Pipeline**: by default the current files on disk (or `--pipeline <path>`); `--snapshot` uses
+  the parent's snapshot instead. They exclude each other.
+- **Checks**: same repos as the parent (it uses the parent's repo paths); the steps before the
+  point keep their ids, kinds and order; reused slices have the same sub-steps; the parent reached
+  the point (every reused node succeeded or was reused).
+- **Inputs**: the parent's values, with `--input` overrides; they only affect steps that run again.
+- **Fingerprint warnings**: each node records a fingerprint of its definition, settings,
+  instructions, context files and inputs. When a reused node would fingerprint differently now, the
+  rerun warns (`reused step \`<step>\` changed since run <id>: context, …`) and records it in
+  `run.json` `warnings`. It still reuses the node; rerun from earlier to pick the change up.
+
+## Rejected keys
+
+| Keys | Error |
+|---|---|
+| `retries`, `when`, `loop`, `checks`, `budget`, `mcpServers`, `extends`, `include`, `parallel`, `schema` | "not supported in v1 (planned for a later version)" |
+| `timeout` | "not part of the v1 spec" |
+
+Any other unknown key is "unknown key".
+
+## Example
+
+```yaml
+name: tiny
+inputs:
+  scope: { type: file, required: true }
+  app:   { type: git, base: main }
+defaults:
+  model: claude-opus-5-5
+  tools: [Read, Grep, Glob, Edit, Write, Bash]
+steps:
+  - id: slice
+    kind: agent
+    prompt: Slice the scoping doc into small, stackable parts.
+    git: { commit: none }
+    context:
+      - input: scope
+    outputs:
+      - { name: slices, file: slices.json, type: slices }
+  - id: build
+    foreach:
+      slices: { step: slice, output: slices }
+    steps:
+      - id: implement
+        kind: agent
+        prompt: "Implement slice {{slice.index}}: {{slice.title}}"
+        context:
+          - slice: current
+          - { slice: previous, output: summary }
+      - id: test
+        kind: command
+        cwd: app
+        git: { commit: none }
+        run: npm test
+```
+
+A complete, commented pipeline: [`pipelines/feature-from-scope.yaml`](../pipelines/feature-from-scope.yaml).
