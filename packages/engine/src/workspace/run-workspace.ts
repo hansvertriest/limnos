@@ -11,7 +11,7 @@ import { join } from 'node:path';
 import type { EventPublisher } from '../events/event-bus.js';
 import type { GitClientFactory } from '../git/git-client.js';
 import type { RepoBinding, RepoSource } from '../run/repo-binding.js';
-import type { BranchRef, Refs, RepoRefs } from '../run/refs.js';
+import type { BranchRef, Refs, RepoRefs, RestorePoint } from '../run/refs.js';
 import { stepPathCodec } from '../step-path/step-path-codec.js';
 import type { NodePath, SlicePosition } from '../step-path/step-path.js';
 
@@ -35,25 +35,6 @@ export interface SliceBranch {
 interface Head {
   readonly branch: string;
   readonly slice?: string;
-}
-
-/**
- * Where each repo stood at a rerun's point: its run branch SHA and, in stack order, the slice
- * branches before the point. The worktree ends on the last one (or the run branch).
- */
-export type RestorePoint = Readonly<Record<string, RepoRestore>>;
-
-export interface RepoRestore {
-  readonly sha: string;
-  readonly slices: readonly RestoredSlice[];
-}
-
-export interface RestoredSlice {
-  /** The slice key, e.g. `02-auth-api`. */
-  readonly key: string;
-  /** The slice node in storage form, e.g. `build/02-auth-api`. */
-  readonly path: string;
-  readonly sha: string;
 }
 
 export interface WorkspaceRequest {

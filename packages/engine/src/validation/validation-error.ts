@@ -43,7 +43,11 @@ export type ValidationErrorCode =
   | 'missing-input'
   | 'missing-repo'
   | 'not-a-repo'
-  | 'unknown-ref';
+  | 'unknown-ref'
+  | 'unknown-run'
+  | 'changed-step'
+  | 'parent-not-reached'
+  | 'repo-mismatch';
 
 /** One segment of a YAML path: a mapping key or a sequence index. */
 export type PathSegment = string | number;

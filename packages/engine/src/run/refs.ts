@@ -20,3 +20,25 @@ export interface BranchRef {
   readonly branch: string;
   readonly sha: string;
 }
+
+/**
+ * Where each repo stood at a rerun's point: its run branch SHA and, in stack order, the slice
+ * branches before the point. The worktree ends on the last one (or the run branch).
+ * @entity refs
+ */
+export type RestorePoint = Readonly<Record<string, RepoRestore>>;
+
+/** @entity refs */
+export interface RepoRestore {
+  readonly sha: string;
+  readonly slices: readonly RestoredSlice[];
+}
+
+/** @entity refs */
+export interface RestoredSlice {
+  /** The slice key, e.g. `02-auth-api`. */
+  readonly key: string;
+  /** The slice node in storage form, e.g. `build/02-auth-api`. */
+  readonly path: string;
+  readonly sha: string;
+}
