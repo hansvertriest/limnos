@@ -31,6 +31,7 @@ import type { RerunRequest, RunRequest } from '../run/run-request.js';
 import type { Run, RunDetails, RunSummary } from '../run/run.js';
 import type { StepRun } from '../run/step-run.js';
 import { PipelineRunner } from '../runner/pipeline-runner.js';
+import type { PreparedRun } from '../runner/pipeline-runner.js';
 import { StackRunner } from '../runner/stack-runner.js';
 import { StepRunner } from '../runner/step-runner.js';
 import { RunStore } from '../store/run-store.js';
@@ -176,9 +177,7 @@ class LimnosEngine implements Engine {
     if (!bound.ok || errors.length > 0) {
       return { ok: false, errors };
     }
-    const prepared = await this.runner.create(pipeline, bound.value, request.to !== undefined ? { to: request.to } : {});
-    const handle = new LiveRunHandle(prepared.runId, this.bus);
-    return { ok: true, handle: handle.start(signal => prepared.execute(signal)) };
+    return this.begin(() => this.runner.create(pipeline, bound.value, request.to !== undefined ? { to: request.to } : {}));
   }
 
   public async rerun(request: RerunRequest): Promise<StartResult> {
@@ -196,10 +195,20 @@ class LimnosEngine implements Engine {
       const origin = origins[name];
       return [name, input.type === 'file' && origin !== undefined ? { ...input, origin } : input];
     }));
-    const prepared = await this.runner.create(pipeline, { inputs: carried, repos: plan.repos }, {
+    return this.begin(() => this.runner.create(pipeline, { inputs: carried, repos: plan.repos }, {
       ...request.to !== undefined ? { to: request.to } : {},
       rerun: { plan, pipelineRoot, pipelineFile },
-    });
+    }));
+  }
+
+  /** Creates the run and starts it; a creation failure (the runner removed the folder) comes back as an error. */
+  private async begin(create: () => Promise<PreparedRun>): Promise<StartResult> {
+    let prepared: PreparedRun;
+    try {
+      prepared = await create();
+    } catch (error) {
+      return { ok: false, errors: [{ code: 'run-setup-failed', path: '', message: `could not create the run: ${error instanceof Error ? error.message : String(error)}` }] };
+    }
     const handle = new LiveRunHandle(prepared.runId, this.bus);
     return { ok: true, handle: handle.start(signal => prepared.execute(signal)) };
   }

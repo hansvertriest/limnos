@@ -17,6 +17,7 @@ export interface ValidationError {
 /** @entity validation-error */
 export type ValidationErrorCode =
   | 'file-not-found'
+  | 'file-outside-project'
   | 'yaml-syntax'
   | 'missing-key'
   | 'unknown-key'
@@ -41,6 +42,7 @@ export type ValidationErrorCode =
   | 'invalid-step-path'
   | 'unknown-slice'
   | 'missing-input'
+  | 'run-setup-failed'
   | 'missing-repo'
   | 'not-a-repo'
   | 'unknown-ref'

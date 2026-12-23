@@ -169,6 +169,19 @@ describe('a command-only run over two repos', () => {
     expect(missing.ok ? [] : missing.errors.map(e => e.code)).toEqual(['file-not-found']);
     expect(existsSync(join(root.dir, 'project/runs'))).toBe(false);
   });
+
+  it('returns a setup failure and leaves no half-made run folder when the snapshot fails', async () => {
+    const loaded = await engine.loadPipeline('pipelines/command-demo.yaml');
+    if (!loaded.ok) {
+      throw new Error(JSON.stringify(loaded.errors));
+    }
+    // A pipeline object that skipped validation and references a file outside the project root.
+    const pipeline = { ...loaded.pipeline, referencedFiles: ['../outside.md'] };
+    const result = await engine.startRun({ pipeline, inputs: { brief: 'brief.md' }, repos: { a, b } });
+    expect(result.ok ? [] : result.errors.map(e => e.code)).toEqual(['run-setup-failed']);
+    expect(await readdir(join(root.dir, 'project/runs'))).toEqual([]);
+    expect(await engine.listRuns()).toEqual([]);
+  });
 });
 
 describe('agent and stack steps before their build steps land', () => {

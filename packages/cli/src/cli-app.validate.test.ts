@@ -40,6 +40,14 @@ describe('limnos validate', () => {
     expect(JSON.parse(ok.out)).toMatchObject({ ok: true, pipeline: { name: 'feature-from-scope' } });
   });
 
+  it('prints one line and exits 1 when a command throws', async () => {
+    let err = '';
+    const throwing = { ...new ValidateCommand(), name: 'validate', usage: 'validate', summary: '', options: {}, execute: () => Promise.reject(new Error('disk on fire')) };
+    const app = new CliApp([throwing], { cwd: project, out: () => undefined, err: t => (err += `${t}\n`) });
+    expect(await app.main(['validate'])).toBe(EXIT_FAILED);
+    expect(err).toBe('limnos validate: disk on fire\n');
+  });
+
   it('exits 2 on usage errors', async () => {
     expect((await run('validate')).code).toBe(EXIT_USAGE);
     expect((await run('validate', 'a.yaml', '--nope')).code).toBe(EXIT_USAGE);

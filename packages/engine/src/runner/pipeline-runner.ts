@@ -63,7 +63,10 @@ export class PipelineRunner {
     private readonly now: () => Date = () => new Date(),
   ) {}
 
-  /** Creates the run folder, snapshot, `run.json` and a pending status per top-level step. */
+  /**
+   * Creates the run folder, snapshot, `run.json` and a pending status per top-level step. If any of
+   * it fails, the folder is removed again and the error is rethrown.
+   */
   public async create(pipeline: Pipeline, bound: BoundRequest, options: RunOptions = {}): Promise<PreparedRun> {
     const runId = await this.store.createRun();
     const workspace = this.workspaces.create({
@@ -72,29 +75,37 @@ export class PipelineRunner {
       repos: bound.repos,
       recordRefs: refs => this.store.writeRefs(runId, refs),
     });
-    const rerun = options.rerun;
-    const inputs = await this.store.snapshot(runId, pipeline, rerun?.pipelineRoot ?? this.projectRoot, bound.inputs);
-    const run: Run = {
-      formatVersion: RUN_FORMAT_VERSION,
-      id: runId,
-      pipeline: pipeline.name,
-      pipelineFile: rerun?.pipelineFile ?? pipeline.sourceFile,
-      inputs,
-      repos: Object.fromEntries(workspace.bindings.map(binding => [binding.name, binding])),
-      ...rerun !== undefined ? { parent: rerun.plan.parent.id, from: rerun.plan.from } : {},
-      ...options.to !== undefined ? { to: options.to } : {},
-      status: 'running',
-      startedAt: this.now().toISOString(),
-      costUsd: 0,
-      tokens: { input: 0, output: 0 },
-      warnings: [],
-    };
-    await this.store.writeRun(run);
-    const pending = pipeline.steps.map((step, order): StepRun => ({
-      path: stepPathCodec.format({ step: step.id }, 'storage'), kind: step.kind, status: 'pending', order, outputs: {}, commits: {},
-    }));
-    for (const stepRun of pending) {
-      await this.store.writeStepRun(runId, stepRun);
+    let run: Run;
+    let pending: StepRun[];
+    // Nothing outside the run folder exists yet, so a failure here removes the folder: no half-made run.
+    try {
+      const rerun = options.rerun;
+      const inputs = await this.store.snapshot(runId, pipeline, rerun?.pipelineRoot ?? this.projectRoot, bound.inputs);
+      run = {
+        formatVersion: RUN_FORMAT_VERSION,
+        id: runId,
+        pipeline: pipeline.name,
+        pipelineFile: rerun?.pipelineFile ?? pipeline.sourceFile,
+        inputs,
+        repos: Object.fromEntries(workspace.bindings.map(binding => [binding.name, binding])),
+        ...rerun !== undefined ? { parent: rerun.plan.parent.id, from: rerun.plan.from } : {},
+        ...options.to !== undefined ? { to: options.to } : {},
+        status: 'running',
+        startedAt: this.now().toISOString(),
+        costUsd: 0,
+        tokens: { input: 0, output: 0 },
+        warnings: [],
+      };
+      await this.store.writeRun(run);
+      pending = pipeline.steps.map((step, order): StepRun => ({
+        path: stepPathCodec.format({ step: step.id }, 'storage'), kind: step.kind, status: 'pending', order, outputs: {}, commits: {},
+      }));
+      for (const stepRun of pending) {
+        await this.store.writeStepRun(runId, stepRun);
+      }
+    } catch (error) {
+      await this.store.removeRun(runId);
+      throw error;
     }
     return { runId, execute: signal => this.execute(pipeline, run, workspace, pending, options, signal) };
   }

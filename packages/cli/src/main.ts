@@ -14,4 +14,10 @@ const app = new CliApp([new ValidateCommand(), new RunCommand(), new RerunComman
   isTTY: process.stdout.isTTY,
 });
 
-process.exitCode = await app.main(process.argv.slice(2));
+try {
+  process.exitCode = await app.main(process.argv.slice(2));
+} catch (error) {
+  // CliApp catches command failures; this catches anything outside a command.
+  console.error(`limnos: ${error instanceof Error ? error.message : String(error)}`);
+  process.exitCode = 1;
+}

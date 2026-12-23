@@ -148,6 +148,14 @@ describe('pipeline validator', () => {
     ]);
   });
 
+  it('rejects instructions and file sources outside the project root', async () => {
+    expect(await check([agent('a', { instructions: '/etc/hosts', context: [{ file: '../x.md' }, { file: 'context/../../y.md' }] })])).toEqual([
+      ['file-outside-project', 'steps[0].instructions'],
+      ['file-outside-project', 'steps[0].context[0].file'],
+      ['file-outside-project', 'steps[0].context[1].file'],
+    ]);
+  });
+
   it('checks template variables against the step\'s position', async () => {
     expect(await check([
       agent('a', { prompt: '{{steps.b.outputs.summary}} {{slice.id}} {{repos.frontend.path}}' }),

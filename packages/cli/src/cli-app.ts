@@ -12,7 +12,7 @@ import { createEngine } from '@limnos/engine';
 import type { Engine, EngineConfig } from '@limnos/engine';
 import { JsonFormatter, TextFormatter } from './output/output-formatter.js';
 import { ProgressRenderer } from './output/progress-renderer.js';
-import { EXIT_OK, EXIT_USAGE, processInterrupts } from './support/command.js';
+import { EXIT_FAILED, EXIT_OK, EXIT_USAGE, processInterrupts } from './support/command.js';
 import type { Command, CommandArgs, CommandContext, InterruptSource } from './support/command.js';
 
 /** Where the CLI runs and writes; injected so tests can use fakes. */
@@ -54,7 +54,13 @@ export class CliApp {
       this.environment.err(`limnos ${name}: ${error instanceof Error ? error.message : String(error)}\nusage: ${command.usage}`);
       return EXIT_USAGE;
     }
-    return command.execute(args, this.context(args));
+    try {
+      return await command.execute(args, this.context(args));
+    } catch (error) {
+      // An unexpected failure is one line on stderr, never a stack trace.
+      this.environment.err(`limnos ${name}: ${error instanceof Error ? error.message : String(error)}`);
+      return EXIT_FAILED;
+    }
   }
 
   private context(args: CommandArgs): CommandContext {

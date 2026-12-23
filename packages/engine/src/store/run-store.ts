@@ -9,7 +9,7 @@
  */
 import { randomBytes } from 'node:crypto';
 import { appendFileSync, mkdirSync } from 'node:fs';
-import { copyFile, cp, mkdir, readdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { copyFile, cp, mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import type { EngineEvent, LogStream } from '../events/engine-event.js';
 import type { Pipeline } from '../pipeline/pipeline.js';
@@ -86,6 +86,11 @@ export class RunStore {
       }
     }
     throw new Error('could not reserve a run id');
+  }
+
+  /** Removes a run folder that never got going (setup failed before its first event). */
+  public async removeRun(id: string): Promise<void> {
+    await rm(this.runDir(id), { recursive: true, force: true });
   }
 
   public runDir(id: string): string {

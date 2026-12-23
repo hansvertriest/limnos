@@ -7,7 +7,8 @@ with `limnos validate <pipeline>`.
 
 All objects are strict: an unknown key is an error. Ids and names (pipeline, inputs, steps,
 outputs, repos, slices) are kebab-case (`build-api`). Paths in a pipeline (instructions, `file:`
-context) resolve against the project root, the folder you run `limnos` from.
+context) resolve against the project root, the folder you run `limnos` from. They must stay inside
+it: an absolute path or one with a `..` segment fails validation (`file-outside-project`).
 
 ## Top level
 
