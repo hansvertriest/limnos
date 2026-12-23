@@ -35,6 +35,18 @@ describe('GitCli', () => {
     expect(await client.branchSha('limnos/x')).toBe(git(repo, 'rev-parse', 'main'));
   });
 
+  it('reads the current branch and tells ancestors apart', async () => {
+    const client = new GitCli(repo);
+    expect(await client.currentBranch()).toBe('main');
+    const base = await client.headSha();
+    await writeFile(join(repo, 'new.txt'), 'x');
+    const next = await client.commitAll('next');
+    expect(await client.isAncestor(base, next)).toBe(true);
+    expect(await client.isAncestor(next, base)).toBe(false);
+    git(repo, 'checkout', '--quiet', '--detach');
+    expect(await client.currentBranch()).toBeUndefined();
+  });
+
   it('lists changed files and commits them all', async () => {
     const client = new GitCli(repo);
     expect(await client.changedFiles()).toEqual([]);

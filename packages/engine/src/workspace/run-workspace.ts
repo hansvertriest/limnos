@@ -148,14 +148,21 @@ export class RunWorkspace {
   /**
    * Applies a node's commit policy in every repo: `auto` commits each repo with changes on the
    * branch it is on, `none` fails if any repo has changes. With `allowed` (a slice's repos), changes
-   * in any other repo fail the node.
+   * in any other repo fail the node. Commits the step made itself count as changes: they are adopted
+   * (recorded and published) when the repo is still on its head branch and HEAD descends from the
+   * recorded SHA; a switched branch or rewritten history fails the node.
    */
   public async commitStep(node: NodePath, policy: CommitPolicy, allowed?: readonly string[]): Promise<CommitOutcome> {
-    const changed: { binding: RepoBinding; files: string[] }[] = [];
+    const changed: { binding: RepoBinding; files: string[]; adopted?: string }[] = [];
     for (const binding of this.bindings) {
-      const files = await this.git(binding.worktree).changedFiles();
-      if (files.length > 0) {
-        changed.push({ binding, files });
+      const git = this.git(binding.worktree);
+      const self = await this.selfCommits(binding);
+      if (!self.ok) {
+        return self;
+      }
+      const files = await git.changedFiles();
+      if (files.length > 0 || self.sha !== undefined) {
+        changed.push({ binding, files, ...self.sha !== undefined ? { adopted: self.sha } : {} });
       }
     }
     if (policy === 'none' && changed.length > 0) {
@@ -170,17 +177,23 @@ export class RunWorkspace {
       return { ok: true, commits: {} };
     }
     const message = this.commitMessage(node);
-    const commits: { repo: string; branch: string; sha: string }[] = [];
-    for (const { binding } of changed) {
-      const sha = await this.git(binding.worktree).commitAll(message);
+    const commits: { repo: string; branch: string; sha: string; message: string }[] = [];
+    for (const { binding, files, adopted } of changed) {
       const head = this.heads.get(binding.name) ?? { branch: binding.branch };
-      this.setRef(binding.name, head.slice, { branch: head.branch, sha });
-      commits.push({ repo: binding.name, branch: head.branch, sha });
+      if (adopted !== undefined) {
+        this.setRef(binding.name, head.slice, { branch: head.branch, sha: adopted });
+        commits.push({ repo: binding.name, branch: head.branch, sha: adopted, message: ADOPTED_MESSAGE });
+      }
+      if (files.length > 0) {
+        const sha = await this.git(binding.worktree).commitAll(message);
+        this.setRef(binding.name, head.slice, { branch: head.branch, sha });
+        commits.push({ repo: binding.name, branch: head.branch, sha, message });
+      }
     }
     await this.request.recordRefs(this.tips());
     const path = stepPathCodec.format(node, 'storage');
-    for (const { repo, branch, sha } of commits) {
-      this.events.publish({ runId: this.request.runId, type: 'Committed', repo, branch, sha, message, path });
+    for (const commit of commits) {
+      this.events.publish({ runId: this.request.runId, type: 'Committed', ...commit, path });
     }
     return { ok: true, commits: Object.fromEntries(commits.map(({ repo, sha }) => [repo, sha])) };
   }
@@ -192,6 +205,28 @@ export class RunWorkspace {
 
   private sliceBranchName(key: string): string {
     return `limnos/${this.request.runId}/${key}`;
+  }
+
+  /**
+   * Checks a repo's real branch and HEAD against the recorded head: the SHA of commits the step
+   * made itself on its head branch, or a failure when it left the branch or rewrote its history.
+   */
+  private async selfCommits(binding: RepoBinding): Promise<{ readonly ok: true; readonly sha?: string } | { readonly ok: false; readonly error: string }> {
+    const git = this.git(binding.worktree);
+    const expected = this.heads.get(binding.name)?.branch ?? binding.branch;
+    const branch = await git.currentBranch();
+    if (branch !== expected) {
+      return { ok: false, error: `the step left branch \`${expected}\` in repo ${binding.name} (now on ${branch === undefined ? 'a detached HEAD' : `\`${branch}\``}); steps must not switch branches` };
+    }
+    const recorded = this.headSha(binding.name);
+    const actual = await git.headSha();
+    if (actual === recorded) {
+      return { ok: true };
+    }
+    if (!await git.isAncestor(recorded, actual)) {
+      return { ok: false, error: `the step rewrote branch \`${expected}\` in repo ${binding.name}: HEAD ${actual.slice(0, 7)} does not descend from the recorded ${recorded.slice(0, 7)}` };
+    }
+    return { ok: true, sha: actual };
   }
 
   /** The SHA a repo's head branch points at. */
@@ -222,7 +257,13 @@ export class RunWorkspace {
   }
 }
 
-/** `a (x.txt, y.txt); b (z.txt)`: the repos and the first few files each. */
-function describe(changed: readonly { readonly binding: RepoBinding; readonly files: readonly string[] }[]): string {
-  return changed.map(({ binding, files }) => `${binding.name} (${files.slice(0, 5).join(', ')}${files.length > 5 ? ', …' : ''})`).join('; ');
+/** The message of the Committed event for commits a step made itself. */
+const ADOPTED_MESSAGE = 'commits made by the step itself';
+
+/** `a (x.txt, y.txt); b (its own commits up to 1ca7ae2)`: the repos, the step's own commits and the first few files each. */
+function describe(changed: readonly { readonly binding: RepoBinding; readonly files: readonly string[]; readonly adopted?: string }[]): string {
+  return changed.map(({ binding, files, adopted }) => {
+    const parts = [...adopted !== undefined ? [`its own commits up to ${adopted.slice(0, 7)}`] : [], ...files.slice(0, 5), ...files.length > 5 ? ['…'] : []];
+    return `${binding.name} (${parts.join(', ')})`;
+  }).join('; ');
 }

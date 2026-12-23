@@ -92,6 +92,68 @@ describe('RunWorkspace', () => {
     expect(!outcome.ok && outcome.error).toContain('a (x.txt)');
   });
 
+  describe('commits a step made itself', () => {
+    const ws = (repo: string) => join(root.dir, 'run/workspace', repo);
+    const selfCommit = (repo: string, file: string) => {
+      git(ws(repo), 'add', '--all');
+      git(ws(repo), '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '--quiet', '-m', `self ${file}`);
+      return git(ws(repo), 'rev-parse', 'HEAD');
+    };
+
+    it('adopts them under auto: refs, the commits and a Committed event', async () => {
+      await workspace.prepare();
+      await writeFile(join(ws('a'), 'self.txt'), 's');
+      const sha = selfCommit('a', 'self.txt');
+      const outcome = await workspace.commitStep({ step: 'impl' }, 'auto');
+      expect(outcome).toEqual({ ok: true, commits: { a: sha } });
+      expect(workspace.tips()['a']?.sha).toBe(sha);
+      expect(recorded.at(-1)?.['a']?.sha).toBe(sha);
+      expect(events.filter(e => e.type === 'Committed')).toEqual([expect.objectContaining({ repo: 'a', sha, path: 'impl', branch: 'limnos/r1/run' })]);
+    });
+
+    it('adopts them and then commits what is left uncommitted on top', async () => {
+      await workspace.prepare();
+      await writeFile(join(ws('a'), 'self.txt'), 's');
+      const own = selfCommit('a', 'self.txt');
+      await writeFile(join(ws('a'), 'left.txt'), 'l');
+      const outcome = await workspace.commitStep({ step: 'impl' }, 'auto');
+      const top = git(ws('a'), 'rev-parse', 'HEAD');
+      expect(git(ws('a'), 'rev-parse', 'HEAD^')).toBe(own);
+      expect(outcome).toEqual({ ok: true, commits: { a: top } });
+      expect(workspace.tips()['a']?.sha).toBe(top);
+    });
+
+    it('fails a commit: none step that committed', async () => {
+      await workspace.prepare();
+      await writeFile(join(ws('a'), 'self.txt'), 's');
+      const sha = selfCommit('a', 'self.txt');
+      const outcome = await workspace.commitStep({ step: 'check' }, 'none');
+      expect(outcome).toEqual({ ok: false, error: `the step has \`git.commit: none\` but changed files in a (its own commits up to ${sha.slice(0, 7)})` });
+      expect(workspace.tips()['a']?.sha).not.toBe(sha);
+    });
+
+    it('fails a slice node that committed in a repo the slice does not list', async () => {
+      await workspace.prepare();
+      const opened = await workspace.openSlice({ step: 'build', slice: { index: 1, total: 1, id: 'model' } }, ['a']);
+      await writeFile(join(ws('b'), 'stray.txt'), 's');
+      selfCommit('b', 'stray.txt');
+      const outcome = await workspace.commitStep({ step: 'build', slice: { index: 1, total: 1, id: 'model' }, subStep: 'implement' }, 'auto', opened.repos);
+      expect(outcome.ok).toBe(false);
+      expect(!outcome.ok && outcome.error).toContain('b (its own commits up to');
+    });
+
+    it('fails a step that switched branch or rewrote the branch', async () => {
+      await workspace.prepare();
+      git(ws('a'), 'checkout', '--quiet', '-b', 'elsewhere');
+      const switched = await workspace.commitStep({ step: 'impl' }, 'auto');
+      expect(switched).toEqual({ ok: false, error: 'the step left branch `limnos/r1/run` in repo a (now on `elsewhere`); steps must not switch branches' });
+      git(ws('a'), 'checkout', '--quiet', 'limnos/r1/run');
+      git(ws('a'), '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '--quiet', '--amend', '-m', 'rewritten');
+      const rewritten = await workspace.commitStep({ step: 'impl' }, 'auto');
+      expect(!rewritten.ok && rewritten.error).toContain('rewrote branch `limnos/r1/run` in repo a');
+    });
+  });
+
   describe('slices', () => {
     const slice = (index: number, id: string) => ({ step: 'build', slice: { index, total: 3, id } });
     const ws = (repo: string) => join(root.dir, 'run/workspace', repo);

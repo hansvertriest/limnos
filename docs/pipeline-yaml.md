@@ -178,6 +178,12 @@ Limnos run <run-id>
 With `git.commit: none`, any changed file fails the step. Commits are recorded in `refs.json` and the
 node's `status.json`.
 
+**Commits a step makes itself** (an agent's Bash or a `run:` that calls `git commit`) are adopted
+when the step stays on its branch and only adds commits: they are recorded and published like the
+engine's own, and they count as changes for the rules above (so they fail a `git.commit: none` step,
+or a sub-step that commits in a repo its slice doesn't list). A step that switches branch, detaches
+HEAD or rewrites the branch so it no longer descends from the recorded commit fails.
+
 ## Stopping early: `--to`
 
 `limnos run … --to <step>` stops after that top-level step; the rest are `skipped`, and the run

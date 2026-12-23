@@ -2,7 +2,7 @@
  * @mechanic git-client
  * @responsibility Run git operations on one repository.
  * @hides An Adapter over the git CLI (child_process). Hides commands, output parsing and git errors.
- * @interface topLevel, resolveCommit, addWorktree, createBranch, checkout, changedFiles, commitAll(message) → sha, branchSha, headSha.
+ * @interface topLevel, resolveCommit, addWorktree, createBranch, checkout, changedFiles, commitAll(message) → sha, branchSha, headSha, currentBranch, isAncestor.
  * @rejected A JS git library: weaker worktree support than the real CLI. Also rejected: shelling out to git wherever needed, which leaves git output parsing in five places.
  */
 import { execFile } from 'node:child_process';
@@ -24,6 +24,10 @@ export interface GitClient {
   /** The SHA a local branch points at, or undefined if it doesn't exist. */
   branchSha(name: string): Promise<string | undefined>;
   headSha(): Promise<string>;
+  /** The branch HEAD is on, or undefined when HEAD is detached. */
+  currentBranch(): Promise<string | undefined>;
+  /** Whether `ancestor` is `descendant` or one of its ancestors. */
+  isAncestor(ancestor: string, descendant: string): Promise<boolean>;
 }
 
 /** Opens a git client on a folder (Factory). */
@@ -92,6 +96,14 @@ export class GitCli implements GitClient {
 
   public async headSha(): Promise<string> {
     return (await this.git(['rev-parse', 'HEAD'])).trim();
+  }
+
+  public async currentBranch(): Promise<string | undefined> {
+    return (await this.tryGit(['symbolic-ref', '--quiet', '--short', 'HEAD']))?.trim();
+  }
+
+  public async isAncestor(ancestor: string, descendant: string): Promise<boolean> {
+    return await this.tryGit(['merge-base', '--is-ancestor', ancestor, descendant]) !== undefined;
   }
 
   private git(args: readonly string[]): Promise<string> {

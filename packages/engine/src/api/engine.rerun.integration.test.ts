@@ -164,6 +164,25 @@ describe('rerun from a point', () => {
     expect(sliced).toBe(1);
   });
 
+  it('adopts commits a step made itself: the next slice stacks on them and a rerun restores them', async () => {
+    const path = join(project, 'pipelines/stack-demo.yaml');
+    const yaml = await readFile(path, 'utf8');
+    const selfCommit = '\n          && for repo in $(echo {{slice.repos}} | tr \',\' \' \'); do git -C "$repo" add -A && git -C "$repo" -c user.name=t -c user.email=t@t commit -qm "self {{slice.id}}"; done';
+    await writeFile(path, yaml.replace('> {{outputDir}}/note.txt', `> {{outputDir}}/note.txt${selfCommit}`));
+    const parent = await parentRun();
+    // The step committed everything itself, so the engine adopted its commit instead of making one.
+    expect(git(a, 'log', '-1', '--format=%s', `limnos/${parent.id}/01-model`)).toBe('self model');
+    expect(git(a, 'rev-parse', `limnos/${parent.id}/02-api^`)).toBe(sha(a, parent.id, '01-model'));
+    expect((await engine.getRefs(parent.id, 'a'))?.slices['01-model']?.sha).toBe(sha(a, parent.id, '01-model'));
+    const implement = (await engine.getRun(parent.id))?.steps.find(s => s.path === 'build/01-model/implement');
+    expect(implement?.commits).toEqual({ a: sha(a, parent.id, '01-model') });
+
+    const { run } = await rerun(parent.id, { step: 'build', slice: { index: 2 } });
+    expect(run.status).toBe('succeeded');
+    expect(sha(a, run.id, '01-model')).toBe(sha(a, parent.id, '01-model'));
+    expect(git(a, 'rev-parse', `limnos/${run.id}/02-api^`)).toBe(sha(a, parent.id, '01-model'));
+  });
+
   it('--snapshot ignores the edit and reruns with the parent\'s files', async () => {
     const parent = await parentRun();
     await writeFile(join(project, 'context/notes.md'), 'Slice smaller.\n');
