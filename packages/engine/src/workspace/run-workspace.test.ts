@@ -155,4 +155,38 @@ describe('RunWorkspace', () => {
       expect(events.filter(e => e.type === 'Committed').map(e => e.type === 'Committed' && `${e.repo} ${e.branch}`)).toEqual(['a limnos/r1/01-model', 'b limnos/r1/run']);
     });
   });
+
+  it('restores a rerun\'s branches under its own id at the recorded SHAs and opens the next slice on top', async () => {
+    // Make two commits in a so there is a SHA other than main to restore.
+    const a = join(root.dir, 'a');
+    git(a, 'checkout', '--quiet', '-b', 'scratch');
+    await writeFile(join(a, 'one.txt'), '1');
+    git(a, 'add', '--all');
+    git(a, 'commit', '--quiet', '-m', 'one');
+    const one = git(a, 'rev-parse', 'HEAD');
+    await writeFile(join(a, 'two.txt'), '2');
+    git(a, 'add', '--all');
+    git(a, 'commit', '--quiet', '-m', 'two');
+    const two = git(a, 'rev-parse', 'HEAD');
+    git(a, 'checkout', '--quiet', 'main');
+    const bMain = git(join(root.dir, 'b'), 'rev-parse', 'main');
+
+    const refs = await workspace.prepare({
+      a: { sha: one, slices: [{ key: '01-model', path: 'build/01-model', sha: two }] },
+      b: { sha: bMain, slices: [] },
+    });
+    const ws = (repo: string) => join(root.dir, 'run/workspace', repo);
+    expect(refs['a']).toEqual({ branch: 'limnos/r1/run', sha: one, slices: { '01-model': { branch: 'limnos/r1/01-model', sha: two } } });
+    expect(git(ws('a'), 'branch', '--show-current')).toBe('limnos/r1/01-model');
+    expect(git(ws('a'), 'rev-parse', 'limnos/r1/run')).toBe(one);
+    expect(git(ws('b'), 'branch', '--show-current')).toBe('limnos/r1/run');
+    expect(workspace.sliceBranch({ step: 'build', slice: { index: 1, total: 2, id: 'model' } })).toEqual({ branch: 'limnos/r1/01-model', repos: ['a'] });
+    expect(events.filter(e => e.type === 'BranchCreated').map(e => e.type === 'BranchCreated' && `${e.repo} ${e.branch} ${e.path ?? '-'}`)).toEqual([
+      'a limnos/r1/run -', 'a limnos/r1/01-model build/01-model', 'b limnos/r1/run -',
+    ]);
+
+    await workspace.openSlice({ step: 'build', slice: { index: 2, total: 2, id: 'api' } }, undefined);
+    expect(git(ws('a'), 'rev-parse', 'HEAD')).toBe(two);
+    expect(git(ws('b'), 'rev-parse', 'HEAD')).toBe(bMain);
+  });
 });

@@ -109,4 +109,22 @@ describe('RunStore', () => {
     expect(await readFile(join(store.runDir(id), 'events.jsonl'), 'utf8')).toBe('{"runId":"' + id + '","seq":1,"time":"t","type":"Warning","message":"x"}\n');
     expect(await readFile(join(store.runDir(id), 'run.log'), 'utf8')).toBe('hello\n');
   });
+
+  it('copies a node\'s own files from a parent run and moves its output paths into the new run', async () => {
+    const parent = await store.createRun();
+    const id = await store.createRun();
+    const out = await store.writeOutputFile(parent, 'build', 'list.txt', 'stack');
+    await store.writeStepRun(parent, { ...stepRun('build', 2), kind: 'stack', outputs: { list: out } });
+    store.appendTranscript(parent, 'build', { type: 'message', role: 'assistant', text: 'hi' });
+    await store.writeOutputFile(parent, 'build/01-a/implement', 'note.txt', 'slice');
+    await store.writeStepRun(parent, stepRun('build/01-a/implement', 3));
+
+    const copied = await store.copyNode(parent, id, 'build');
+    expect(copied?.outputs).toEqual({ list: join(store.runDir(id), 'steps/build/out/list.txt') });
+    expect(await readFile(join(store.runDir(id), 'steps/build/out/list.txt'), 'utf8')).toBe('stack');
+    expect(await store.readTranscript(id, 'build')).toEqual([{ type: 'message', role: 'assistant', text: 'hi' }]);
+    // The stack's slice folders are nodes of their own and are not copied with it.
+    expect(await store.readStepRun(id, 'build/01-a/implement')).toBeUndefined();
+    expect(await store.copyNode(parent, id, 'missing')).toBeUndefined();
+  });
 });

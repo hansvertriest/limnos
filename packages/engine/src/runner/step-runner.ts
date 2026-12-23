@@ -76,7 +76,7 @@ export class StepRunner {
       }
       const dirs = await this.store.nodeDirs(runId, path);
       const invocation = await this.invocation(request, path, dirs);
-      fingerprint = await this.fingerprints.fingerprint({ step, invocation, inputs: scope.inputs, runDir: this.store.runDir(runId) });
+      fingerprint = await this.fingerprints.fingerprint({ step, invocation, inputs: scope.inputs, runId, runDir: this.store.runDir(runId) });
       result = await found.executor.execute(invocation, this.sink(runId, path));
       if (!result.ok) {
         throw new StepFailure(result.error ?? 'the step failed', result);

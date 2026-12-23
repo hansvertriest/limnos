@@ -1,8 +1,8 @@
 /**
  * @mechanic run-workspace
  * @responsibility Own a run's workspace and branch layout across all its repos: worktrees, the run branch, slice branches, commits and the commit policy.
- * @hides A service per run, using git-client. Hides the workspace folder, branch naming (the run branch `limnos/<run-id>/run` and slice branches `limnos/<run-id>/<slice-key>`, side by side because git can't nest a branch under another), which branch each repo's worktree is on (its head: the run branch, then its latest slice branch, so after a stack every repo is on the top of its stack), branching a slice off that repo's previous slice branch (or its run branch), the commit message `limnos(<step>[/<slice>]): …`, and the policy checks (commit none + changes = failure; changes in a repo the slice doesn't list = failure). Restoring recorded SHAs arrives with the rerun step.
- * @interface create(run id, workspace dir, repo sources) → workspace with its repo bindings; prepare() → refs; openSlice(slice node, slice repos) → the slice branch and the repos it applies to; commitStep(node, policy, allowed repos?) → commits per repo or a policy failure; tips() → refs. Refs are recorded through an injected callback before their events are published.
+ * @hides A service per run, using git-client. Hides the workspace folder, branch naming (the run branch `limnos/<run-id>/run` and slice branches `limnos/<run-id>/<slice-key>`, side by side because git can't nest a branch under another), which branch each repo's worktree is on (its head: the run branch, then its latest slice branch, so after a stack every repo is on the top of its stack), branching a slice off that repo's previous slice branch (or its run branch), the commit message `limnos(<step>[/<slice>]): …`, the policy checks (commit none + changes = failure; changes in a repo the slice doesn't list = failure), and restoring a rerun's branches under the new run id at recorded SHAs.
+ * @interface create(run id, workspace dir, repo sources) → workspace with its repo bindings; prepare(restore point?) → refs; openSlice(slice node, slice repos) → the slice branch and the repos it applies to; sliceBranch(slice node) → a restored slice's branch; commitStep(node, policy, allowed repos?) → commits per repo or a policy failure; tips() → refs. Refs are recorded through an injected callback before their events are published.
  * @dependsOn git-client, repo-binding, refs, event-bus, step-path-codec, step-path
  * @rejected Git calls in the runners: branch naming and the per-repo stacking rule would live in three places and drift between run and rerun.
  * @invariant Never touches a repo's source checkout or its current branch.
@@ -35,6 +35,25 @@ export interface SliceBranch {
 interface Head {
   readonly branch: string;
   readonly slice?: string;
+}
+
+/**
+ * Where each repo stood at a rerun's point: its run branch SHA and, in stack order, the slice
+ * branches before the point. The worktree ends on the last one (or the run branch).
+ */
+export type RestorePoint = Readonly<Record<string, RepoRestore>>;
+
+export interface RepoRestore {
+  readonly sha: string;
+  readonly slices: readonly RestoredSlice[];
+}
+
+export interface RestoredSlice {
+  /** The slice key, e.g. `02-auth-api`. */
+  readonly key: string;
+  /** The slice node in storage form, e.g. `build/02-auth-api`. */
+  readonly path: string;
+  readonly sha: string;
 }
 
 export interface WorkspaceRequest {
@@ -74,18 +93,47 @@ export class RunWorkspace {
     return this.request.workspaceDir;
   }
 
-  /** Creates a worktree per repo at `workspace/<repo>/`, on the run branch made from the repo's base commit. */
-  public async prepare(): Promise<Refs> {
+  /**
+   * Creates a worktree per repo at `workspace/<repo>/`, on the run branch made from the repo's base
+   * commit. With a restore point (a rerun) the run branch starts at the recorded SHA instead, the
+   * slice branches before the point are recreated under this run's id at their recorded SHAs, and
+   * each worktree is checked out on the top of its restored stack.
+   */
+  public async prepare(restore?: RestorePoint): Promise<Refs> {
+    const created: { repo: string; branch: string; sha: string; path?: string }[] = [];
     for (const binding of this.bindings) {
-      await this.git(binding.path).addWorktree(binding.worktree, binding.branch, binding.baseSha);
-      this.refs.set(binding.name, { branch: binding.branch, sha: binding.baseSha, slices: {} });
+      const point = restore === undefined ? { sha: binding.baseSha, slices: [] } : restore[binding.name];
+      if (point === undefined) {
+        throw new Error(`no restore point for repo \`${binding.name}\``);
+      }
+      await this.git(binding.path).addWorktree(binding.worktree, binding.branch, point.sha);
+      this.refs.set(binding.name, { branch: binding.branch, sha: point.sha, slices: {} });
       this.heads.set(binding.name, { branch: binding.branch });
+      created.push({ repo: binding.name, branch: binding.branch, sha: point.sha });
+      const git = this.git(binding.worktree);
+      for (const slice of point.slices) {
+        const branch = this.sliceBranchName(slice.key);
+        await git.createBranch(branch, slice.sha);
+        this.setRef(binding.name, slice.key, { branch, sha: slice.sha });
+        this.heads.set(binding.name, { branch, slice: slice.key });
+        created.push({ repo: binding.name, branch, sha: slice.sha, path: slice.path });
+      }
+      const head = this.heads.get(binding.name);
+      if (head?.slice !== undefined) {
+        await git.checkout(head.branch);
+      }
     }
     await this.request.recordRefs(this.tips());
-    for (const binding of this.bindings) {
-      this.events.publish({ runId: this.request.runId, type: 'BranchCreated', repo: binding.name, branch: binding.branch, sha: binding.baseSha });
+    for (const { repo, branch, sha, path } of created) {
+      this.events.publish({ runId: this.request.runId, type: 'BranchCreated', repo, branch, sha, ...path !== undefined ? { path } : {} });
     }
     return this.tips();
+  }
+
+  /** The branch of a slice that already exists (a restored one), and the repos that have it. */
+  public sliceBranch(slice: NodePath & { readonly slice: SlicePosition }): SliceBranch {
+    const key = stepPathCodec.sliceKey(slice.slice);
+    return { branch: this.sliceBranchName(key), repos: this.bindings.filter(b => this.refs.get(b.name)?.slices[key] !== undefined).map(b => b.name) };
   }
 
   /**
@@ -96,7 +144,7 @@ export class RunWorkspace {
    */
   public async openSlice(slice: NodePath & { readonly slice: SlicePosition }, sliceRepos: readonly string[] | undefined): Promise<SliceBranch> {
     const key = stepPathCodec.sliceKey(slice.slice);
-    const branch = `limnos/${this.request.runId}/${key}`;
+    const branch = this.sliceBranchName(key);
     const applies = this.bindings.filter(binding => sliceRepos === undefined || sliceRepos.includes(binding.name));
     const created: { repo: string; sha: string }[] = [];
     for (const binding of applies) {
@@ -159,6 +207,10 @@ export class RunWorkspace {
   /** The current branch state of every repo. */
   public tips(): Refs {
     return Object.fromEntries(this.refs);
+  }
+
+  private sliceBranchName(key: string): string {
+    return `limnos/${this.request.runId}/${key}`;
   }
 
   /** The SHA a repo's head branch points at. */

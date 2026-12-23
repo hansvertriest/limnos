@@ -1,6 +1,6 @@
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { AgentInvocation } from '../execution/step-invocation.js';
 import type { InputValue } from '../run/run.js';
@@ -45,7 +45,7 @@ function request(runDir: string, extra: { step?: AgentStep | CommandStep; inputs
     title: { type: 'text', value: 'Billing' },
     unused: { type: 'text', value: 'not read' },
   };
-  return { step: extra.step ?? step, invocation, inputs, runDir };
+  return { step: extra.step ?? step, invocation, inputs, runId: basename(runDir), runDir };
 }
 
 beforeEach(async () => {
@@ -99,11 +99,20 @@ describe('Fingerprinter', () => {
     const dir = await runFolder('run');
     const command = { kind: 'command', id: 'lint', run: 'lint {{inputs.title}}', cwd: 'workspace', outputs: [], git: { commit: 'auto' }, onFailure: 'stop' } as CommandStep;
     const fp = (title: string) => fingerprinter.fingerprint({
-      step: command, runDir: dir, inputs: { title: { type: 'text', value: title } },
+      step: command, runId: 'run', runDir: dir, inputs: { title: { type: 'text', value: title } },
       invocation: { kind: 'command', command: `lint ${title}`, cwd: join(dir, 'workspace'), env: {}, outputDir: join(dir, 'out'), repoDirs: {}, context: [] },
     });
     expect(fingerprinter.diff(await fp('a'), await fp('a'))).toEqual([]);
     expect(fingerprinter.diff(await fp('a'), await fp('b'))).toEqual(['inputs']);
+  });
+
+  it('does not count the run\'s own id inside run files, so a slice file naming its branch compares equal across runs', async () => {
+    const fp = async (name: string) => {
+      const dir = await runFolder(name);
+      await writeFile(join(dir, 'pipeline/context/style.md'), `branch limnos/${name}/01-model`);
+      return fingerprinter.fingerprint(request(dir));
+    };
+    expect(fingerprinter.diff(await fp('run-a'), await fp('run-b'))).toEqual([]);
   });
 
   it('marks a missing file instead of failing, and diffs everything against nothing', async () => {

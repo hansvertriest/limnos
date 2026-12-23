@@ -2,14 +2,14 @@
  * @mechanic run-store
  * @responsibility Be the only reader and writer of the documented `runs/<id>/` layout.
  * @hides A repository (Repository pattern) over the file system. Hides the folder layout, file names, formatVersion, run-id generation, atomic writes (write-then-rename so a crash never leaves a half file), the pipeline/context/input snapshot, transcript appends, and copying a reused node from a parent run.
- * @interface createRun() → run id + folders; snapshot(pipeline files, inputs); write/read run, step-run, refs; nodeDirs(step-path) → output and context dirs; appendTranscript / appendLog / appendEvent; listRuns(filter) → summaries; readOutput, readTranscript.
+ * @interface createRun() → run id + folders; snapshot(pipeline files, inputs, root); write/read run, step-run, refs; nodeDirs(step-path) → output and context dirs; appendTranscript / appendLog / appendEvent; copyNode(parent, run, step-path) → the node's state with its paths moved into the run; listRuns(filter) → summaries; readOutput, readTranscript.
  * @dependsOn run, step-run, refs, step-path-codec, engine-config, pipeline, engine-event
  * @rejected Each component writing its own files: the layout is a public contract, and scattered writers break it silently.
  * @invariant The layout it writes is exactly the documented one; a layout change bumps formatVersion.
  */
 import { randomBytes } from 'node:crypto';
 import { appendFileSync, mkdirSync } from 'node:fs';
-import { copyFile, mkdir, readdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { copyFile, cp, mkdir, readdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import type { EngineEvent, LogStream } from '../events/engine-event.js';
 import type { Pipeline } from '../pipeline/pipeline.js';
@@ -31,7 +31,13 @@ export interface NodeDirs {
 /** A file or text input as the input binder resolved it, before it is copied into the run. */
 export type BoundInput =
   | { readonly type: 'text'; readonly value: string }
-  | { readonly type: 'file'; readonly source: string };
+  | {
+    readonly type: 'file';
+    /** The file to copy. */
+    readonly source: string;
+    /** Where the value first came from, when `source` is an earlier run's copy (a rerun); recorded as the input's source. */
+    readonly origin?: string;
+  };
 
 export interface RunFilter {
   readonly pipeline?: string;
@@ -54,6 +60,8 @@ const STEPS_DIR = 'steps';
 const PIPELINE_DIR = 'pipeline';
 const PIPELINE_FILE = 'pipeline.yaml';
 const ID_ATTEMPTS = 20;
+/** What belongs to a node itself; a stack's slice folders are nodes of their own. */
+const NODE_ENTRIES = [STATUS_FILE, TRANSCRIPT_FILE, 'stdout.log', 'stderr.log', 'out', 'context'];
 
 export class RunStore {
   constructor(
@@ -122,7 +130,7 @@ export class RunStore {
       }
       const copy = join(this.runDir(id), 'inputs', `${name}${extname(input.source)}`);
       await copyInto(input.source, copy);
-      values[name] = { type: 'file', source: input.source, path: copy };
+      values[name] = { type: 'file', source: input.origin ?? input.source, path: copy };
     }
     return values;
   }
@@ -213,6 +221,36 @@ export class RunStore {
       }
     }
     return runs.sort((a, b) => a.order - b.order);
+  }
+
+  /**
+   * Copies a node's own files (status, transcript, logs, `out/`, `context/`) from a parent run into
+   * this run, byte for byte. Returns the parent's state with its output paths moved into this run,
+   * or undefined if the parent has no such node. The state is not written: the caller marks it.
+   */
+  public async copyNode(parentId: string, id: string, node: string): Promise<StepRun | undefined> {
+    const parent = await this.readStepRun(parentId, node);
+    if (parent === undefined) {
+      return undefined;
+    }
+    const from = this.nodeDir(parentId, node);
+    const to = this.nodeDir(id, node);
+    await mkdir(to, { recursive: true });
+    for (const entry of NODE_ENTRIES) {
+      try {
+        await cp(join(from, entry), join(to, entry), { recursive: true, errorOnExist: false, force: true });
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+          throw error;
+        }
+      }
+    }
+    const parentDir = this.runDir(parentId);
+    const move = (path: string): string => {
+      const rel = relative(parentDir, path);
+      return rel.startsWith('..') || isAbsolute(rel) ? path : join(this.runDir(id), rel);
+    };
+    return { ...parent, outputs: Object.fromEntries(Object.entries(parent.outputs).map(([name, path]) => [name, move(path)])) };
   }
 
   /** Writes a file the engine makes for a node's context (`context/<name>`) and returns its path. */

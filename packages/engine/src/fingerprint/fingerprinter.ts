@@ -1,8 +1,8 @@
 /**
  * @mechanic fingerprinter
  * @responsibility Compute a node's fingerprint and compare two fingerprints.
- * @hides A service. Hides canonical serialisation of a step definition, which files and inputs count, and the hash.
- * @interface fingerprint({ step, invocation, inputs, runDir }) → fingerprint; diff(a, b) → changed components.
+ * @hides A service. Hides canonical serialisation of a step definition, which files and inputs count, that the run's own id inside run files doesn't count (a slice's branch name in `slice.json`), and the hash.
+ * @interface fingerprint({ step, invocation, inputs, runId, runDir }) → fingerprint; diff(a, b) → changed components.
  * @dependsOn fingerprint, step-definition, step-invocation, template-engine
  * @rejected Comparing raw YAML text: whitespace edits warn, and context file edits are missed.
  */
@@ -24,6 +24,8 @@ export interface FingerprintRequest {
   readonly invocation: StepInvocation;
   /** Every input value of the run; only the ones the step reads count. */
   readonly inputs: Readonly<Record<string, InputValue>>;
+  /** The run's id; inside files of the run folder it doesn't count, so two runs compare equal. */
+  readonly runId: string;
   /** The run folder; paths inside it count relative to it. */
   readonly runDir: string;
 }
@@ -35,18 +37,19 @@ export class Fingerprinter {
 
   public async fingerprint(request: FingerprintRequest): Promise<Fingerprint> {
     const { step, invocation, runDir } = request;
+    const digest = (path: string) => fileDigest(path, isInside(path, runDir) ? request.runId : undefined);
     const parts: Record<FingerprintComponent, unknown> = {
       definition: step,
       settings: settingsOf(invocation, runDir),
       instructions: invocation.kind === 'agent' && invocation.instructionsPath !== undefined
-        ? await fileDigest(invocation.instructionsPath)
+        ? await digest(invocation.instructionsPath)
         : null,
       context: await Promise.all(invocation.context.map(async entry => ({
         label: entry.label,
         path: portable(entry.path, runDir),
-        content: await fileDigest(entry.path),
+        content: await digest(entry.path),
       }))),
-      inputs: await this.inputsRead(request),
+      inputs: await this.inputsRead(request, digest),
     };
     const components = Object.fromEntries(FINGERPRINT_COMPONENTS.map(name => [name, sha256(canonical(parts[name]))])) as Record<FingerprintComponent, string>;
     return { hash: sha256(FINGERPRINT_COMPONENTS.map(name => `${name}:${components[name]}`).join('\n')), components };
@@ -61,7 +64,7 @@ export class Fingerprinter {
   }
 
   /** Inputs named by an `input:` context source or an `{{inputs.x}}` template, by name. */
-  private async inputsRead({ step, inputs }: FingerprintRequest): Promise<Record<string, unknown>> {
+  private async inputsRead({ step, inputs }: FingerprintRequest, digest: (path: string) => Promise<string>): Promise<Record<string, unknown>> {
     const names = new Set<string>();
     const text = step.kind === 'agent' ? step.prompt : step.run;
     for (const variable of this.templates.parse(text).variables) {
@@ -80,7 +83,7 @@ export class Fingerprinter {
     const read: Record<string, unknown> = {};
     for (const name of [...names].sort()) {
       const value = inputs[name];
-      read[name] = value === undefined ? null : value.type === 'text' ? { text: value.value } : { file: await fileDigest(value.path) };
+      read[name] = value === undefined ? null : value.type === 'text' ? { text: value.value } : { file: await digest(value.path) };
     }
     return read;
   }
@@ -97,14 +100,19 @@ function settingsOf(invocation: StepInvocation, runDir: string): unknown {
 
 /** A path inside the run folder as a run-relative POSIX path; others stay as they are. */
 function portable(path: string, runDir: string): string {
-  const inside = relative(runDir, path);
-  return inside !== '' && !inside.startsWith('..') && !isAbsolute(inside) ? inside.split(sep).join('/') : path;
+  return isInside(path, runDir) ? relative(runDir, path).split(sep).join('/') : path;
 }
 
-/** The content hash of a file, or a marker when it can't be read. */
-async function fileDigest(path: string): Promise<string> {
+function isInside(path: string, dir: string): boolean {
+  const inside = relative(dir, path);
+  return inside !== '' && !inside.startsWith('..') && !isAbsolute(inside);
+}
+
+/** The content hash of a file, with `runId` (when given) masked out, or a marker when it can't be read. */
+async function fileDigest(path: string, runId?: string): Promise<string> {
   try {
-    return sha256(await readFile(path));
+    const content = await readFile(path);
+    return sha256(runId === undefined ? content : content.toString('utf8').split(runId).join('<run>'));
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
     return code === 'EISDIR' ? 'directory' : 'missing';
