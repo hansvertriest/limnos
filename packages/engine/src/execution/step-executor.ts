@@ -19,6 +19,41 @@ export interface ExecutionSink {
 /** The error of a step that was stopped because its run was cancelled. */
 export const CANCELLED_ERROR = 'cancelled';
 
+/**
+ * The abort reason of a cancelled run's signal. A cancel first asks the current step to stop; a
+ * forced cancel (a second request) asks executors to kill it at once instead of after their grace
+ * period.
+ */
+export class CancelRequest {
+  private forced = false;
+  private readonly listeners = new Set<() => void>();
+
+  public get isForced(): boolean {
+    return this.forced;
+  }
+
+  public force(): void {
+    if (this.forced) {
+      return;
+    }
+    this.forced = true;
+    for (const listener of [...this.listeners]) {
+      listener();
+    }
+  }
+
+  /** Calls `listener` when the cancel is forced (at once if it already is); returns an unsubscribe. */
+  public onForce(listener: () => void): () => void {
+    if (this.forced) {
+      listener();
+    }
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+}
+
 /** Runs one kind of step (Strategy). Sees only the invocation and the sink (r6). */
 export interface StepExecutor {
   /** When `signal` aborts, the executor stops the step and resolves to a failed result with {@link CANCELLED_ERROR}. */

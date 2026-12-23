@@ -7,14 +7,18 @@ import type { CommandContext } from './command.js';
 /**
  * Follows a live run to its end: renders its progress and turns Ctrl-C into `handle.cancel()`, so
  * the engine stops the current step and writes the run as failed instead of the process dying
- * with the run still `running`. Returns the exit code.
+ * with the run still `running`. A second Ctrl-C forces the cancel (the current command is killed at
+ * once instead of after its grace period); the run is still saved as failed. Returns the exit code.
  */
 export async function followRun(handle: RunHandle, level: ProgressLevel, { progress, out, interrupts }: CommandContext): Promise<number> {
   let cancelled = false;
   const stopListening = interrupts(() => {
-    if (!cancelled) {
-      out('limnos: cancelling: stopping the current step and saving the run as failed…');
+    if (cancelled) {
+      out('limnos: forcing: killing the current step now…');
+      handle.cancel({ force: true });
+      return;
     }
+    out('limnos: cancelling: stopping the current step and saving the run as failed… (Ctrl-C again to force)');
     cancelled = true;
     handle.cancel();
   });

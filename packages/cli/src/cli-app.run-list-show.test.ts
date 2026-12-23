@@ -121,6 +121,37 @@ describe('limnos run, list and show', () => {
     expect(details.steps.map(s => `${s.path} ${s.status}`)).toEqual(['write-a succeeded', 'list failed', 'write-b skipped', 'check skipped']);
   });
 
+  it('forces the cancel on a second Ctrl-C when the step ignores SIGTERM, and still saves the run as failed', async () => {
+    const yaml = await readFile(join(root, 'pipelines/command-demo.yaml'), 'utf8');
+    await writeFile(join(root, 'pipelines/stubborn.yaml'), yaml.replace('name: command-demo', 'name: stubborn').replace('run: ls {{repos.a.path}}', 'run: trap "" TERM; sleep 60; ls {{repos.a.path}}'));
+    let interrupt: () => void = () => undefined;
+    let out = '';
+    const app = new CliApp([new RunCommand(), new ShowCommand()], {
+      cwd: root,
+      out: t => {
+        out += `${t}\n`;
+        if (t.includes('list')) {
+          setTimeout(() => interrupt(), 100);
+          setTimeout(() => interrupt(), 400);
+        }
+      },
+      err: t => (out += `${t}\n`),
+      interrupts: listener => {
+        interrupt = listener;
+        return () => undefined;
+      },
+    });
+    const started = Date.now();
+    const code = await app.main(['run', 'pipelines/stubborn.yaml', '--repo', 'a=a', '--repo', 'b=b']);
+    // Well under the 5 s grace period: the second Ctrl-C killed the step.
+    expect(Date.now() - started).toBeLessThan(4000);
+    expect(code).toBe(EXIT_INTERRUPTED);
+    expect(out).toContain('limnos: forcing');
+    const id = /^run (\S+)/.exec(out)?.[1] ?? '';
+    const details = JSON.parse((await cli('show', id, '--json')).out) as { run: { status: string } };
+    expect(details.run.status).toBe('failed');
+  });
+
   it('stops after --to and fails clearly on bad requests', async () => {
     const quiet = await cli('run', 'pipelines/command-demo.yaml', '--repo', 'a=a', '--repo', 'b=b', '--to', 'list', '--quiet');
     expect(quiet.code).toBe(EXIT_OK);

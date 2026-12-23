@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { CommandStepExecutor } from './command-step-executor.js';
 import type { ExecutionSink } from './step-executor.js';
-import { ExecutorRegistry } from './step-executor.js';
+import { CancelRequest, ExecutorRegistry } from './step-executor.js';
 import type { CommandInvocation } from './step-invocation.js';
 
 let dir: string;
@@ -64,6 +64,39 @@ describe('CommandStepExecutor', () => {
     expect(result).toMatchObject({ ok: false, error: 'cancelled' });
     expect(result.durationMs).toBeLessThan(10_000);
     await expect(readFile(join(dir, 'after.txt'), 'utf8')).rejects.toThrow();
+  });
+
+  it('kills a command that ignores SIGTERM after the grace period', async () => {
+    const cancel = new AbortController();
+    const running = new CommandStepExecutor(process.env, 300).execute(invocation('trap "" TERM; echo started; sleep 60; echo never > after.txt'), {
+      log: (_stream, text) => {
+        if (text.includes('started')) {
+          cancel.abort(new CancelRequest());
+        }
+      },
+      message: () => undefined,
+    }, cancel.signal);
+    const result = await running;
+    expect(result).toMatchObject({ ok: false, error: 'cancelled' });
+    expect(result.durationMs).toBeLessThan(4000);
+    await expect(readFile(join(dir, 'after.txt'), 'utf8')).rejects.toThrow();
+  });
+
+  it('kills it at once when the cancel is forced', async () => {
+    const cancel = new AbortController();
+    const request = new CancelRequest();
+    const running = new CommandStepExecutor(process.env, 60_000).execute(invocation('trap "" TERM; echo started; sleep 60'), {
+      log: (_stream, text) => {
+        if (text.includes('started')) {
+          cancel.abort(request);
+          setTimeout(() => request.force(), 100);
+        }
+      },
+      message: () => undefined,
+    }, cancel.signal);
+    const result = await running;
+    expect(result).toMatchObject({ ok: false, error: 'cancelled' });
+    expect(result.durationMs).toBeLessThan(4000);
   });
 
   it('does not start a command when the run was already cancelled', async () => {

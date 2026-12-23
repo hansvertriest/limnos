@@ -17,7 +17,7 @@ import type { EventFilter, EventListener, EventSource } from '../events/event-bu
 import { EventJournal } from '../events/event-journal.js';
 import { AgentStepExecutor } from '../execution/agent-step-executor.js';
 import { CommandStepExecutor } from '../execution/command-step-executor.js';
-import { ExecutorRegistry } from '../execution/step-executor.js';
+import { CancelRequest, ExecutorRegistry } from '../execution/step-executor.js';
 import { Fingerprinter } from '../fingerprint/fingerprinter.js';
 import { gitCli } from '../git/git-client.js';
 import { InputBinder } from '../inputs/input-binder.js';
@@ -62,9 +62,11 @@ export interface RunHandle {
   /**
    * Stops the run: the current step is stopped (agent session aborted, command killed) and fails
    * as cancelled, later steps are skipped, and the run ends `failed` with the error
-   * `the run was cancelled`. `done` still resolves; calling it again does nothing.
+   * `the run was cancelled`. `done` still resolves. A command gets a grace period between SIGTERM
+   * and SIGKILL; `force` (for example a second Ctrl-C) kills it at once. Calling it again without
+   * `force` does nothing.
    */
-  cancel(): void;
+  cancel(options?: { readonly force?: boolean }): void;
   /** Resolves to the final run, succeeded or failed. */
   readonly done: Promise<Run>;
 }
@@ -125,8 +127,14 @@ class LiveRunHandle implements RunHandle {
     return this;
   }
 
-  public cancel(): void {
-    this.abort.abort();
+  public cancel(options: { readonly force?: boolean } = {}): void {
+    if (!this.abort.signal.aborted) {
+      this.abort.abort(new CancelRequest());
+    }
+    const reason: unknown = this.abort.signal.reason;
+    if (options.force === true && reason instanceof CancelRequest) {
+      reason.force();
+    }
   }
 
   public subscribe(listener: EventListener): () => void {

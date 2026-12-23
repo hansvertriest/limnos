@@ -34,7 +34,8 @@ branches `limnos/<run-id>/…`.
 
 **Ctrl-C** during `run` or `rerun` cancels the run: the current step is stopped, the remaining steps
 are marked skipped, the run is saved as `failed`, and `limnos` exits with 130. Rerun from the step
-that was cut off to continue.
+that was cut off to continue. A command that ignores the stop signal is killed after 5 seconds; a
+second Ctrl-C kills it at once.
 
 Commands (`npx limnos --help`):
 
