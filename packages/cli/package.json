@@ -5,9 +5,10 @@
   "type": "module",
   "description": "Limnos CLI: a thin terminal client over the @limnos/engine API.",
   "bin": {
-    "limnos": "./dist/main.js"
+    "limnos": "./bin/limnos.js"
   },
   "files": [
+    "bin",
     "dist"
   ],
   "scripts": {
