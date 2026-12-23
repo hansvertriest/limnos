@@ -67,6 +67,36 @@ export default tseslint.config(
   },
 
   {
+    // Boundary (design rule r1): a client uses the engine's public API only, never its internals.
+    files: ['packages/cli/**'],
+    rules: {
+      'no-restricted-imports': ['error', {
+        patterns: [
+          { group: ['**/engine', '**/engine/**', '!@limnos/engine'], message: 'Import the engine through `@limnos/engine` only.' },
+          { group: ['@limnos/engine/*'], message: 'Import the engine through `@limnos/engine` only, not its subpaths.' },
+          { group: ['@limnos/ui', '@limnos/ui/*'], message: 'Clients never depend on each other.' },
+        ],
+      }],
+    },
+  },
+
+  {
+    // Boundary (design rule r1): the engine is client-agnostic: no clients, no terminal libraries.
+    files: ['packages/engine/**'],
+    rules: {
+      'no-restricted-imports': ['error', {
+        patterns: [
+          { group: ['@limnos/cli', '@limnos/cli/*', '@limnos/ui', '@limnos/ui/*', '**/cli/**'], message: 'The engine never depends on a client.' },
+          {
+            group: ['chalk', 'kleur', 'picocolors', 'colorette', 'ansi-colors', 'ora', 'ink', 'cli-progress', 'boxen', 'log-update', 'listr2', 'enquirer', 'inquirer', 'prompts'],
+            message: 'The engine is client-agnostic: no terminal libraries.',
+          },
+        ],
+      }],
+    },
+  },
+
+  {
     // Plain JS (config files) has no TS types to check against.
     files: ['**/*.js', '**/*.mjs', '**/*.cjs'],
     extends: [tseslint.configs.disableTypeChecked],
