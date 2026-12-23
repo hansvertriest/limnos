@@ -2,15 +2,22 @@
  * @mechanic git-client
  * @responsibility Run git operations on one repository.
  * @hides An Adapter over the git CLI (child_process). Hides commands, output parsing and git errors.
- * @interface topLevel, resolveCommit, addWorktree, createBranch, checkout, changedFiles, commitAll(message) → sha, branchSha, headSha, currentBranch, isAncestor, removeWorktree, deleteBranch.
+ * @interface topLevel, commonDir, resolveCommit, addWorktree, createBranch, checkout, changedFiles, commitAll(message) → sha, branchSha, headSha, currentBranch, isAncestor, removeWorktree, deleteBranch.
  * @rejected A JS git library: weaker worktree support than the real CLI. Also rejected: shelling out to git wherever needed, which leaves git output parsing in five places.
  */
 import { execFile } from 'node:child_process';
+import { realpath } from 'node:fs/promises';
+import { resolve } from 'node:path';
 
 /** Git operations on one repository or worktree. */
 export interface GitClient {
   /** The repo's top-level folder, or undefined if the path is not inside a git work tree. */
   topLevel(): Promise<string | undefined>;
+  /**
+   * The absolute real path of the repository's shared git dir (`--git-common-dir`). A repo and
+   * its linked worktrees share it, so it tells whether two folders are the same repository.
+   */
+  commonDir(): Promise<string>;
   /** The commit a ref points at, or undefined if it doesn't resolve. */
   resolveCommit(ref: string): Promise<string | undefined>;
   /** Adds a worktree at `path` on a new branch `branch` that starts at `startPoint`. */
@@ -63,6 +70,11 @@ export class GitCli implements GitClient {
 
   public async topLevel(): Promise<string | undefined> {
     return (await this.tryGit(['rev-parse', '--show-toplevel']))?.trim();
+  }
+
+  public async commonDir(): Promise<string> {
+    const dir = (await this.git(['rev-parse', '--git-common-dir'])).trim();
+    return realpath(resolve(this.cwd, dir));
   }
 
   public async resolveCommit(ref: string): Promise<string | undefined> {

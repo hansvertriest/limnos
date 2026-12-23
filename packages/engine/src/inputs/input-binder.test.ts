@@ -70,4 +70,10 @@ describe('InputBinder', () => {
     const twice = await binder.bind(pipeline, { inputs: { scope: 'doc.md' }, repos: { a: 'a', b: 'a' } });
     expect(twice.ok ? [] : twice.errors.map(e => e.code)).toEqual(['invalid-value']);
   });
+
+  it('rejects a repo and its linked worktree as the same repository', async () => {
+    git(join(root.dir, 'a'), 'worktree', 'add', '-b', 'other', join(root.dir, 'a-wt'));
+    const result = await binder.bind(pipeline, { inputs: { scope: 'doc.md' }, repos: { a: 'a', b: 'a-wt' } });
+    expect(result.ok ? [] : result.errors.map(e => [e.code, e.path])).toEqual([['invalid-value', 'repos.b']]);
+  });
 });

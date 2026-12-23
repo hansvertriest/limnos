@@ -1,7 +1,7 @@
 /**
  * @mechanic input-binder
  * @responsibility Match a run request's input values and repo paths against the pipeline's declared inputs and produce the run's inputs and repo bindings.
- * @hides A service. Hides required/default handling, unknown-name errors, text vs file inputs (a file must exist; run-store copies it into the run), resolving repo paths to their top-level folder and looking up each repo's base commit SHA (through git-client).
+ * @hides A service. Hides required/default handling, unknown-name errors, text vs file inputs (a file must exist; run-store copies it into the run), resolving repo paths to their top-level folder, rejecting one repository bound twice (also through a linked worktree) and looking up each repo's base commit SHA (through git-client).
  * @interface Pipeline + run request → bound input values + repo sources, or validation errors before anything is created.
  * @dependsOn pipeline, run-request, repo-binding, git-client, validation-error, engine-config
  * @rejected Validating inputs inside the CLI: every client would re-implement it, and the UI would accept runs the CLI rejects.
@@ -50,11 +50,13 @@ export class InputBinder {
 
     const inputs: Record<string, BoundInput> = {};
     const repos: RepoSource[] = [];
+    const commonDirs: string[] = [];
     for (const spec of declared) {
       if (spec.type === 'git') {
         const repo = await this.bindRepo(spec.name, spec.base, givenRepos[spec.name] ?? spec.default, errors);
         if (repo !== undefined) {
-          repos.push(repo);
+          repos.push(repo.source);
+          commonDirs.push(repo.commonDir);
         }
         continue;
       }
@@ -77,18 +79,20 @@ export class InputBinder {
       inputs[spec.name] = { type: 'file', source };
     }
 
+    // Compared by the shared git dir, so a repo and one of its linked worktrees count as one.
     const seen = new Map<string, string>();
-    for (const repo of repos) {
-      const other = seen.get(repo.path);
+    repos.forEach((repo, k) => {
+      const commonDir = commonDirs[k] ?? repo.path;
+      const other = seen.get(commonDir);
       if (other !== undefined) {
-        errors.push(error('invalid-value', `repos.${repo.name}`, `repos \`${other}\` and \`${repo.name}\` are the same repository (${repo.path})`));
+        errors.push(error('invalid-value', `repos.${repo.name}`, `repos \`${other}\` and \`${repo.name}\` are the same repository (${commonDir})`));
       }
-      seen.set(repo.path, repo.name);
-    }
+      seen.set(commonDir, repo.name);
+    });
     return errors.length > 0 ? { ok: false, errors } : { ok: true, value: { inputs, repos } };
   }
 
-  private async bindRepo(name: string, base: string, path: string | undefined, errors: ValidationError[]): Promise<RepoSource | undefined> {
+  private async bindRepo(name: string, base: string, path: string | undefined, errors: ValidationError[]): Promise<{ source: RepoSource; commonDir: string } | undefined> {
     const at = `repos.${name}`;
     if (path === undefined) {
       errors.push(error('missing-repo', at, `repo \`${name}\` needs a path (\`--repo ${name}=<path>\`)`));
@@ -105,7 +109,7 @@ export class InputBinder {
       errors.push(error('unknown-ref', at, `repo \`${name}\`: base branch \`${base}\` does not exist in ${topLevel}`));
       return undefined;
     }
-    return { name, path: topLevel, base, baseSha };
+    return { source: { name, path: topLevel, base, baseSha }, commonDir: await this.git(topLevel).commonDir() };
   }
 }
 

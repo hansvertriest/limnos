@@ -1,4 +1,4 @@
-import { writeFile } from 'node:fs/promises';
+import { realpath, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { git, tempRoot } from '../testing/temp-repos.js';
@@ -24,6 +24,14 @@ describe('GitCli', () => {
     expect(await new GitCli(root.dir).topLevel()).toBeUndefined();
     expect(await client.resolveCommit('main')).toBe(git(repo, 'rev-parse', 'HEAD'));
     expect(await client.resolveCommit('nope')).toBeUndefined();
+  });
+
+  it('gives a repo and its linked worktree the same common dir', async () => {
+    const worktree = join(root.dir, 'linked');
+    git(repo, 'worktree', 'add', '-b', 'linked', worktree);
+    const common = await new GitCli(repo).commonDir();
+    expect(common).toBe(await realpath(join(repo, '.git')));
+    expect(await new GitCli(worktree).commonDir()).toBe(common);
   });
 
   it('adds a worktree on a new branch without touching the source checkout', async () => {
