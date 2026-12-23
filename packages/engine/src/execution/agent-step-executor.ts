@@ -98,7 +98,17 @@ export function taskMessage(invocation: AgentInvocation): string {
     lines.push('## Repos', 'Each repo is a git worktree; edit the code there:');
     lines.push(...repos.map(([name, dir]) => `- ${name}: ${dir}`), '');
   }
-  lines.push('## Output', `Write the files this step produces into ${invocation.outputDir}`);
+  lines.push('## Output');
+  if (invocation.outputs.length > 0) {
+    lines.push(`Write exactly these files into the output dir ${invocation.outputDir}:`);
+    lines.push(...invocation.outputs.map(file => `- ${file}`));
+  } else {
+    lines.push(`This step declares no output files: leave the output dir ${invocation.outputDir} empty.`);
+  }
+  lines.push(
+    'Only the declared outputs go in the output dir. Code changes belong in the repos above: never copy',
+    'code or other files into the output dir. Your final message is saved as the step\'s summary.',
+  );
   return lines.join('\n');
 }
 

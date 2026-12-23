@@ -181,6 +181,7 @@ export class StepRunner {
       cwd: scope.workspace,
       env,
       outputDir: dirs.out,
+      outputs: step.outputs.map(output => output.file),
       repoDirs,
       context,
     };

@@ -165,7 +165,7 @@ describe('agent and stack steps before their build steps land', () => {
     const prompts: string[] = [];
     const query: QueryFunction = async function* ({ prompt }) {
       prompts.push(prompt);
-      const outputDir = /produces into (.+)$/m.exec(prompt)?.[1] ?? '';
+      const outputDir = /output dir (.+?):?$/m.exec(prompt)?.[1] ?? '';
       await writeFile(join(outputDir, 'scope.md'), '# scope');
       await writeFile(join(outputDir, 'slices.json'), JSON.stringify({ slices: [{ id: 'one', title: 'One', description: '' }] }));
       yield* scriptedSession('scoped it', { costUsd: 0.25, turns: 3 });

@@ -1,6 +1,6 @@
 /**
  * @entity step-invocation
- * @holds Internal. Everything an executor needs and nothing more: kind settings (model, tools, permissionMode, maxTurns, env), the rendered prompt or command, the instructions path, the context bundle (ordered list of label + path), cwd, the output dir and the repo folders.
+ * @holds Internal. Everything an executor needs and nothing more: kind settings (model, tools, permissionMode, maxTurns, env), the rendered prompt or command, the instructions path, the context bundle (ordered list of label + path), cwd, the output dir, the declared output files (agent) and the repo folders.
  * @invariant Fully resolved: an executor never sees the pipeline, the run or git.
  * @invariant The context bundle only holds paths of files inside the run folder or the workspace.
  */
@@ -31,6 +31,8 @@ export interface AgentInvocation extends InvocationBase {
   readonly tools?: readonly string[];
   readonly permissionMode: string;
   readonly maxTurns?: number;
+  /** The step's declared output files, relative to the output dir; the implicit summary is not one. */
+  readonly outputs: readonly string[];
 }
 
 /**

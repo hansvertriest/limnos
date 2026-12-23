@@ -33,7 +33,7 @@ function request(runDir: string, extra: { step?: AgentStep | CommandStep; inputs
   const invocation: AgentInvocation = {
     kind: 'agent', prompt: 'Scope Billing', permissionMode: 'acceptEdits', model: 'claude-haiku-4-5',
     instructionsPath: join(runDir, 'pipeline/context/scope.md'),
-    cwd: join(runDir, 'workspace'), env: { A: '1' }, outputDir: join(runDir, 'steps/scope/out'), repoDirs: {},
+    cwd: join(runDir, 'workspace'), env: { A: '1' }, outputDir: join(runDir, 'steps/scope/out'), outputs: ['scope.md'], repoDirs: {},
     context: [
       { label: 'input scope', path: join(runDir, 'inputs/scope.md') },
       { label: 'file context/style.md', path: join(runDir, 'pipeline/context/style.md') },

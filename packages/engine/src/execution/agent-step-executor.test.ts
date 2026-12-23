@@ -35,6 +35,7 @@ function invocation(extra: Partial<AgentInvocation> = {}): AgentInvocation {
     outputDir: join(dir, 'out'),
     repoDirs: { a: join(dir, 'workspace/a') },
     context: [{ label: 'input scope', path: join(dir, 'inputs/scope.md') }],
+    outputs: ['plan.md'],
     ...extra,
   };
 }
@@ -107,9 +108,18 @@ describe('taskMessage', () => {
       `- a: ${join(dir, 'workspace/a')}`,
       '',
       '## Output',
-      `Write the files this step produces into ${join(dir, 'out')}`,
+      `Write exactly these files into the output dir ${join(dir, 'out')}:`,
+      '- plan.md',
+      'Only the declared outputs go in the output dir. Code changes belong in the repos above: never copy',
+      'code or other files into the output dir. Your final message is saved as the step\'s summary.',
     ].join('\n'));
     expect(text).not.toContain('CONTENT-THAT-MUST-NOT-APPEAR');
+  });
+
+  it('tells a step without declared outputs to leave the output dir empty', () => {
+    const text = taskMessage(invocation({ outputs: [] }));
+    expect(text).toContain(`This step declares no output files: leave the output dir ${join(dir, 'out')} empty.`);
+    expect(text).toContain('Code changes belong in the repos above');
   });
 
   it('skips empty sections', () => {

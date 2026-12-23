@@ -43,7 +43,7 @@ describe('CommandStepExecutor', () => {
   });
 
   it('refuses an agent invocation', async () => {
-    const agent = { ...invocation('x'), kind: 'agent', prompt: 'p', permissionMode: 'acceptEdits' } as const;
+    const agent = { ...invocation('x'), kind: 'agent', prompt: 'p', permissionMode: 'acceptEdits', outputs: [] } as const;
     expect((await new CommandStepExecutor().execute(agent, sink)).ok).toBe(false);
   });
 });
