@@ -163,7 +163,7 @@ export class StepRunner {
     const repoDirs = Object.fromEntries(Object.values(scope.repos).map(repo => [repo.name, repo.worktree]));
     const env = { ...pipeline.env, ...step.env };
     if (step.kind === 'command') {
-      return { kind: 'command', command: this.templates.render(step.run, scope), cwd: this.cwd(step.cwd, scope), env, outputDir: dirs.out, repoDirs, context: [] };
+      return { kind: 'command', command: this.templates.renderCommand(step.run, scope), cwd: this.cwd(step.cwd, scope), env, outputDir: dirs.out, repoDirs, context: [] };
     }
     const context = await this.context.resolve(step.context, { scope, node: path });
     const defaults = pipeline.defaults;

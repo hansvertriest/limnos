@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { ExecutionScope } from '../execution/execution-scope.js';
-import { TemplateEngine, TemplateRenderError } from './template-engine.js';
+import { shellQuote, TemplateEngine, TemplateRenderError } from './template-engine.js';
 import type { TemplatePosition } from './template-engine.js';
 
 const engine = new TemplateEngine();
@@ -74,5 +74,36 @@ describe('template engine render', () => {
     expect(() => engine.render('{{steps.nope.outputs.x}}', scope)).toThrow(TemplateRenderError);
     expect(() => engine.render('{{slice.id}}', scope)).toThrow(TemplateRenderError);
     expect(() => engine.render('{{oops', scope)).toThrow(TemplateRenderError);
+  });
+});
+
+describe('template engine renderCommand', () => {
+  const scope: ExecutionScope = {
+    runId: 'r1',
+    workspace: '/runs/my runs/r1/workspace',
+    repos: {},
+    inputs: { note: { type: 'text', value: "it's $HOME; echo injected" }, empty: { type: 'text', value: '' } },
+    outputs: { build: { summary: ['/a b.md', '/c.md'] } },
+    outputDir: '/runs/r1/steps/x/out',
+  };
+
+  it('shell-quotes every inserted value and leaves the command text alone', () => {
+    const command = engine.renderCommand('echo {{inputs.note}} > {{workspace}}/note.txt && ls {{outputDir}} "$PWD"', scope);
+    expect(command).toBe("echo 'it'\\''s $HOME; echo injected' > '/runs/my runs/r1/workspace'/note.txt && ls /runs/r1/steps/x/out \"$PWD\"");
+  });
+
+  it('quotes each path of a list as its own word and renders empty values as an empty word', () => {
+    expect(engine.renderCommand('cat {{steps.build.outputs.summary}} {{inputs.empty}}', scope)).toBe("cat '/a b.md' /c.md ''");
+  });
+
+  it('keeps a quoted value one word in a real shell', async () => {
+    const { execFileSync } = await import('node:child_process');
+    const command = engine.renderCommand('printf "[%s]" {{inputs.note}} {{steps.build.outputs.summary}}', scope);
+    expect(execFileSync('sh', ['-c', command], { encoding: 'utf8' })).toBe("[it's $HOME; echo injected][/a b.md][/c.md]");
+  });
+
+  it('leaves plain words unquoted', () => {
+    expect(shellQuote('limnos/r1/02-auth-api')).toBe('limnos/r1/02-auth-api');
+    expect(shellQuote('a b')).toBe("'a b'");
   });
 });

@@ -25,8 +25,8 @@ steps:
       - id: implement
         kind: command
         run: >-
-          for repo in $(echo "{{slice.repos}}" | tr ',' ' '); do echo "{{slice.title}}" > "$repo/{{slice.id}}.txt"; done
-          && echo "{{slice.index}} {{slice.branch}}" > "{{outputDir}}/note.txt"
+          for repo in $(echo {{slice.repos}} | tr ',' ' '); do echo {{slice.title}} > "$repo"/{{slice.id}}.txt; done
+          && echo {{slice.index}} {{slice.branch}} > {{outputDir}}/note.txt
         outputs:
           - { name: note, file: note.txt }
       - id: check

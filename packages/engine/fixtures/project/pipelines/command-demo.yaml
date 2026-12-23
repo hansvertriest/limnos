@@ -13,7 +13,7 @@ steps:
   - id: write-a
     kind: command
     cwd: a
-    run: echo "{{inputs.note}}" > note.txt && echo "wrote a/note.txt"
+    run: echo {{inputs.note}} > note.txt && echo "wrote a/note.txt"
 
   - id: list
     kind: command

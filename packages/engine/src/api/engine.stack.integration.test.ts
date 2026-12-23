@@ -160,7 +160,7 @@ describe('a foreach stack over two repos', () => {
     const yaml = await readFile(join(fixtures, 'pipelines/stack-demo.yaml'), 'utf8');
     const stray = join(root.dir, 'project/pipelines/stray.yaml');
     await mkdir(join(root.dir, 'project/pipelines'), { recursive: true });
-    await writeFile(stray, yaml.replace('name: stack-demo', 'name: stray').replace('&& echo "{{slice.index}}', '&& touch b/stray.txt && echo "{{slice.index}}'));
+    await writeFile(stray, yaml.replace('name: stack-demo', 'name: stray').replace('&& echo {{slice.index}}', '&& touch b/stray.txt && echo {{slice.index}}'));
     const engine = createEngine({ projectRoot: join(root.dir, 'project'), runsDir: join(root.dir, 'runs'), overrides: { executors: { agent: slicer() } } });
     const result = await engine.startRun({ pipeline: 'pipelines/stray.yaml', repos: { a, b } });
     if (!result.ok) {

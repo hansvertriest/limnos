@@ -2,7 +2,7 @@
  * @mechanic template-engine
  * @responsibility Be the one place that knows the `{{…}}` language and its variable namespace (inputs, steps.<id>.outputs.<name>, slice.*, run.id, repos.<name>.path/baseRef, workspace, outputDir).
  * @hides A service. Hides the parser, which variables exist at which position in a pipeline (slice.* only inside a stack, steps.* only for earlier steps), and how each maps to a value in the execution scope (an output variable is a path).
- * @interface check(text, position in pipeline) → unknown-variable errors (used by validation); render(text, execution-scope) → string.
+ * @interface check(text, position in pipeline) → unknown-variable errors (used by validation); render(text, execution-scope) → string; renderCommand(text, execution-scope) → a shell command whose inserted values are shell-quoted.
  * @dependsOn validation-error, execution-scope
  * @rejected Ad-hoc string replace in each executor plus a separate list of valid names in the validator: validate and run then disagree about what a variable means.
  */
@@ -76,6 +76,18 @@ export class TemplateEngine {
    * list of paths, is joined with spaces); an optional input that was not given renders empty.
    */
   public render(text: string, scope: ExecutionScope): string {
+    return this.renderWith(text, scope, values => values.join(' '));
+  }
+
+  /**
+   * Renders a command step's `run:`. Every inserted value is shell-quoted, so a path or title with
+   * spaces or shell characters stays one word; a list of paths becomes one quoted word per path.
+   */
+  public renderCommand(text: string, scope: ExecutionScope): string {
+    return this.renderWith(text, scope, values => values.map(shellQuote).join(' '));
+  }
+
+  private renderWith(text: string, scope: ExecutionScope, join: (values: readonly string[]) => string): string {
     const { variables, syntaxErrors } = this.parse(text);
     if (syntaxErrors.length > 0) {
       throw new TemplateRenderError(syntaxErrors.join('; '));
@@ -84,13 +96,15 @@ export class TemplateEngine {
     let cursor = 0;
     for (const variable of variables) {
       const close = text.indexOf('}}', variable.offset) + 2;
-      out += text.slice(cursor, variable.offset) + this.valueOf(variable.expression, scope);
+      const value = this.valueOf(variable.expression, scope);
+      out += text.slice(cursor, variable.offset) + join(typeof value === 'string' ? [value] : value);
       cursor = close;
     }
     return out + text.slice(cursor);
   }
 
-  private valueOf(expression: string, scope: ExecutionScope): string {
+  /** A variable's value: a string, or a list of paths for a stack's output. */
+  private valueOf(expression: string, scope: ExecutionScope): string | readonly string[] {
     const [root, a, b, c] = expression.split('.');
     const missing = (why: string) => new TemplateRenderError(`\`{{${expression}}}\`: ${why}`);
     switch (root) {
@@ -103,7 +117,7 @@ export class TemplateEngine {
         if (b !== 'outputs' || value === undefined) {
           throw missing('no such output has been produced');
         }
-        return typeof value === 'string' ? value : value.join(' ');
+        return value;
       }
       case 'slice': {
         if (scope.slice === undefined) {
@@ -199,6 +213,16 @@ export class TemplateEngine {
     }
     return oneField(fields, REPO_FIELDS, `repos.${name}`);
   }
+}
+
+const SHELL_SAFE = /^[A-Za-z0-9_/.,:=@%+-]+$/;
+
+/** POSIX single-quoting; plain words (paths without spaces, ids) are left as they are. */
+export function shellQuote(value: string): string {
+  if (SHELL_SAFE.test(value)) {
+    return value;
+  }
+  return `'${value.replace(/'/g, "'\\''")}'`;
 }
 
 function oneField(rest: readonly string[], fields: readonly string[], owner: string): string | undefined {
