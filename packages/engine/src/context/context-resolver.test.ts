@@ -70,7 +70,55 @@ describe('ContextResolver', () => {
     expect(written).toEqual({ '/runs/r1/steps/impl/context/input-note.txt': 'hi' });
   });
 
-  it('rejects slice sources until stacks land', async () => {
-    await expect(resolver.resolve([{ source: 'slice', slice: 'current' }], { scope, node: 'impl' })).rejects.toThrow(/stacks/);
+  it('rejects slice sources outside a stack', async () => {
+    await expect(resolver.resolve([{ source: 'slice', slice: 'current' }], { scope, node: 'impl' })).rejects.toThrow(/inside a stack/);
+    await expect(resolver.resolve([{ source: 'slices', slices: 'all' }], { scope, node: 'impl' })).rejects.toThrow(/inside a stack/);
+  });
+
+  describe('inside a stack', () => {
+    const slice = { id: 'auth-api', title: 'Auth API', description: 'Build it.', repos: ['backend'] };
+    const node = 'build/02-auth-api/implement';
+    const sliced = (): ExecutionScope => ({
+      ...scope,
+      // A stack's aggregated outputs are lists across slices.
+      outputs: { ...scope.outputs, build: { summary: ['/s1.md', '/s2.md'] } },
+      slice: {
+        slice,
+        position: { index: 2, total: 3, id: 'auth-api' },
+        branch: 'limnos/r1/02-auth-api',
+        slicesFile: '/runs/r1/steps/slice/out/slices.json',
+        previous: [{ implement: { summary: '/runs/r1/steps/build/01-model/implement/out/summary.md' }, verify: {} }],
+      },
+    });
+
+    it('writes the current slice with its position as context/slice.json', async () => {
+      const bundle = await resolver.resolve([{ source: 'slice', slice: 'current' }], { scope: sliced(), node });
+      const path = `/runs/r1/steps/${node}/context/slice.json`;
+      expect(bundle).toEqual([{ label: 'slice 2 of 3: Auth API', path }]);
+      expect(JSON.parse(written[path] ?? '')).toEqual({ ...slice, index: 2, total: 3, key: '02-auth-api', branch: 'limnos/r1/02-auth-api' });
+    });
+
+    it('lists the same sub-step\'s output from every earlier slice, and the slice list', async () => {
+      const bundle = await resolver.resolve([
+        { source: 'slice', slice: 'previous', output: 'summary' },
+        { source: 'slices', slices: 'all' },
+      ], { scope: sliced(), node });
+      expect(bundle).toEqual([
+        { label: 'slice 1 implement output summary', path: '/runs/r1/steps/build/01-model/implement/out/summary.md' },
+        { label: 'all slices', path: '/runs/r1/steps/slice/out/slices.json' },
+      ]);
+      const first = { ...sliced(), slice: { ...sliced().slice!, previous: [] } };
+      expect(await resolver.resolve([{ source: 'slice', slice: 'previous', output: 'summary' }], { scope: first, node })).toEqual([]);
+      await expect(resolver.resolve([{ source: 'slice', slice: 'previous', output: 'summary' }], { scope: sliced(), node: 'build/02-auth-api/verify' }))
+        .rejects.toThrow(/slice 1 has no output `summary` of `verify`/);
+    });
+
+    it('gives a stack\'s output after the stack as the list across slices', async () => {
+      const bundle = await resolver.resolve([{ source: 'step', step: 'build', output: 'summary' }], { scope: sliced(), node: 'report' });
+      expect(bundle).toEqual([
+        { label: 'step build output summary (1 of 2)', path: '/s1.md' },
+        { label: 'step build output summary (2 of 2)', path: '/s2.md' },
+      ]);
+    });
   });
 });

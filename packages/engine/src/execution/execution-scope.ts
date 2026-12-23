@@ -28,10 +28,17 @@ export interface SliceScope {
   readonly slice: Slice;
   readonly position: SlicePosition;
   readonly branch: string;
+  /** Path of the slicer's `slices.json`. */
+  readonly slicesFile: string;
+  /** Outputs of every earlier slice, in order: per slice, output paths by sub-step id then name. */
+  readonly previous: readonly Readonly<Record<string, Readonly<Record<string, string>>>>[];
 }
 
+/** Output paths of a finished node by name; a stack's are lists across its slices. */
+export type NodeOutputs = Readonly<Record<string, string | readonly string[]>>;
+
 /** A scope that also sees a finished node's outputs. Returns a new scope; the old one is never changed. */
-export function withOutputs(scope: ExecutionScope, stepId: string, outputs: Readonly<Record<string, string>>): ExecutionScope {
+export function withOutputs(scope: ExecutionScope, stepId: string, outputs: NodeOutputs): ExecutionScope {
   return { ...scope, outputs: { ...scope.outputs, [stepId]: outputs } };
 }
 

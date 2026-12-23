@@ -1,7 +1,7 @@
 /**
  * @mechanic context-resolver
  * @responsibility Turn a step's context sources into a context bundle of paths, writing the files that don't exist yet into the node's context folder.
- * @hides A service with one strategy per source kind (Strategy). Hides where each source lives (inputs copy, earlier node outputs, the pipeline snapshot for `file:`, repo globs expanded inside the worktree; slice sources arrive with the stack), text inputs written as files, and the deterministic ordering and labels.
+ * @hides A service with one strategy per source kind (Strategy). Hides where each source lives (inputs copy, earlier node outputs, the pipeline snapshot for `file:`, repo globs expanded inside the worktree, the current slice written as `context/slice.json`, the slicer's `slices.json` for `slices: all`, the same sub-step's output in every earlier slice for `slice: previous`), text inputs written as files, and the deterministic ordering and labels.
  * @interface Context sources + execution-scope + node → context bundle (ordered label + path).
  * @dependsOn context-source, execution-scope, run-store, step-invocation
  * @rejected Inlining content into the prompt: rejected by the scope (context is always paths). Also rejected: each executor resolving its own context, which copies source knowledge into agent and command code.
@@ -14,6 +14,7 @@ import type { ContextEntry } from '../execution/step-invocation.js';
 import type { DeepReadonly } from '../pipeline/pipeline.js';
 import type { ContextSource } from '../schema/pipeline-schema.js';
 import type { RunStore } from '../store/run-store.js';
+import { stepPathCodec } from '../step-path/step-path-codec.js';
 
 /** The part of run-store the resolver uses. */
 export type ContextStore = Pick<RunStore, 'writeContextFile' | 'snapshotFile'>;
@@ -41,8 +42,8 @@ export class ContextResolver {
       step: new StepSource(),
       file: new FileSource(store),
       repo: new RepoSource(),
-      slice: new NotYetSupported('`slice:` context needs stacks (build step 3)'),
-      slices: new NotYetSupported('`slices: all` context needs stacks (build step 3)'),
+      slice: new SliceSource(store),
+      slices: new SliceListSource(),
     };
   }
 
@@ -115,10 +116,43 @@ class RepoSource implements SourceStrategy<SourceOf<'repo'>> {
   }
 }
 
-class NotYetSupported implements SourceStrategy {
-  constructor(private readonly reason: string) {}
+/** `slice: current` (the slice object as a file) and `slice: previous` (earlier slices' outputs). */
+class SliceSource implements SourceStrategy<SourceOf<'slice'>> {
+  constructor(private readonly store: ContextStore) {}
 
-  public resolve(): Promise<ContextEntry[]> {
-    return Promise.reject(new Error(this.reason));
+  public async resolve(source: SourceOf<'slice'>, { scope, node }: ResolveTarget): Promise<ContextEntry[]> {
+    const current = scope.slice;
+    if (current === undefined) {
+      throw new Error('context: `slice:` sources only resolve inside a stack');
+    }
+    if (source.slice === 'current') {
+      const { slice, position, branch } = current;
+      const file = { ...slice, index: position.index, total: position.total, key: stepPathCodec.sliceKey(position), branch };
+      const path = await this.store.writeContextFile(scope.runId, node, 'slice.json', `${JSON.stringify(file, null, 2)}\n`);
+      return [{ label: `slice ${position.index} of ${position.total}: ${slice.title}`, path }];
+    }
+    const parsed = stepPathCodec.parseStorage(node);
+    const subStep = parsed.ok ? parsed.value.subStep : undefined;
+    const output = source.output ?? '';
+    if (subStep === undefined) {
+      throw new Error(`context: \`slice: previous\` needs a sub-step node, not \`${node}\``);
+    }
+    return current.previous.map((slice, i) => {
+      const path = slice[subStep]?.[output];
+      if (path === undefined) {
+        throw new Error(`context: slice ${i + 1} has no output \`${output}\` of \`${subStep}\``);
+      }
+      return { label: `slice ${i + 1} ${subStep} output ${output}`, path };
+    });
+  }
+}
+
+/** `slices: all`: the slicer's `slices.json`. */
+class SliceListSource implements SourceStrategy<SourceOf<'slices'>> {
+  public resolve(_source: SourceOf<'slices'>, { scope }: ResolveTarget): Promise<ContextEntry[]> {
+    if (scope.slice === undefined) {
+      return Promise.reject(new Error('context: `slices: all` only resolves inside a stack'));
+    }
+    return Promise.resolve([{ label: 'all slices', path: scope.slice.slicesFile }]);
   }
 }
