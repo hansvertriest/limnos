@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { EngineEvent } from '../events/engine-event.js';
 import { EventBus } from '../events/event-bus.js';
 import { gitCli } from '../git/git-client.js';
+import type { GitClient, GitClientFactory } from '../git/git-client.js';
 import type { Refs } from '../run/refs.js';
 import { git, tempRoot } from '../testing/temp-repos.js';
 import type { TempRoot } from '../testing/temp-repos.js';
@@ -90,6 +91,43 @@ describe('RunWorkspace', () => {
     const outcome = await workspace.commitStep({ step: 'check' }, 'none');
     expect(outcome.ok).toBe(false);
     expect(!outcome.ok && outcome.error).toContain('a (x.txt)');
+  });
+
+  describe('a failure halfway', () => {
+    /** The real git client, except that `method` fails for paths ending in `/b`. */
+    function failingOnB(method: 'addWorktree' | 'createBranch'): GitClientFactory {
+      return path => {
+        const real = gitCli(path);
+        const fail = path.endsWith('/b') || path.endsWith('/workspace/b');
+        return Object.assign(Object.create(real) as GitClient, fail ? { [method]: () => Promise.reject(new Error(`${method} failed`)) } : {});
+      };
+    }
+    const workspaceWith = (git: GitClientFactory) => new RunWorkspaceFactory(git, new EventBus()).create({
+      runId: 'r2',
+      workspaceDir: join(root.dir, 'run2/workspace'),
+      repos: workspace.bindings.map(({ name, path, base, baseSha }) => ({ name, path, base, baseSha })),
+      recordRefs: () => Promise.resolve(),
+    });
+
+    it('removes the worktrees and branches a failed prepare made', async () => {
+      const failing = workspaceWith(failingOnB('addWorktree'));
+      await expect(failing.prepare()).rejects.toThrow('addWorktree failed');
+      const a = join(root.dir, 'a');
+      expect(git(a, 'branch', '--list', 'limnos/r2/*')).toBe('');
+      expect(git(a, 'worktree', 'list').split('\n')).toHaveLength(1);
+      expect(failing.tips()).toEqual({});
+    });
+
+    it('puts every repo back on its head and deletes the branch when opening a slice fails', async () => {
+      const failing = workspaceWith(failingOnB('createBranch'));
+      await failing.prepare();
+      const slice = { step: 'build', slice: { index: 1, total: 1, id: 'model' } };
+      await expect(failing.openSlice(slice, undefined)).rejects.toThrow('createBranch failed');
+      const wsA = join(root.dir, 'run2/workspace/a');
+      expect(git(wsA, 'branch', '--show-current')).toBe('limnos/r2/run');
+      expect(git(wsA, 'branch', '--list', 'limnos/r2/01-model')).toBe('');
+      expect(failing.tips()['a']?.slices).toEqual({});
+    });
   });
 
   describe('commits a step made itself', () => {

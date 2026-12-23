@@ -82,27 +82,34 @@ export class RunWorkspace {
    */
   public async prepare(restore?: RestorePoint): Promise<Refs> {
     const created: { repo: string; branch: string; sha: string; path?: string }[] = [];
-    for (const binding of this.bindings) {
-      const point = restore === undefined ? { sha: binding.baseSha, slices: [] } : restore[binding.name];
-      if (point === undefined) {
-        throw new Error(`no restore point for repo \`${binding.name}\``);
+    const worktrees: RepoBinding[] = [];
+    try {
+      for (const binding of this.bindings) {
+        const point = restore === undefined ? { sha: binding.baseSha, slices: [] } : restore[binding.name];
+        if (point === undefined) {
+          throw new Error(`no restore point for repo \`${binding.name}\``);
+        }
+        await this.git(binding.path).addWorktree(binding.worktree, binding.branch, point.sha);
+        worktrees.push(binding);
+        this.refs.set(binding.name, { branch: binding.branch, sha: point.sha, slices: {} });
+        this.heads.set(binding.name, { branch: binding.branch });
+        created.push({ repo: binding.name, branch: binding.branch, sha: point.sha });
+        const git = this.git(binding.worktree);
+        for (const slice of point.slices) {
+          const branch = this.sliceBranchName(slice.key);
+          await git.createBranch(branch, slice.sha);
+          this.setRef(binding.name, slice.key, { branch, sha: slice.sha });
+          this.heads.set(binding.name, { branch, slice: slice.key });
+          created.push({ repo: binding.name, branch, sha: slice.sha, path: slice.path });
+        }
+        const head = this.heads.get(binding.name);
+        if (head?.slice !== undefined) {
+          await git.checkout(head.branch);
+        }
       }
-      await this.git(binding.path).addWorktree(binding.worktree, binding.branch, point.sha);
-      this.refs.set(binding.name, { branch: binding.branch, sha: point.sha, slices: {} });
-      this.heads.set(binding.name, { branch: binding.branch });
-      created.push({ repo: binding.name, branch: binding.branch, sha: point.sha });
-      const git = this.git(binding.worktree);
-      for (const slice of point.slices) {
-        const branch = this.sliceBranchName(slice.key);
-        await git.createBranch(branch, slice.sha);
-        this.setRef(binding.name, slice.key, { branch, sha: slice.sha });
-        this.heads.set(binding.name, { branch, slice: slice.key });
-        created.push({ repo: binding.name, branch, sha: slice.sha, path: slice.path });
-      }
-      const head = this.heads.get(binding.name);
-      if (head?.slice !== undefined) {
-        await git.checkout(head.branch);
-      }
+    } catch (error) {
+      await this.rollBackPrepare(worktrees);
+      throw error;
     }
     await this.request.recordRefs(this.tips());
     for (const { repo, branch, sha, path } of created) {
@@ -128,14 +135,20 @@ export class RunWorkspace {
     const branch = this.sliceBranchName(key);
     const applies = this.bindings.filter(binding => sliceRepos === undefined || sliceRepos.includes(binding.name));
     const created: { repo: string; sha: string }[] = [];
-    for (const binding of applies) {
-      const sha = this.headSha(binding.name);
-      const git = this.git(binding.worktree);
-      await git.createBranch(branch, sha);
-      await git.checkout(branch);
-      this.heads.set(binding.name, { branch, slice: key });
-      this.setRef(binding.name, key, { branch, sha });
-      created.push({ repo: binding.name, sha });
+    const before = new Map(this.heads);
+    try {
+      for (const binding of applies) {
+        const sha = this.headSha(binding.name);
+        const git = this.git(binding.worktree);
+        await git.createBranch(branch, sha);
+        created.push({ repo: binding.name, sha });
+        await git.checkout(branch);
+        this.heads.set(binding.name, { branch, slice: key });
+        this.setRef(binding.name, key, { branch, sha });
+      }
+    } catch (error) {
+      await this.rollBackSlice(key, branch, created.map(c => c.repo), before);
+      throw error;
     }
     await this.request.recordRefs(this.tips());
     const path = stepPathCodec.format({ step: slice.step, slice: slice.slice }, 'storage');
@@ -196,6 +209,43 @@ export class RunWorkspace {
       this.events.publish({ runId: this.request.runId, type: 'Committed', ...commit, path });
     }
     return { ok: true, commits: Object.fromEntries(commits.map(({ repo, sha }) => [repo, sha])) };
+  }
+
+  /**
+   * Undoes a failed prepare so nothing unrecorded is left in the user's repos: removes the
+   * worktrees made so far and deletes their run and slice branches. Best effort: a failing cleanup
+   * step doesn't hide the original error.
+   */
+  private async rollBackPrepare(worktrees: readonly RepoBinding[]): Promise<void> {
+    for (const binding of worktrees) {
+      const branches = [binding.branch, ...Object.values(this.refs.get(binding.name)?.slices ?? {}).map(ref => ref.branch)];
+      const source = this.git(binding.path);
+      await source.removeWorktree(binding.worktree).catch(() => undefined);
+      for (const branch of branches) {
+        await source.deleteBranch(branch).catch(() => undefined);
+      }
+      this.refs.delete(binding.name);
+      this.heads.delete(binding.name);
+    }
+  }
+
+  /** Undoes a failed openSlice: each repo back on its previous head, the new slice branch deleted. */
+  private async rollBackSlice(key: string, branch: string, repos: readonly string[], before: ReadonlyMap<string, Head>): Promise<void> {
+    for (const repo of repos) {
+      const binding = this.bindings.find(b => b.name === repo);
+      if (binding === undefined) {
+        continue;
+      }
+      const previous = before.get(repo) ?? { branch: binding.branch };
+      const git = this.git(binding.worktree);
+      await git.checkout(previous.branch).catch(() => undefined);
+      await git.deleteBranch(branch).catch(() => undefined);
+      this.heads.set(repo, previous);
+      const refs = this.refs.get(repo);
+      if (refs !== undefined) {
+        this.refs.set(repo, { ...refs, slices: Object.fromEntries(Object.entries(refs.slices).filter(([slice]) => slice !== key)) });
+      }
+    }
   }
 
   /** The current branch state of every repo. */

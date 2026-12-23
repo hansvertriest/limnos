@@ -2,7 +2,7 @@
  * @mechanic git-client
  * @responsibility Run git operations on one repository.
  * @hides An Adapter over the git CLI (child_process). Hides commands, output parsing and git errors.
- * @interface topLevel, resolveCommit, addWorktree, createBranch, checkout, changedFiles, commitAll(message) → sha, branchSha, headSha, currentBranch, isAncestor.
+ * @interface topLevel, resolveCommit, addWorktree, createBranch, checkout, changedFiles, commitAll(message) → sha, branchSha, headSha, currentBranch, isAncestor, removeWorktree, deleteBranch.
  * @rejected A JS git library: weaker worktree support than the real CLI. Also rejected: shelling out to git wherever needed, which leaves git output parsing in five places.
  */
 import { execFile } from 'node:child_process';
@@ -26,6 +26,10 @@ export interface GitClient {
   headSha(): Promise<string>;
   /** The branch HEAD is on, or undefined when HEAD is detached. */
   currentBranch(): Promise<string | undefined>;
+  /** Removes a worktree (and its folder), even with changes in it. */
+  removeWorktree(path: string): Promise<void>;
+  /** Deletes a local branch, merged or not. */
+  deleteBranch(name: string): Promise<void>;
   /** Whether `ancestor` is `descendant` or one of its ancestors. */
   isAncestor(ancestor: string, descendant: string): Promise<boolean>;
 }
@@ -100,6 +104,14 @@ export class GitCli implements GitClient {
 
   public async currentBranch(): Promise<string | undefined> {
     return (await this.tryGit(['symbolic-ref', '--quiet', '--short', 'HEAD']))?.trim();
+  }
+
+  public async removeWorktree(path: string): Promise<void> {
+    await this.git(['worktree', 'remove', '--force', path]);
+  }
+
+  public async deleteBranch(name: string): Promise<void> {
+    await this.git(['branch', '-D', name]);
   }
 
   public async isAncestor(ancestor: string, descendant: string): Promise<boolean> {
