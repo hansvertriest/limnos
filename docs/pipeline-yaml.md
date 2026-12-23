@@ -120,7 +120,8 @@ outputs:
 After the step, every declared file must exist and pass its type; otherwise the step fails.
 
 - **`summary`** is reserved on agent steps: every agent step has it implicitly, its final message
-  written to `out/summary.md`.
+  written to `out/summary.md`. So on an agent step a declared output may not use the file
+  `summary.md` either: the summary would overwrite it.
 - **`type: slices`** is allowed on agent steps only. The file is JSON:
 
   ```json

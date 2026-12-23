@@ -130,13 +130,14 @@ describe('pipeline validator', () => {
     ]);
   });
 
-  it('checks output names: unique, summary reserved on agents, slices only on agents', async () => {
+  it('checks output names: unique, summary and summary.md reserved on agents, slices only on agents', async () => {
     expect(await check([
-      agent('a', { outputs: [{ name: 'x', file: 'x.md' }, { name: 'x', file: 'y.md' }, { name: 'summary', file: 's.md' }] }),
-      { id: 'b', kind: 'command', run: 'ls', outputs: [{ name: 'summary', file: 's.md' }, { name: 'list', file: 'l.json', type: 'slices' }] },
+      agent('a', { outputs: [{ name: 'x', file: 'x.md' }, { name: 'x', file: 'y.md' }, { name: 'summary', file: 's.md' }, { name: 'notes', file: './summary.md' }] }),
+      { id: 'b', kind: 'command', run: 'ls', outputs: [{ name: 'summary', file: 'summary.md' }, { name: 'list', file: 'l.json', type: 'slices' }] },
     ])).toEqual([
       ['duplicate-output', 'steps[0].outputs[1].name'],
       ['reserved-output', 'steps[0].outputs[2].name'],
+      ['reserved-output', 'steps[0].outputs[3].file'],
       ['slices-output-not-agent', 'steps[1].outputs[1].type'],
     ]);
   });

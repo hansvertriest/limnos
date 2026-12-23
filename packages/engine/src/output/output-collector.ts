@@ -6,7 +6,7 @@
  * @dependsOn output-spec, pipeline-schema, step-result, run-store, step-definition
  * @rejected Validating slices where the stack reads them: a bad slice list would fail at the stack, not at the slicer that produced it.
  */
-import { parseSliceList, SUMMARY_OUTPUT } from '../schema/pipeline-schema.js';
+import { parseSliceList, SUMMARY_FILE, SUMMARY_OUTPUT } from '../schema/pipeline-schema.js';
 import type { AgentStep, CommandStep, OutputSpec } from '../schema/pipeline-schema.js';
 import type { StepResult } from '../execution/step-result.js';
 import type { DeepReadonly } from '../pipeline/pipeline.js';
@@ -32,8 +32,6 @@ export type Collected =
 export interface OutputValidator {
   validate(content: string, context: { readonly repoNames: readonly string[] }): string[];
 }
-
-const SUMMARY_FILE = 'summary.md';
 
 export class OutputCollector {
   private readonly validators: Readonly<Record<NonNullable<OutputSpec['type']> | 'untyped', OutputValidator>> = {

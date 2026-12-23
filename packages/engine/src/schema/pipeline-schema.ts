@@ -318,6 +318,9 @@ export type SliceList = z.output<typeof sliceListSchema>;
 /** The implicit output every agent step has: its final message. */
 export const SUMMARY_OUTPUT = 'summary';
 
+/** The file in an agent step's output dir that holds its implicit summary output. */
+export const SUMMARY_FILE = 'summary.md';
+
 // ---- parsing ---------------------------------------------------------------------------------
 
 /** Parsed YAML in → a typed pipeline draft or schema errors with YAML paths. */

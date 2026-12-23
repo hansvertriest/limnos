@@ -1,4 +1,5 @@
-import { SUMMARY_OUTPUT } from '../../schema/pipeline-schema.js';
+import { posix } from 'node:path';
+import { SUMMARY_FILE, SUMMARY_OUTPUT } from '../../schema/pipeline-schema.js';
 import type { ValidationError } from '../../validation/validation-error.js';
 import type { RuleContext, ValidationRule } from '../pipeline-validator.js';
 
@@ -25,7 +26,10 @@ export class UniqueIdsRule implements ValidationRule {
   }
 }
 
-/** Output names are unique per step, `summary` is reserved on agent steps, and only agent steps output slices. */
+/**
+ * Output names are unique per step, the `summary` name and its file `summary.md` are reserved on
+ * agent steps, and only agent steps output slices.
+ */
 export class OutputNamesRule implements ValidationRule {
   public check({ outline }: RuleContext): ValidationError[] {
     const errors: ValidationError[] = [];
@@ -43,6 +47,9 @@ export class OutputNamesRule implements ValidationRule {
         seen.add(output.name);
         if (step.kind === 'agent' && output.name === SUMMARY_OUTPUT) {
           errors.push({ code: 'reserved-output', path: `${path}.name`, message: `\`${SUMMARY_OUTPUT}\` is reserved: every agent step has it (its final message)` });
+        }
+        if (step.kind === 'agent' && posix.normalize(output.file.replaceAll('\\', '/')) === SUMMARY_FILE) {
+          errors.push({ code: 'reserved-output', path: `${path}.file`, message: `\`${SUMMARY_FILE}\` is reserved: the implicit \`${SUMMARY_OUTPUT}\` output is written there` });
         }
         if (step.kind === 'command' && output.type === 'slices') {
           errors.push({ code: 'slices-output-not-agent', path: `${path}.type`, message: 'only an agent step can declare an output of type slices' });
