@@ -11,15 +11,20 @@
     "node": ">=22"
   },
   "scripts": {
+    "build": "npm run build -w @limnos/engine && npm run build -w @limnos/cli",
+    "typecheck": "npm run typecheck -w @limnos/engine && npm run typecheck -w @limnos/cli",
+    "test": "vitest run",
     "lint": "eslint .",
     "lint:fix": "eslint . --fix"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
     "@stylistic/eslint-plugin": "^6.1.1",
+    "@types/node": "^24.19.5",
     "eslint": "^10.17.0",
     "globals": "^17.15.1",
     "typescript": "^6.0.3",
-    "typescript-eslint": "^8.77.0"
+    "typescript-eslint": "^8.77.0",
+    "vitest": "^5.1.2"
   }
 }

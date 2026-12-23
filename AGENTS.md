@@ -72,4 +72,6 @@ We write object-oriented code.
 ## Tests
 
 - Write tests next to the code they cover (`foo.ts` → `foo.test.ts`).
-- Framework: _to be decided._
+- Framework: **vitest**. `npm test` runs every package's `*.test.ts` from the root
+  (`vitest.config.js`); tests import the engine's source, not its build.
+- Root scripts: `npm run build`, `npm test`, `npm run lint`, `npm run typecheck`.
