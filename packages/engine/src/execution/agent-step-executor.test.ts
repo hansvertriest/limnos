@@ -54,7 +54,7 @@ describe('AgentStepExecutor options', () => {
   it('builds one isolated session from the invocation', async () => {
     const instructions = join(dir, 'scope.md');
     await writeFile(instructions, 'You are the scoper.');
-    const executor = new AgentStepExecutor(fakeQuery(() => scriptedSession('done')), { PATH: '/bin', STEP: 'base' });
+    const executor = new AgentStepExecutor(fakeQuery(() => scriptedSession('done')), { PATH: '/bin', STEP: 'base', GIT_DIR: '/elsewhere/.git', GIT_WORK_TREE: '/elsewhere' });
     await executor.execute(invocation({ instructionsPath: instructions, model: 'claude-haiku-4-5', tools: ['Read', 'Write'], maxTurns: 5 }), sink);
 
     expect(calls).toHaveLength(1);

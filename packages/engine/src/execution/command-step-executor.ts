@@ -3,10 +3,11 @@
  * @responsibility Run a command step as a shell process.
  * @hides A step-executor. Hides spawning the shell in the cwd, env merge, streaming stdout/stderr to the sink (the step-runner saves them as the node's logs), exit code → result, and killing the shell's process group when the run is cancelled.
  * @interface step-invocation + sink → step-result.
- * @dependsOn step-executor, step-invocation, step-result
+ * @dependsOn step-executor, step-invocation, step-result, git-client
  * @rejected None worth keeping: inlining spawn in the runner is the naive option and breaks the Strategy.
  */
 import { spawn } from 'node:child_process';
+import { withoutLeakyGitEnv } from '../git/git-client.js';
 import { CANCELLED_ERROR } from './step-executor.js';
 import type { ExecutionSink, StepExecutor } from './step-executor.js';
 import type { StepInvocation } from './step-invocation.js';
@@ -27,7 +28,7 @@ export class CommandStepExecutor implements StepExecutor {
       const child = spawn(invocation.command, {
         shell: true,
         cwd: invocation.cwd,
-        env: { ...this.baseEnv, ...invocation.env },
+        env: { ...withoutLeakyGitEnv(this.baseEnv), ...invocation.env },
         stdio: ['ignore', 'pipe', 'pipe'],
         // Its own process group, so a cancel stops the shell and everything it started.
         detached: true,

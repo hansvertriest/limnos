@@ -37,6 +37,13 @@ describe('CommandStepExecutor', () => {
     expect(logs).toContainEqual(['stderr', 'warn\n']);
   });
 
+  it('drops GIT_DIR and the other GIT_* variables that point git elsewhere from the base env', async () => {
+    const result = await new CommandStepExecutor({ PATH: process.env['PATH'], GIT_DIR: '/elsewhere/.git', GIT_WORK_TREE: '/elsewhere', GIT_INDEX_FILE: '/elsewhere/index', GIT_AUTHOR_NAME: 'kept' })
+      .execute(invocation('echo "[$GIT_DIR][$GIT_WORK_TREE][$GIT_INDEX_FILE][$GIT_AUTHOR_NAME]" > env.txt'), sink);
+    expect(result.ok).toBe(true);
+    expect(await readFile(join(dir, 'env.txt'), 'utf8')).toBe('[][][][kept]\n');
+  });
+
   it('fails with the exit code of a failing command', async () => {
     const result = await new CommandStepExecutor().execute(invocation('exit 3'), sink);
     expect(result).toMatchObject({ ok: false, exitCode: 3, error: 'the command exited with code 3' });

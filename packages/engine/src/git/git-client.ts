@@ -42,6 +42,19 @@ export class GitError extends Error {}
 
 /** Variables that would point git at another repository than `cwd`. */
 const LEAKY_ENV = ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR', 'GIT_PREFIX'];
+
+/**
+ * A copy of `env` without the variables that would point git at another repository than the
+ * working folder. Steps get their base env through this too, so git inside a step works on its
+ * worktree even when Limnos itself was started from a git hook.
+ */
+export function withoutLeakyGitEnv(env: Readonly<Record<string, string | undefined>>): Record<string, string | undefined> {
+  const clean = { ...env };
+  for (const name of LEAKY_ENV) {
+    delete clean[name];
+  }
+  return clean;
+}
 const FALLBACK_IDENTITY = ['-c', 'user.name=Limnos', '-c', 'user.email=limnos@localhost'];
 
 /** The git CLI behind {@link GitClient}. */
@@ -119,10 +132,7 @@ export class GitCli implements GitClient {
   }
 
   private git(args: readonly string[]): Promise<string> {
-    const env = { ...process.env };
-    for (const name of LEAKY_ENV) {
-      delete env[name];
-    }
+    const env = withoutLeakyGitEnv(process.env);
     return new Promise((resolve, reject) => {
       execFile('git', args, { cwd: this.cwd, env, maxBuffer: 64 * 1024 * 1024 }, (error, stdout, stderr) => {
         if (error) {

@@ -3,7 +3,7 @@
  * @responsibility Run an agent step as one fresh Agent SDK session.
  * @hides A step-executor (Adapter over the Agent SDK `query()`). Hides the SDK: building the system prompt from the instructions file, composing the task message from the prompt, the context paths, the output dir and the repo folders, permissionMode acceptEdits with the tools allowlist, model and maxTurns, mapping SDK messages to sink entries, reading cost, tokens and the final message from the result, and aborting the session when the run is cancelled.
  * @interface step-invocation + sink → step-result (final message becomes the summary).
- * @dependsOn step-executor, step-invocation, step-result
+ * @dependsOn step-executor, step-invocation, step-result, git-client
  * @rejected Calling the SDK from the step-runner: SDK types would leak into the lifecycle and tests would need a live model.
  * @invariant Context reaches the agent only as paths in the task message, never as inlined content (r7).
  * @invariant Nobody can approve a tool call: anything the permission mode and the allowlist don't allow is denied.
@@ -11,6 +11,7 @@
 import { readFile } from 'node:fs/promises';
 import { query as sdkQuery } from '@anthropic-ai/claude-agent-sdk';
 import type { Options, PermissionMode, SDKMessage, SDKResultMessage } from '@anthropic-ai/claude-agent-sdk';
+import { withoutLeakyGitEnv } from '../git/git-client.js';
 import type { TokenUsage } from '../run/step-run.js';
 import { CANCELLED_ERROR } from './step-executor.js';
 import type { ExecutionSink, StepExecutor } from './step-executor.js';
@@ -105,7 +106,7 @@ export class AgentStepExecutor implements StepExecutor {
       ...invocation.tools !== undefined ? { tools: [...invocation.tools], allowedTools: [...invocation.tools] } : {},
       ...invocation.model !== undefined ? { model: invocation.model } : {},
       ...invocation.maxTurns !== undefined ? { maxTurns: invocation.maxTurns } : {},
-      env: { ...this.baseEnv, CLAUDE_AGENT_SDK_CLIENT_APP: CLIENT_APP, ...invocation.env },
+      env: { ...withoutLeakyGitEnv(this.baseEnv), CLAUDE_AGENT_SDK_CLIENT_APP: CLIENT_APP, ...invocation.env },
     };
   }
 }
