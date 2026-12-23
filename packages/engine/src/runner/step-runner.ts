@@ -166,6 +166,7 @@ export class StepRunner {
       ...result?.exitCode !== undefined ? { exitCode: result.exitCode } : {},
       ...result?.costUsd !== undefined ? { costUsd: result.costUsd } : {},
       ...result?.tokens !== undefined ? { tokens: result.tokens } : {},
+      ...result?.turns !== undefined ? { turns: result.turns } : {},
     };
   }
 }

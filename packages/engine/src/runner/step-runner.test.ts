@@ -111,7 +111,7 @@ describe('StepRunner', () => {
     expect(policy).toMatchObject({ status: 'failed', error: 'changed files' });
   });
 
-  it('fails an agent step clearly while no agent executor is registered', async () => {
+  it('fails a step clearly when no executor is registered for its kind', async () => {
     const agent = { kind: 'agent', id: 'scope', prompt: 'p', context: [], outputs: [], git: { commit: 'none' }, onFailure: 'stop' } as unknown as AgentStep;
     const stepRun = await runner(fakeExecutor({})).run(request(agent));
     expect(stepRun.status).toBe('failed');

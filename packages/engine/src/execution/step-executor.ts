@@ -24,7 +24,7 @@ export interface StepExecutor {
 export type ExecutableKind = StepInvocation['kind'];
 
 const NOT_AVAILABLE: Readonly<Record<ExecutableKind, string>> = {
-  agent: 'agent executor not available: agent steps can\'t run yet (they arrive in build 2b)',
+  agent: 'agent executor not available',
   command: 'command executor not available',
 };
 

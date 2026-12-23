@@ -1,0 +1,190 @@
+/**
+ * @mechanic agent-step-executor
+ * @responsibility Run an agent step as one fresh Agent SDK session.
+ * @hides A step-executor (Adapter over the Agent SDK `query()`). Hides the SDK: building the system prompt from the instructions file, composing the task message from the prompt, the context paths, the output dir and the repo folders, permissionMode acceptEdits with the tools allowlist, model and maxTurns, mapping SDK messages to sink entries, and reading cost, tokens and the final message from the result.
+ * @interface step-invocation + sink → step-result (final message becomes the summary).
+ * @dependsOn step-executor, step-invocation, step-result
+ * @rejected Calling the SDK from the step-runner: SDK types would leak into the lifecycle and tests would need a live model.
+ * @invariant Context reaches the agent only as paths in the task message, never as inlined content (r7).
+ * @invariant Nobody can approve a tool call: anything the permission mode and the allowlist don't allow is denied.
+ */
+import { readFile } from 'node:fs/promises';
+import { query as sdkQuery } from '@anthropic-ai/claude-agent-sdk';
+import type { Options, PermissionMode, SDKMessage, SDKResultMessage } from '@anthropic-ai/claude-agent-sdk';
+import type { TokenUsage } from '../run/step-run.js';
+import type { ExecutionSink, StepExecutor } from './step-executor.js';
+import type { AgentInvocation, StepInvocation } from './step-invocation.js';
+import type { StepResult } from './step-result.js';
+
+/** The seam over the SDK's `query()`: tests pass a fake that yields scripted messages. */
+export type QueryFunction = (params: { prompt: string; options: Options }) => AsyncIterable<SDKMessage>;
+
+/** Identifies Limnos in the SDK's User-Agent. */
+const CLIENT_APP = 'limnos/0.0.0';
+const TOOL_INPUT_LIMIT = 200;
+
+export class AgentStepExecutor implements StepExecutor {
+  constructor(
+    private readonly query: QueryFunction = sdkQuery,
+    private readonly baseEnv: Readonly<Record<string, string | undefined>> = process.env,
+  ) {}
+
+  public async execute(invocation: StepInvocation, sink: ExecutionSink): Promise<StepResult> {
+    if (invocation.kind !== 'agent') {
+      return { ok: false, error: `the agent executor can't run a ${invocation.kind} step`, durationMs: 0 };
+    }
+    const started = Date.now();
+    let options: Options;
+    try {
+      options = await this.options(invocation);
+    } catch (error) {
+      return { ok: false, error: `could not read the instructions: ${messageOf(error)}`, durationMs: Date.now() - started };
+    }
+    let result: SDKResultMessage | undefined;
+    try {
+      for await (const message of this.query({ prompt: taskMessage(invocation), options })) {
+        if (message.type === 'result') {
+          result = message;
+        } else {
+          forward(message, sink);
+        }
+      }
+    } catch (error) {
+      return { ok: false, error: `the agent session failed: ${messageOf(error)}`, durationMs: Date.now() - started, ...result !== undefined ? usage(result) : {} };
+    }
+    if (result === undefined) {
+      return { ok: false, error: 'the agent session ended without a result', durationMs: Date.now() - started };
+    }
+    return toStepResult(result, invocation, Date.now() - started);
+  }
+
+  /**
+   * The session options. Choices, kept here so they're reviewable in one place:
+   * - System prompt: Claude Code's default prompt with the instructions file appended, so the agent
+   *   keeps its knowledge of the tools and the working directory and the playbook comes on top.
+   * - `settingSources: []`: no user, project or local settings (and no CLAUDE.md, hooks or
+   *   permission rules) from the machine, so a run behaves the same everywhere.
+   * - `permissionPrompts: 'none'`: nobody is there to approve, so whatever the permission mode and
+   *   the `tools` allowlist don't allow is denied right away.
+   * - `env` replaces the session's environment in the SDK, so the base env is merged in first.
+   */
+  private async options(invocation: AgentInvocation): Promise<Options> {
+    const instructions = invocation.instructionsPath !== undefined ? await readFile(invocation.instructionsPath, 'utf8') : undefined;
+    const permissionMode = invocation.permissionMode as PermissionMode;
+    return {
+      cwd: invocation.cwd,
+      systemPrompt: { type: 'preset', preset: 'claude_code', ...instructions !== undefined ? { append: instructions } : {} },
+      settingSources: [],
+      permissionMode,
+      ...permissionMode === 'bypassPermissions' ? { allowDangerouslySkipPermissions: true } : {},
+      permissionPrompts: 'none',
+      ...invocation.tools !== undefined ? { tools: [...invocation.tools], allowedTools: [...invocation.tools] } : {},
+      ...invocation.model !== undefined ? { model: invocation.model } : {},
+      ...invocation.maxTurns !== undefined ? { maxTurns: invocation.maxTurns } : {},
+      env: { ...this.baseEnv, CLAUDE_AGENT_SDK_CLIENT_APP: CLIENT_APP, ...invocation.env },
+    };
+  }
+}
+
+/** The prompt plus where things are. Context is listed as paths only (r7). */
+export function taskMessage(invocation: AgentInvocation): string {
+  const lines = [invocation.prompt.trim(), ''];
+  if (invocation.context.length > 0) {
+    lines.push('## Context', 'Read these files yourself as you need them:');
+    lines.push(...invocation.context.map(entry => `- ${entry.label}: ${entry.path}`), '');
+  }
+  const repos = Object.entries(invocation.repoDirs);
+  if (repos.length > 0) {
+    lines.push('## Repos', 'Each repo is a git worktree; edit the code there:');
+    lines.push(...repos.map(([name, dir]) => `- ${name}: ${dir}`), '');
+  }
+  lines.push('## Output', `Write the files this step produces into ${invocation.outputDir}`);
+  return lines.join('\n');
+}
+
+/** Agent text and tool activity go to the sink; everything else stays inside the adapter. */
+function forward(message: SDKMessage, sink: ExecutionSink): void {
+  if (message.type === 'assistant') {
+    for (const block of message.message.content) {
+      if (block.type === 'text' && block.text.trim() !== '') {
+        sink.message('assistant', block.text);
+      } else if (block.type === 'tool_use') {
+        sink.message('tool', `${block.name} ${describeInput(block.input)}`.trim());
+      }
+    }
+    return;
+  }
+  if (message.type === 'user' && Array.isArray(message.message.content)) {
+    for (const block of message.message.content) {
+      if (block.type === 'tool_result' && block.is_error === true) {
+        sink.message('tool', `tool error: ${truncate(textOf(block.content))}`);
+      }
+    }
+  }
+}
+
+function toStepResult(result: SDKResultMessage, invocation: AgentInvocation, durationMs: number): StepResult {
+  const measured = { durationMs, ...usage(result) };
+  if (result.subtype === 'success') {
+    if (result.is_error) {
+      return { ok: false, error: `the agent session ended with an error: ${result.result}`, ...measured };
+    }
+    return { ok: true, finalMessage: result.result, ...measured };
+  }
+  if (result.subtype === 'error_max_turns') {
+    return { ok: false, error: `the agent hit maxTurns (${invocation.maxTurns ?? result.num_turns}) before it finished`, ...measured };
+  }
+  const reasons = result.errors.length > 0 ? `: ${result.errors.join('; ')}` : '';
+  return { ok: false, error: `the agent session failed (${result.subtype})${reasons}`, ...measured };
+}
+
+/** Cost, tokens across every model the session used, and turns. */
+function usage(result: SDKResultMessage): Pick<StepResult, 'costUsd' | 'tokens' | 'turns'> {
+  const models = Object.values(result.modelUsage ?? {});
+  const tokens: TokenUsage = models.length > 0
+    ? {
+      input: sum(models.map(m => m.inputTokens)),
+      output: sum(models.map(m => m.outputTokens)),
+      cacheRead: sum(models.map(m => m.cacheReadInputTokens)),
+      cacheWrite: sum(models.map(m => m.cacheCreationInputTokens)),
+    }
+    : { input: result.usage.input_tokens, output: result.usage.output_tokens };
+  return { costUsd: result.total_cost_usd, tokens, turns: result.num_turns };
+}
+
+function describeInput(input: unknown): string {
+  if (typeof input !== 'object' || input === null) {
+    return '';
+  }
+  const fields = input as Record<string, unknown>;
+  for (const key of ['command', 'file_path', 'path', 'pattern', 'url']) {
+    const value = fields[key];
+    if (typeof value === 'string') {
+      return truncate(value);
+    }
+  }
+  return truncate(JSON.stringify(input));
+}
+
+function textOf(content: unknown): string {
+  if (typeof content === 'string') {
+    return content;
+  }
+  if (Array.isArray(content)) {
+    return content.map((part: unknown) => (typeof part === 'object' && part !== null && 'text' in part ? String(part.text) : '')).join(' ');
+  }
+  return '';
+}
+
+function truncate(text: string): string {
+  const flat = text.replace(/\s+/g, ' ').trim();
+  return flat.length > TOOL_INPUT_LIMIT ? `${flat.slice(0, TOOL_INPUT_LIMIT)}…` : flat;
+}
+
+function sum(values: readonly number[]): number {
+  return values.reduce((total, value) => total + value, 0);
+}
+
+function messageOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}

@@ -5,7 +5,10 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { EngineEvent } from '../events/engine-event.js';
+import { AgentStepExecutor } from '../execution/agent-step-executor.js';
+import type { QueryFunction } from '../execution/agent-step-executor.js';
 import type { StepExecutor } from '../execution/step-executor.js';
+import { scriptedSession } from '../testing/fake-agent-session.js';
 import type { Refs } from '../run/refs.js';
 import { git, tempRoot } from '../testing/temp-repos.js';
 import type { TempRoot } from '../testing/temp-repos.js';
@@ -158,10 +161,22 @@ describe('agent and stack steps before their build steps land', () => {
     return result.handle;
   }
 
-  it('fails an agent step with "agent executor not available"', async () => {
-    const run = await (await startFeature()).done;
-    expect(run.status).toBe('failed');
-    expect(run.error).toMatch(/^agent executor not available/);
+  it('runs agent steps through the SDK adapter and records summary, cost and turns', async () => {
+    const prompts: string[] = [];
+    const query: QueryFunction = async function* ({ prompt }) {
+      prompts.push(prompt);
+      const outputDir = /produces into (.+)$/m.exec(prompt)?.[1] ?? '';
+      await writeFile(join(outputDir, 'scope.md'), '# scope');
+      await writeFile(join(outputDir, 'slices.json'), JSON.stringify({ slices: [{ id: 'one', title: 'One', description: '' }] }));
+      yield* scriptedSession('scoped it', { costUsd: 0.25, turns: 3 });
+    };
+    const handle = await startFeature({ agent: new AgentStepExecutor(query, {}) });
+    const run = await handle.done;
+    const details = await createEngine({ projectRoot: fixtures, runsDir: join(root.dir, 'runs') }).getRun(run.id);
+    const scope = details?.steps.find(step => step.path === 'scope');
+    expect(scope).toMatchObject({ status: 'succeeded', costUsd: 0.25, turns: 3 });
+    expect(await readFile(scope?.outputs['summary'] ?? '', 'utf8')).toBe('scoped it');
+    expect(prompts[0]).toContain(`- input scope: ${join(root.dir, 'runs', run.id, 'inputs/scope.md')}`);
   });
 
   it('fails a foreach stack with "not supported yet"', async () => {

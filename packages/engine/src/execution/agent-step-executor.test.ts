@@ -1,0 +1,181 @@
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { Options, SDKMessage } from '@anthropic-ai/claude-agent-sdk';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { assistant, result, scriptedSession, toolResults } from '../testing/fake-agent-session.js';
+import { AgentStepExecutor, taskMessage } from './agent-step-executor.js';
+import type { QueryFunction } from './agent-step-executor.js';
+import type { ExecutionSink } from './step-executor.js';
+import type { AgentInvocation } from './step-invocation.js';
+
+let dir: string;
+let messages: [string, string][];
+let calls: { prompt: string; options: Options }[];
+const sink: ExecutionSink = {
+  log: () => undefined,
+  message: (role, text) => messages.push([role, text]),
+};
+
+/** A fake `query()` that records its call and yields the scripted messages. */
+function fakeQuery(script: () => AsyncIterable<SDKMessage>): QueryFunction {
+  return params => {
+    calls.push(params);
+    return script();
+  };
+}
+
+function invocation(extra: Partial<AgentInvocation> = {}): AgentInvocation {
+  return {
+    kind: 'agent',
+    prompt: 'Write hello.txt in repo a.',
+    permissionMode: 'acceptEdits',
+    cwd: join(dir, 'workspace'),
+    env: { STEP: 'yes' },
+    outputDir: join(dir, 'out'),
+    repoDirs: { a: join(dir, 'workspace/a') },
+    context: [{ label: 'input scope', path: join(dir, 'inputs/scope.md') }],
+    ...extra,
+  };
+}
+
+beforeEach(async () => {
+  dir = await mkdtemp(join(tmpdir(), 'limnos-agent-'));
+  messages = [];
+  calls = [];
+});
+
+afterEach(async () => {
+  await rm(dir, { recursive: true, force: true });
+});
+
+describe('AgentStepExecutor options', () => {
+  it('builds one isolated session from the invocation', async () => {
+    const instructions = join(dir, 'scope.md');
+    await writeFile(instructions, 'You are the scoper.');
+    const executor = new AgentStepExecutor(fakeQuery(() => scriptedSession('done')), { PATH: '/bin', STEP: 'base' });
+    await executor.execute(invocation({ instructionsPath: instructions, model: 'claude-haiku-4-5', tools: ['Read', 'Write'], maxTurns: 5 }), sink);
+
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.options).toEqual({
+      cwd: join(dir, 'workspace'),
+      systemPrompt: { type: 'preset', preset: 'claude_code', append: 'You are the scoper.' },
+      settingSources: [],
+      permissionMode: 'acceptEdits',
+      permissionPrompts: 'none',
+      tools: ['Read', 'Write'],
+      allowedTools: ['Read', 'Write'],
+      model: 'claude-haiku-4-5',
+      maxTurns: 5,
+      env: { PATH: '/bin', STEP: 'yes', CLAUDE_AGENT_SDK_CLIENT_APP: 'limnos/0.0.0' },
+    });
+  });
+
+  it('leaves out what the YAML leaves out, and opts in to bypassPermissions only when asked', async () => {
+    const executor = new AgentStepExecutor(fakeQuery(() => scriptedSession('done')), {});
+    await executor.execute(invocation({ permissionMode: 'bypassPermissions' }), sink);
+    const options = calls[0]?.options ?? {};
+    expect(options.systemPrompt).toEqual({ type: 'preset', preset: 'claude_code' });
+    expect(options).not.toHaveProperty('tools');
+    expect(options).not.toHaveProperty('model');
+    expect(options).not.toHaveProperty('maxTurns');
+    expect(options).toMatchObject({ permissionMode: 'bypassPermissions', allowDangerouslySkipPermissions: true });
+  });
+
+  it('fails without starting a session when the instructions file is missing', async () => {
+    const executor = new AgentStepExecutor(fakeQuery(() => scriptedSession('done')), {});
+    const outcome = await executor.execute(invocation({ instructionsPath: join(dir, 'missing.md') }), sink);
+    expect(outcome.ok).toBe(false);
+    expect(outcome.error).toMatch(/^could not read the instructions/);
+    expect(calls).toHaveLength(0);
+  });
+});
+
+describe('taskMessage', () => {
+  it('lists context, repos and the output dir as paths, never contents', async () => {
+    await writeFile(join(dir, 'secret.md'), 'CONTENT-THAT-MUST-NOT-APPEAR');
+    const text = taskMessage(invocation({ context: [{ label: 'file context/secret.md', path: join(dir, 'secret.md') }] }));
+    expect(text).toBe([
+      'Write hello.txt in repo a.',
+      '',
+      '## Context',
+      'Read these files yourself as you need them:',
+      `- file context/secret.md: ${join(dir, 'secret.md')}`,
+      '',
+      '## Repos',
+      'Each repo is a git worktree; edit the code there:',
+      `- a: ${join(dir, 'workspace/a')}`,
+      '',
+      '## Output',
+      `Write the files this step produces into ${join(dir, 'out')}`,
+    ].join('\n'));
+    expect(text).not.toContain('CONTENT-THAT-MUST-NOT-APPEAR');
+  });
+
+  it('skips empty sections', () => {
+    expect(taskMessage(invocation({ context: [], repoDirs: {} }))).not.toMatch(/## (Context|Repos)/);
+  });
+});
+
+describe('AgentStepExecutor results', () => {
+  it('streams agent text and tool activity, and maps the result to summary, cost, tokens and turns', async () => {
+    const script = async function* (): AsyncGenerator<SDKMessage> {
+      await Promise.resolve();
+      yield assistant({ type: 'text', text: 'Looking around.' }, { type: 'tool_use', name: 'Bash', input: { command: 'ls -la' } });
+      yield toolResults({ type: 'tool_result', tool_use_id: 't1', is_error: true, content: 'permission denied' }, { type: 'tool_result', tool_use_id: 't2', content: 'ok' });
+      yield assistant({ type: 'thinking', thinking: 'hidden' }, { type: 'tool_use', name: 'Edit', input: { old: 'x' } });
+      yield result('Wrote hello.txt.', { costUsd: 0.0123, turns: 4 });
+    };
+    const outcome = await new AgentStepExecutor(fakeQuery(script), {}).execute(invocation(), sink);
+    expect(messages).toEqual([
+      ['assistant', 'Looking around.'],
+      ['tool', 'Bash ls -la'],
+      ['tool', 'tool error: permission denied'],
+      ['tool', 'Edit {"old":"x"}'],
+    ]);
+    expect(outcome).toMatchObject({
+      ok: true,
+      finalMessage: 'Wrote hello.txt.',
+      costUsd: 0.0123,
+      turns: 4,
+      tokens: { input: 101, output: 52, cacheRead: 7, cacheWrite: 3 },
+    });
+    expect(outcome.durationMs).toBeGreaterThanOrEqual(0);
+  });
+
+  it('fails on hitting maxTurns, keeping the cost', async () => {
+    const outcome = await new AgentStepExecutor(fakeQuery(() => scriptedSession('', { subtype: 'error_max_turns', turns: 5, costUsd: 0.5 })), {})
+      .execute(invocation({ maxTurns: 5 }), sink);
+    expect(outcome).toMatchObject({ ok: false, error: 'the agent hit maxTurns (5) before it finished', costUsd: 0.5, turns: 5 });
+  });
+
+  it('fails on an execution error and on a success result flagged as an error', async () => {
+    const failed = await new AgentStepExecutor(fakeQuery(() => scriptedSession('', { subtype: 'error_during_execution', errors: ['boom'] })), {})
+      .execute(invocation(), sink);
+    expect(failed).toMatchObject({ ok: false, error: 'the agent session failed (error_during_execution): boom' });
+    const apiError = await new AgentStepExecutor(fakeQuery(() => scriptedSession('API Error: 401', { isError: true })), {})
+      .execute(invocation(), sink);
+    expect(apiError).toMatchObject({ ok: false, error: 'the agent session ended with an error: API Error: 401' });
+  });
+
+  it('fails when the session throws or ends without a result', async () => {
+    const throwing = async function* (): AsyncGenerator<SDKMessage> {
+      await Promise.resolve();
+      yield assistant({ type: 'text', text: 'hi' });
+      throw new Error('process exited with code 1');
+    };
+    expect(await new AgentStepExecutor(fakeQuery(throwing), {}).execute(invocation(), sink))
+      .toMatchObject({ ok: false, error: 'the agent session failed: process exited with code 1' });
+    const silent = async function* (): AsyncGenerator<SDKMessage> {
+      await Promise.resolve();
+      yield assistant({ type: 'text', text: 'hi' });
+    };
+    expect(await new AgentStepExecutor(fakeQuery(silent), {}).execute(invocation(), sink))
+      .toMatchObject({ ok: false, error: 'the agent session ended without a result' });
+  });
+
+  it('refuses a command invocation', async () => {
+    const command = { kind: 'command', command: 'ls', cwd: dir, env: {}, outputDir: dir, repoDirs: {}, context: [] } as const;
+    expect((await new AgentStepExecutor(fakeQuery(() => scriptedSession('x')), {}).execute(command, sink)).ok).toBe(false);
+  });
+});

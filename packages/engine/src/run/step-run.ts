@@ -17,6 +17,8 @@ export interface StepRun {
   readonly durationMs?: number;
   readonly costUsd?: number;
   readonly tokens?: TokenUsage;
+  /** Agent steps: the number of turns the session took. */
+  readonly turns?: number;
   readonly exitCode?: number;
   /** Absolute output paths by output name. */
   readonly outputs: Readonly<Record<string, string>>;
@@ -36,4 +38,7 @@ export type StepStatus = 'pending' | 'running' | 'succeeded' | 'failed' | 'reuse
 export interface TokenUsage {
   readonly input: number;
   readonly output: number;
+  /** Agent steps: input tokens read from and written to the prompt cache. */
+  readonly cacheRead?: number;
+  readonly cacheWrite?: number;
 }
