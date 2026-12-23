@@ -213,6 +213,13 @@ export class StackRunner {
     const runId = request.scope.runId;
     const sliceNode = { step: stack.id, slice: job.position };
     const path = stepPathCodec.format(sliceNode, 'storage');
+    if (request.signal?.aborted === true) {
+      // The run was cancelled before this slice started: don't open its branch, skip its nodes.
+      for (const node of job.nodes) {
+        await this.store.writeStepRun(runId, { ...node, status: 'skipped' });
+      }
+      return { outputs: {}, runs: [], error: 'cancelled' };
+    }
     const started = this.now();
     this.events.publish({ runId, type: 'SliceStarted', path, title: job.slice.title });
     const outputs: Record<string, Readonly<Record<string, string>>> = {};

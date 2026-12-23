@@ -159,6 +159,20 @@ describe('StackRunner', () => {
     ]);
   });
 
+  it('opens no slice branch and skips every node when the run is already cancelled', async () => {
+    const abort = new AbortController();
+    abort.abort();
+    const s = await scope();
+    const { stepRun } = await new StackRunner(fakeSteps(), store, bus).run({
+      stack, scope: s, workspace, pipeline: { defaults: { permissionMode: 'acceptEdits' } }, order: 2, signal: abort.signal,
+    });
+    expect(stepRun).toMatchObject({ status: 'failed', error: 'slice 01-model: cancelled' });
+    expect(opened).toEqual([]);
+    expect(requests).toEqual([]);
+    const statuses = (await store.readStepRuns(runId)).filter(n => n.path !== 'build').map(n => n.status);
+    expect(statuses).toEqual(Array(6).fill('skipped'));
+  });
+
   it('fails clearly when the slice list is missing or invalid', async () => {
     const { stepRun } = await run(fakeSteps(), { slices: [] });
     expect(stepRun.status).toBe('failed');
