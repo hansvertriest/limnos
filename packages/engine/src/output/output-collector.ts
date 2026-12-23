@@ -3,7 +3,7 @@
  * @responsibility Decide whether a finished step produced what it declared, and record its outputs.
  * @hides A service with a validator per output type (Strategy: md, json, slices, untyped). Hides existence checks, JSON parsing, slice-list validation (built-in schema + repo names exist), and writing the agent's final message as the `summary` output. Later per-output schemas are one more validator.
  * @interface Step definition + node + step-result + repo names → output paths by name, or a failure with reasons.
- * @dependsOn output-spec, pipeline-schema, step-result, run-store, step-definition, validation-error
+ * @dependsOn output-spec, pipeline-schema, step-result, run-store, step-definition, validation-error, pipeline
  * @rejected Validating slices where the stack reads them: a bad slice list would fail at the stack, not at the slicer that produced it.
  */
 import { parseSliceList, SUMMARY_FILE, SUMMARY_OUTPUT } from '../schema/pipeline-schema.js';

@@ -3,7 +3,7 @@
  * @responsibility Compute a node's fingerprint and compare two fingerprints.
  * @hides A service. Hides canonical serialisation of a step definition, which files and inputs count, that the run's own id inside run files doesn't count (a slice's branch name in `slice.json`), and the hash.
  * @interface fingerprint({ step, invocation, inputs, runId, runDir }) → fingerprint; diff(a, b) → changed components.
- * @dependsOn fingerprint, step-definition, step-invocation, template-engine, run
+ * @dependsOn fingerprint, step-definition, step-invocation, template-engine, run, pipeline
  * @rejected Comparing raw YAML text: whitespace edits warn, and context file edits are missed.
  */
 import { createHash } from 'node:crypto';

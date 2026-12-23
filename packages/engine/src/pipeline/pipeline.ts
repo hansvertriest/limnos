@@ -7,7 +7,7 @@ import type { PipelineDraft } from '../schema/pipeline-schema.js';
  * @invariant Step ids are unique across the whole pipeline, sub-steps of a stack included.
  * @invariant It declares at least one repo (an input of type git).
  * @invariant Immutable once loaded.
- * @dependsOn input-spec, step-definition
+ * @dependsOn input-spec, step-definition, pipeline-schema
  */
 export type Pipeline = DeepReadonly<PipelineDraft & {
   /** Absolute path of the pipeline file. */

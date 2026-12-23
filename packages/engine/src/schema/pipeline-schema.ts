@@ -269,6 +269,7 @@ export type PipelineDraft = z.output<typeof pipelineDraftSchema>;
  * @entity input-spec
  * @holds One declared pipeline input: name, type (file, text or git), required, default. A git input is a repo: its name is the repo name and it has a `base` branch.
  * @invariant Input names are unique and kebab-case; a git input's name is how the repo is addressed everywhere (context, templates, cwd, refs, events, CLI).
+ * @dependsOn pipeline-schema
  */
 export type InputSpec = PipelineDraft['inputs'][string];
 
@@ -278,7 +279,7 @@ export type InputSpec = PipelineDraft['inputs'][string];
  * @invariant A stack's sub-steps are agent or command steps; stacks don't nest in v1.
  * @invariant `foreach.slices` points at an earlier output of type slices.
  * @invariant No timeout, retries, when, loops, checks or budgets in v1: the schema rejects them.
- * @dependsOn context-source, output-spec
+ * @dependsOn context-source, output-spec, pipeline-schema
  */
 export type StepDefinition = PipelineDraft['steps'][number];
 
@@ -296,6 +297,7 @@ export type SubStepDefinition = StackStep['steps'][number];
  * @holds One entry of a step's `context[]`: `input`, `step` (+ `output`), `file`, `repo` + `paths` (glob or list), and inside a stack `slice: current`, `slice: previous` (+ `output`) and `slices: all`.
  * @invariant `step` sources only point at earlier steps; slice sources only appear inside a stack; `repo` names a declared repo; `file` exists.
  * @invariant Every source is delivered as paths, never inlined.
+ * @dependsOn step-definition
  */
 export type ContextSource = AgentStep['context'][number];
 
@@ -304,6 +306,7 @@ export type ContextSource = AgentStep['context'][number];
  * @holds One declared output: name, file (relative to the step's output dir), type (md, json, slices, or untyped). Every agent step also has an implicit `summary` output (its final message).
  * @invariant Output names are unique per step; `summary` is reserved on agent steps.
  * @invariant Only an agent step can declare type slices.
+ * @dependsOn pipeline-schema
  */
 export type OutputSpec = z.output<typeof outputSpecSchema>;
 
@@ -312,6 +315,7 @@ export type OutputSpec = z.output<typeof outputSpecSchema>;
  * @holds One slice of a slice list (slices.json): id (kebab-case), title, description (md), optional repos, acceptance and dependsOn; plus, at run time, its position (index of total) and its slice key (`02-auth-api`).
  * @invariant Ids are unique in the list; dependsOn names earlier slices only; repos names only repos the run has (omitted = all repos).
  * @invariant Order is list order; a slice list is checked by the built-in slice schema before any stack uses it.
+ * @dependsOn pipeline-schema
  */
 export type Slice = z.output<typeof sliceSchema>;
 
