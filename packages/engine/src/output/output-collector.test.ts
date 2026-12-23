@@ -54,4 +54,18 @@ describe('OutputCollector', () => {
       .toEqual({ ok: true, outputs: { summary: '/out/scope/summary.md' } });
     expect(files['summary.md']).toBe('all done');
   });
+
+  it('fails a slicer whose list breaks the built-in slice contract', async () => {
+    const slices = JSON.stringify({ slices: [
+      { id: 'Bad Id', title: 'A', description: '' },
+      { id: 'b', title: 'B', description: '', dependsOn: ['c'] },
+      { id: 'c', title: 'C', description: '' },
+    ] });
+    const agent = { ...command([{ name: 'slices', file: 's.json', type: 'slices' }]), kind: 'agent', prompt: 'p', context: [] } as unknown as AgentStep;
+    const result = await new OutputCollector(store({ 's.json': slices })).collect({ runId: 'r', node: 'slice', step: agent, result: ok, repoNames: ['backend'] });
+    expect(!result.ok && result.errors).toEqual([
+      'output `slices` (s.json): slices[0].id: A slice id must be kebab-case, e.g. `build-api`',
+      'output `slices` (s.json): slices[1].dependsOn[0]: `c` is not an earlier slice; dependsOn may only name earlier slices',
+    ]);
+  });
 });

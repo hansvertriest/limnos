@@ -186,16 +186,33 @@ describe('agent and stack steps before their build steps land', () => {
     expect(prompts[0]).toContain(`- input scope: ${join(root.dir, 'runs', run.id, 'inputs/scope.md')}`);
   });
 
-  it('fails a foreach stack with "not supported yet"', async () => {
+  it('hands slice context to an agent sub-step as paths and stops the stack at a failing verify', async () => {
+    const prompts: string[] = [];
     const fakeAgent: StepExecutor = {
       async execute(invocation) {
+        if (invocation.kind === 'agent') {
+          prompts.push(invocation.context.map(entry => `${entry.label}: ${entry.path}`).join('\n'));
+        }
         await writeFile(join(invocation.outputDir, 'scope.md'), '# scope');
-        await writeFile(join(invocation.outputDir, 'slices.json'), JSON.stringify({ slices: [{ id: 'one', title: 'One', description: '' }] }));
+        await writeFile(join(invocation.outputDir, 'slices.json'), JSON.stringify({ slices: [{ id: 'one', title: 'One', description: '', repos: ['backend'] }] }));
         return { ok: true, finalMessage: 'done', durationMs: 1 };
       },
     };
     const run = await (await startFeature({ agent: fakeAgent })).done;
-    expect(run.status).toBe('failed');
-    expect(run.error).toMatch(/foreach stacks are not supported yet/);
+    const dir = join(root.dir, 'runs', run.id);
+    // The temp repos have no npm scripts, so verify-backend fails slice 1.
+    expect(run).toMatchObject({ status: 'failed', error: expect.stringMatching(/^slice 01-one: verify-backend: / ) as unknown });
+    expect(prompts[2]).toBe([
+      `slice 1 of 1: One: ${join(dir, 'steps/build/01-one/implement/context/slice.json')}`,
+      `all slices: ${join(dir, 'steps/slice/out/slices.json')}`,
+      `step scope output scope: ${join(dir, 'steps/scope/out/scope.md')}`,
+      `file context/code-style.md: ${join(dir, 'pipeline/context/code-style.md')}`,
+    ].join('\n'));
+    const reader = createEngine({ projectRoot: fixtures, runsDir: join(root.dir, 'runs') });
+    expect((await reader.getRun(run.id))?.steps.map(s => `${s.path} ${s.status}`)).toEqual([
+      'scope succeeded', 'slice succeeded', 'build failed',
+      'build/01-one/implement succeeded', 'build/01-one/verify-backend failed', 'build/01-one/verify-frontend skipped',
+      'report skipped',
+    ]);
   });
 });

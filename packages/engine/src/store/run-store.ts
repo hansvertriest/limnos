@@ -244,6 +244,11 @@ export class RunStore {
     return path;
   }
 
+  /** Contents of a file inside a run's folder, such as a node output by its recorded path, or undefined. */
+  public async readRunFile(id: string, path: string): Promise<string | undefined> {
+    return readText(this.inside(this.runDir(id), path));
+  }
+
   /** Contents of a recorded output of a node, or undefined. */
   public async readNodeOutput(id: string, stepRun: StepRun, name: string): Promise<string | undefined> {
     const path = stepRun.outputs[name];

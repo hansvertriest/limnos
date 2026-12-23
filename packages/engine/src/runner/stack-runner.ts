@@ -1,0 +1,228 @@
+/**
+ * @mechanic stack-runner
+ * @responsibility Run a stack node: expand `foreach` over the slice list and run its sub-steps once per slice, each slice on its own stacked branch.
+ * @hides A service. Hides reading the validated slice list, slice keys, the sub-nodes' run order, which repos a slice applies to, opening the slice branch per repo, the slice's execution scope (slice, position, branch, the slice list and the earlier slices' outputs), restricting commits to the slice's repos, stopping at the first failed node (the rest are skipped), and the stack's aggregated outputs (each output as the list across slices). Skipping reused slices arrives with the rerun step: `runSlice` is the unit it replaces with a reused one.
+ * @interface run({ stack, scope, workspace, pipeline, order }) → the stack's step-run and its aggregated outputs; the sub-nodes are recorded through run-store.
+ * @dependsOn step-runner, run-workspace, run-store, step-path-codec, event-bus, execution-scope, slice, step-run, step-path
+ * @rejected A generic `foreach` in the pipeline runner: stacking branches per repo is not generic iteration, and mixing it in makes the runner own git.
+ * @invariant Every state change is written through run-store before its event is published (r8).
+ */
+import type { EventPublisher } from '../events/event-bus.js';
+import type { ExecutionScope, NodeOutputs } from '../execution/execution-scope.js';
+import { withOutputs } from '../execution/execution-scope.js';
+import type { DeepReadonly, Pipeline } from '../pipeline/pipeline.js';
+import type { StepRun } from '../run/step-run.js';
+import { parseSliceList } from '../schema/pipeline-schema.js';
+import type { Slice, StackStep } from '../schema/pipeline-schema.js';
+import type { RunStore } from '../store/run-store.js';
+import { stepPathCodec } from '../step-path/step-path-codec.js';
+import type { NodePath, SlicePosition } from '../step-path/step-path.js';
+import type { RunWorkspace } from '../workspace/run-workspace.js';
+import type { StepRunner } from './step-runner.js';
+
+/** The part of run-store the stack runner uses. */
+export type StackStore = Pick<RunStore, 'writeStepRun' | 'readRunFile'>;
+
+export interface StackRequest {
+  readonly stack: DeepReadonly<StackStep>;
+  /** The scope after the steps before the stack. */
+  readonly scope: ExecutionScope;
+  readonly workspace: Pick<RunWorkspace, 'openSlice' | 'commitStep'>;
+  readonly pipeline: Pick<Pipeline, 'defaults' | 'env'>;
+  /** The stack's place among the top-level steps; its sub-nodes sort between it and the next step. */
+  readonly order: number;
+}
+
+export interface StackResult {
+  readonly stepRun: StepRun;
+  /** Each sub-step output name → its paths across slices, in slice then sub-step order. */
+  readonly outputs: NodeOutputs;
+}
+
+/** One slice to run, with everything its nodes need. */
+interface SliceJob {
+  readonly slice: Slice;
+  readonly position: SlicePosition;
+  readonly nodes: readonly StepRun[];
+}
+
+/** What a slice produced: outputs by sub-step id, and every node's final state. */
+interface SliceOutcome {
+  readonly outputs: Readonly<Record<string, Readonly<Record<string, string>>>>;
+  readonly runs: readonly StepRun[];
+  readonly error?: string;
+}
+
+export class StackRunner {
+  constructor(
+    private readonly steps: Pick<StepRunner, 'run'>,
+    private readonly store: StackStore,
+    private readonly events: EventPublisher,
+    private readonly now: () => Date = () => new Date(),
+  ) {}
+
+  public async run(request: StackRequest): Promise<StackResult> {
+    const { stack, scope, order } = request;
+    const runId = scope.runId;
+    const path = stepPathCodec.format({ step: stack.id }, 'storage');
+    const started = this.now();
+    const running: StepRun = { path, kind: 'stack', status: 'running', order, startedAt: started.toISOString(), outputs: {}, commits: {} };
+    await this.store.writeStepRun(runId, running);
+    this.events.publish({ runId, type: 'StepStarted', path, kind: 'stack' });
+
+    const list = await this.sliceList(request);
+    if (!list.ok) {
+      return { stepRun: await this.finish(runId, running, started, [], list.error), outputs: {} };
+    }
+    const jobs = await this.plan(request, list.slices);
+    const previous: SliceOutcome['outputs'][] = [];
+    const runs: StepRun[] = [];
+    let error: string | undefined;
+    for (const job of jobs) {
+      if (error !== undefined) {
+        for (const node of job.nodes) {
+          await this.store.writeStepRun(runId, { ...node, status: 'skipped' });
+        }
+        continue;
+      }
+      const outcome = await this.runSlice(request, job, list.file, previous);
+      runs.push(...outcome.runs);
+      previous.push(outcome.outputs);
+      if (outcome.error !== undefined) {
+        error = `slice ${stepPathCodec.sliceKey(job.position)}: ${outcome.error}`;
+      }
+    }
+    return { stepRun: await this.finish(runId, running, started, runs, error), outputs: error === undefined ? aggregate(stack, previous) : {} };
+  }
+
+  /** Reads the slice list the `foreach` points at; the collector validated it when the slicer finished. */
+  private async sliceList({ stack, scope }: StackRequest): Promise<{ ok: true; slices: readonly Slice[]; file: string } | { ok: false; error: string }> {
+    const { step, output } = stack.foreach.slices;
+    const file = scope.outputs[step]?.[output];
+    if (typeof file !== 'string') {
+      return { ok: false, error: `foreach: step \`${step}\` has no output \`${output}\`` };
+    }
+    const text = await this.store.readRunFile(scope.runId, file);
+    let raw: unknown;
+    try {
+      raw = JSON.parse(text ?? '');
+    } catch {
+      return { ok: false, error: `foreach: \`${file}\` is missing or not valid JSON` };
+    }
+    const parsed = parseSliceList(raw);
+    if (!parsed.ok) {
+      return { ok: false, error: `foreach: invalid slice list: ${parsed.errors.map(e => e.message).join('; ')}` };
+    }
+    return { ok: true, slices: parsed.value.slices, file };
+  }
+
+  /** Writes a pending status for every slice × sub-step, so the whole tree is visible from the start. */
+  private async plan({ stack, scope, order }: StackRequest, slices: readonly Slice[]): Promise<SliceJob[]> {
+    const positions = stepPathCodec.positions(slices);
+    const count = slices.length * stack.steps.length;
+    const jobs: SliceJob[] = [];
+    let k = 0;
+    for (const [i, slice] of slices.entries()) {
+      const position = positions[i] ?? { index: i + 1, total: slices.length, id: slice.id };
+      const nodes: StepRun[] = [];
+      for (const sub of stack.steps) {
+        k++;
+        const node: NodePath = { step: stack.id, slice: position, subStep: sub.id };
+        const pending: StepRun = { path: stepPathCodec.format(node, 'storage'), kind: sub.kind, status: 'pending', order: order + k / (count + 1), outputs: {}, commits: {} };
+        await this.store.writeStepRun(scope.runId, pending);
+        nodes.push(pending);
+      }
+      jobs.push({ slice, position, nodes });
+    }
+    return jobs;
+  }
+
+  /** Opens the slice's branch and runs its sub-steps in order, stopping at the first failure. */
+  private async runSlice(request: StackRequest, job: SliceJob, slicesFile: string, previous: readonly SliceOutcome['outputs'][]): Promise<SliceOutcome> {
+    const { stack, workspace, pipeline } = request;
+    const runId = request.scope.runId;
+    const sliceNode = { step: stack.id, slice: job.position };
+    const path = stepPathCodec.format(sliceNode, 'storage');
+    const started = this.now();
+    this.events.publish({ runId, type: 'SliceStarted', path, title: job.slice.title });
+    const outputs: Record<string, Readonly<Record<string, string>>> = {};
+    const runs: StepRun[] = [];
+    let failure: string | undefined;
+    try {
+      const branch = await workspace.openSlice(sliceNode, job.slice.repos);
+      // Sub-steps commit on the slice branch, and only in the repos the slice lists.
+      const sliceWorkspace: Pick<RunWorkspace, 'commitStep'> = { commitStep: (node, policy) => workspace.commitStep(node, policy, branch.repos) };
+      let scope: ExecutionScope = { ...request.scope, slice: { slice: job.slice, position: job.position, branch: branch.branch, slicesFile, previous: [...previous] } };
+      for (const [j, sub] of stack.steps.entries()) {
+        const node = job.nodes[j];
+        if (failure !== undefined) {
+          if (node !== undefined) {
+            await this.store.writeStepRun(runId, { ...node, status: 'skipped' });
+          }
+          continue;
+        }
+        const stepRun = await this.steps.run({
+          step: sub, node: { ...sliceNode, subStep: sub.id }, scope, workspace: sliceWorkspace, pipeline, order: node?.order ?? request.order,
+        });
+        runs.push(stepRun);
+        if (stepRun.status !== 'succeeded') {
+          failure = `${sub.id}: ${stepRun.error ?? 'the step failed'}`;
+          continue;
+        }
+        outputs[sub.id] = stepRun.outputs;
+        scope = withOutputs(scope, sub.id, stepRun.outputs);
+      }
+    } catch (error) {
+      failure = error instanceof Error ? error.message : String(error);
+      const ran = new Set(runs.map(run => run.path));
+      for (const node of job.nodes.filter(n => !ran.has(n.path))) {
+        await this.store.writeStepRun(runId, { ...node, status: 'skipped' });
+      }
+    }
+    if (failure !== undefined) {
+      this.events.publish({ runId, type: 'SliceFailed', path, error: failure });
+      return { outputs, runs, error: failure };
+    }
+    this.events.publish({ runId, type: 'SliceFinished', path, durationMs: this.now().getTime() - started.getTime() });
+    return { outputs, runs };
+  }
+
+  /** Writes the stack's final state with its sub-nodes' totals, then publishes it (r8). */
+  private async finish(runId: string, running: StepRun, started: Date, runs: readonly StepRun[], error: string | undefined): Promise<StepRun> {
+    const finishedAt = this.now();
+    const durationMs = finishedAt.getTime() - started.getTime();
+    const costs = runs.filter(run => run.costUsd !== undefined);
+    const tokened = runs.filter(run => run.tokens !== undefined);
+    const final: StepRun = {
+      ...running,
+      status: error === undefined ? 'succeeded' : 'failed',
+      finishedAt: finishedAt.toISOString(),
+      durationMs,
+      ...costs.length > 0 ? { costUsd: costs.reduce((sum, run) => sum + (run.costUsd ?? 0), 0) } : {},
+      ...tokened.length > 0
+        ? { tokens: { input: tokened.reduce((n, run) => n + (run.tokens?.input ?? 0), 0), output: tokened.reduce((n, run) => n + (run.tokens?.output ?? 0), 0) } }
+        : {},
+      ...error !== undefined ? { error } : {},
+    };
+    await this.store.writeStepRun(runId, final);
+    if (error === undefined) {
+      this.events.publish({ runId, type: 'StepFinished', path: final.path, durationMs, outputs: {}, ...final.costUsd !== undefined ? { costUsd: final.costUsd } : {} });
+    } else {
+      this.events.publish({ runId, type: 'StepFailed', path: final.path, error, durationMs });
+    }
+    return final;
+  }
+}
+
+/** A stack's outputs after it: each sub-step output name → the list of its paths across slices. */
+function aggregate(stack: DeepReadonly<StackStep>, slices: readonly SliceOutcome['outputs'][]): NodeOutputs {
+  const lists: Record<string, string[]> = {};
+  for (const slice of slices) {
+    for (const sub of stack.steps) {
+      for (const [name, path] of Object.entries(slice[sub.id] ?? {})) {
+        (lists[name] ??= []).push(path);
+      }
+    }
+  }
+  return lists;
+}

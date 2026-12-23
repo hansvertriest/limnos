@@ -1,9 +1,9 @@
 /**
  * @mechanic pipeline-runner
  * @responsibility Own a run from creation to its final status: walk the steps in order, stop on failure, stop after `to`, and skip reused nodes.
- * @hides A service. Hides run creation (store, snapshot, workspace, journal), dispatching each top-level step to step-runner (stacks fail as not supported until stack-runner lands), the growing execution scope, run status transitions, skipped nodes and totals. Applying a rerun plan arrives with rerun-planner.
+ * @hides A service. Hides run creation (store, snapshot, workspace, journal), dispatching each top-level step to step-runner or stack-runner, the growing execution scope, run status transitions, skipped nodes and totals. Applying a rerun plan arrives with rerun-planner.
  * @interface create(pipeline, bound request, { to }) → a prepared run (run id) whose execute() walks it and resolves to the final run. Creation and execution are split so a client can subscribe before the first event.
- * @dependsOn step-runner, run-workspace, run-store, event-bus, event-journal, execution-scope, run, input-binder, step-path-codec
+ * @dependsOn step-runner, stack-runner, run-workspace, run-store, event-bus, event-journal, execution-scope, run, input-binder, step-path-codec
  * @rejected Making reruns a separate runner: two walkers that drift. A rerun is a normal run with a plan of reused nodes.
  */
 import type { EventPublisher } from '../events/event-bus.js';
@@ -18,6 +18,7 @@ import type { StepRun } from '../run/step-run.js';
 import type { RunStore } from '../store/run-store.js';
 import { stepPathCodec } from '../step-path/step-path-codec.js';
 import type { RunWorkspace, RunWorkspaceFactory } from '../workspace/run-workspace.js';
+import type { StackRunner } from './stack-runner.js';
 import type { StepRunner } from './step-runner.js';
 
 export interface RunOptions {
@@ -39,6 +40,7 @@ export class PipelineRunner {
     private readonly journal: EventJournal,
     private readonly workspaces: RunWorkspaceFactory,
     private readonly steps: StepRunner,
+    private readonly stacks: Pick<StackRunner, 'run'>,
     private readonly projectRoot: string,
     private readonly now: () => Date = () => new Date(),
   ) {}
@@ -97,14 +99,14 @@ export class PipelineRunner {
         if (step === undefined) {
           break;
         }
-        const stepRun = step.kind === 'stack'
-          ? await this.unsupportedStack(runId, pending[next])
-          : await this.steps.run({ step, node: { step: step.id }, scope, workspace, pipeline, order: next });
+        const { stepRun, outputs } = step.kind === 'stack'
+          ? await this.stacks.run({ stack: step, scope, workspace, pipeline, order: next })
+          : await this.steps.run({ step, node: { step: step.id }, scope, workspace, pipeline, order: next }).then(r => ({ stepRun: r, outputs: r.outputs }));
         run = addTotals(run, stepRun);
         if (stepRun.status !== 'succeeded') {
           failure = { error: stepRun.error ?? 'the step failed', path: stepRun.path };
         }
-        scope = withOutputs(scope, step.id, stepRun.outputs);
+        scope = withOutputs(scope, step.id, outputs);
         if (step.id === options.to) {
           next++;
           break;
@@ -119,17 +121,6 @@ export class PipelineRunner {
     } finally {
       detach();
     }
-  }
-
-  /** Stacks need the stack-runner (build step 3); until then a stack fails clearly. */
-  private async unsupportedStack(runId: string, pending: StepRun | undefined): Promise<StepRun> {
-    const path = pending?.path ?? '';
-    const at = this.now().toISOString();
-    const error = 'foreach stacks are not supported yet (they arrive in build step 3)';
-    const failed: StepRun = { path, kind: 'stack', status: 'failed', order: pending?.order ?? 0, startedAt: at, finishedAt: at, durationMs: 0, outputs: {}, commits: {}, error };
-    await this.store.writeStepRun(runId, failed);
-    this.events.publish({ runId, type: 'StepFailed', path, error, durationMs: 0 });
-    return failed;
   }
 
   /** Writes the final status, then publishes it (r8). */

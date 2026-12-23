@@ -1,0 +1,160 @@
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import type { EngineEvent } from '../events/engine-event.js';
+import { EventBus } from '../events/event-bus.js';
+import type { ExecutionScope } from '../execution/execution-scope.js';
+import type { StepRun } from '../run/step-run.js';
+import type { CommandStep, StackStep } from '../schema/pipeline-schema.js';
+import { RunStore } from '../store/run-store.js';
+import { stepPathCodec } from '../step-path/step-path-codec.js';
+import type { NodePath } from '../step-path/step-path.js';
+import type { CommitOutcome, CommitPolicy, RunWorkspace } from '../workspace/run-workspace.js';
+import { StackRunner } from './stack-runner.js';
+import type { NodeRequest } from './step-runner.js';
+
+let dir: string;
+let store: RunStore;
+let runId: string;
+let events: EngineEvent[];
+let bus: EventBus;
+let requests: NodeRequest[];
+let commits: { node: string; allowed: readonly string[] | undefined }[];
+let opened: { key: string; repos: readonly string[] | undefined }[];
+
+const slices = [
+  { id: 'model', title: 'Model', description: 'm', repos: ['a'] },
+  { id: 'api', title: 'API', description: 'a' },
+  { id: 'ui', title: 'UI', description: 'u', repos: ['b'] },
+];
+
+const sub = (id: string): CommandStep => ({ kind: 'command', id, run: 'x', cwd: 'workspace', outputs: [], git: { commit: 'auto' }, onFailure: 'stop' });
+const stack: StackStep = { kind: 'stack', id: 'build', foreach: { slices: { step: 'slice', output: 'slices' } }, steps: [sub('implement'), sub('verify')], onFailure: 'stop' };
+
+beforeEach(async () => {
+  dir = await mkdtemp(join(tmpdir(), 'limnos-stack-'));
+  store = new RunStore(join(dir, 'runs'));
+  runId = await store.createRun();
+  bus = new EventBus();
+  events = [];
+  requests = [];
+  commits = [];
+  opened = [];
+  bus.subscribe(event => events.push(event));
+});
+
+afterEach(async () => {
+  await rm(dir, { recursive: true, force: true });
+});
+
+/** A step runner that records each request, "commits" through the given workspace and fails `failAt`. */
+function fakeSteps(failAt?: string) {
+  return {
+    async run(request: NodeRequest): Promise<StepRun> {
+      requests.push(request);
+      const path = stepPathCodec.format(request.node, 'storage');
+      await request.workspace.commitStep(request.node, 'auto');
+      const ok = path !== failAt;
+      const stepRun: StepRun = {
+        path, kind: 'command', status: ok ? 'succeeded' : 'failed', order: request.order, costUsd: 0.5, tokens: { input: 1, output: 2 },
+        outputs: ok ? { summary: `/${path}/summary.md` } : {}, commits: {}, ...ok ? {} : { error: 'boom' },
+      };
+      await store.writeStepRun(runId, stepRun);
+      return stepRun;
+    },
+  };
+}
+
+const workspace: Pick<RunWorkspace, 'openSlice' | 'commitStep'> = {
+  openSlice: (node, repos) => {
+    const key = stepPathCodec.sliceKey(node.slice);
+    opened.push({ key, repos });
+    return Promise.resolve({ branch: `limnos/r/${key}`, repos: repos ?? ['a', 'b'] });
+  },
+  commitStep: (node: NodePath, _policy: CommitPolicy, allowed?: readonly string[]): Promise<CommitOutcome> => {
+    commits.push({ node: stepPathCodec.format(node, 'storage'), allowed });
+    return Promise.resolve({ ok: true, commits: {} });
+  },
+};
+
+async function scope(list: unknown = { slices }): Promise<ExecutionScope> {
+  const file = await store.writeOutputFile(runId, 'slice', 'slices.json', JSON.stringify(list));
+  return { runId, workspace: '/ws', repos: {}, inputs: {}, outputs: { slice: { slices: file } }, outputDir: '' };
+}
+
+function run(steps = fakeSteps(), list?: unknown) {
+  return scope(list).then(s => new StackRunner(steps, store, bus).run({ stack, scope: s, workspace, pipeline: { defaults: { permissionMode: 'acceptEdits' } }, order: 2 }));
+}
+
+describe('StackRunner', () => {
+  it('runs every sub-step once per slice, in order, each slice on its own branch', async () => {
+    const { stepRun, outputs } = await run();
+    expect(stepRun).toMatchObject({ path: 'build', kind: 'stack', status: 'succeeded', order: 2, costUsd: 3, tokens: { input: 6, output: 12 } });
+    expect(requests.map(r => stepPathCodec.format(r.node, 'storage'))).toEqual([
+      'build/01-model/implement', 'build/01-model/verify', 'build/02-api/implement', 'build/02-api/verify', 'build/03-ui/implement', 'build/03-ui/verify',
+    ]);
+    expect(opened).toEqual([{ key: '01-model', repos: ['a'] }, { key: '02-api', repos: undefined }, { key: '03-ui', repos: ['b'] }]);
+    // Commits are restricted to the repos each slice applies to.
+    expect(commits.map(c => `${c.node} ${c.allowed?.join(',') ?? ''}`)).toEqual([
+      'build/01-model/implement a', 'build/01-model/verify a', 'build/02-api/implement a,b', 'build/02-api/verify a,b', 'build/03-ui/implement b', 'build/03-ui/verify b',
+    ]);
+    // The stack exposes each output as the list across slices.
+    expect(outputs['summary']).toEqual(requests.map(r => `/${stepPathCodec.format(r.node, 'storage')}/summary.md`));
+  });
+
+  it('gives each node the slice, its branch, the slice list and the earlier slices\' outputs', async () => {
+    await run();
+    const verify = requests[3];
+    expect(verify?.scope.slice).toMatchObject({
+      slice: slices[1], position: { index: 2, total: 3, id: 'api' }, branch: 'limnos/r/02-api', slicesFile: join(store.runDir(runId), 'steps/slice/out/slices.json'),
+      previous: [{ implement: { summary: '/build/01-model/implement/summary.md' }, verify: { summary: '/build/01-model/verify/summary.md' } }],
+    });
+    // A later sub-step sees the earlier sub-steps of its own slice.
+    expect(verify?.scope.outputs['implement']).toEqual({ summary: '/build/02-api/implement/summary.md' });
+    expect(requests[2]?.scope.outputs['implement']).toBeUndefined();
+  });
+
+  it('sorts the sub-nodes between the stack and the next step', async () => {
+    await run();
+    const nodes = await store.readStepRuns(runId);
+    expect(nodes.map(n => n.path)).toEqual(['build', ...requests.map(r => stepPathCodec.format(r.node, 'storage'))]);
+    expect(nodes.every(n => n.order >= 2 && n.order < 3)).toBe(true);
+  });
+
+  it('stops at the first failed node and skips the rest of the stack', async () => {
+    const { stepRun, outputs } = await run(fakeSteps('build/02-api/implement'));
+    expect(stepRun).toMatchObject({ status: 'failed', error: 'slice 02-api: implement: boom' });
+    expect(outputs).toEqual({});
+    const statuses = (await store.readStepRuns(runId)).map(n => `${n.path} ${n.status}`);
+    expect(statuses).toEqual([
+      'build failed',
+      'build/01-model/implement succeeded', 'build/01-model/verify succeeded',
+      'build/02-api/implement failed', 'build/02-api/verify skipped',
+      'build/03-ui/implement skipped', 'build/03-ui/verify skipped',
+    ]);
+    const sliceEvents = events.filter(e => e.type.startsWith('Slice') || ('path' in e && e.path === 'build')).map(e => `${e.type} ${'path' in e ? e.path ?? '' : ''}`);
+    expect(sliceEvents).toEqual([
+      'StepStarted build', 'SliceStarted build/01-model', 'SliceFinished build/01-model', 'SliceStarted build/02-api', 'SliceFailed build/02-api', 'StepFailed build',
+    ]);
+  });
+
+  it('fails clearly when the slice list is missing or invalid', async () => {
+    const { stepRun } = await run(fakeSteps(), { slices: [] });
+    expect(stepRun.status).toBe('failed');
+    expect(stepRun.error).toMatch(/^foreach: invalid slice list/);
+    expect(requests).toEqual([]);
+  });
+
+  it('writes the stack status before publishing its events (r8)', async () => {
+    const seen: string[] = [];
+    bus.subscribe(event => {
+      if (event.type === 'StepStarted' || event.type === 'StepFinished') {
+        void store.readStepRun(runId, 'build').then(s => seen.push(`${event.type}:${s?.status}`));
+      }
+    });
+    await run();
+    await new Promise(resolve => setTimeout(resolve, 20));
+    expect(seen.filter(s => s.startsWith('StepStarted:running') || s.startsWith('StepFinished:succeeded'))).toEqual(['StepStarted:running', 'StepFinished:succeeded']);
+  });
+});

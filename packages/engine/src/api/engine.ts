@@ -3,7 +3,7 @@
  * @responsibility Be the engine's whole public surface: one facade object plus the exported types.
  * @hides A Facade and composition root (Factory: `createEngine(config)`). Hides every internal class and how they're wired; nothing else is exported from the package except step-path-codec and the entity types.
  * @interface createEngine(engine-config) → Engine { loadPipeline(path) → pipeline | validation-error[]; startRun(run-request) → RunHandle | validation-error[]; listRuns(filter) → summaries; getRun(id) → run + step-runs; getStep(id, step-path) → step-run; readOutput(id, step-path, name); readTranscript(id, step-path); getRefs(id, repo?); subscribe(listener, filter) }. RunHandle { runId, subscribe(listener), done → run }. Request errors come back as validation errors before a run is created. rerun arrives with rerun-planner.
- * @dependsOn pipeline-loader, pipeline-validator, template-engine, input-binder, pipeline-runner, step-runner, run-workspace, run-store, event-bus, event-journal, git-client, step-executor, agent-step-executor, command-step-executor, context-resolver, output-collector, fingerprinter, step-path-codec, engine-config, pipeline, run, step-run, refs, engine-event, validation-error, run-request, step-path
+ * @dependsOn pipeline-loader, pipeline-validator, template-engine, input-binder, pipeline-runner, step-runner, stack-runner, run-workspace, run-store, event-bus, event-journal, git-client, step-executor, agent-step-executor, command-step-executor, context-resolver, output-collector, fingerprinter, step-path-codec, engine-config, pipeline, run, step-run, refs, engine-event, validation-error, run-request, step-path
  * @rejected Exporting the classes for clients to compose: every client then depends on internals and can't survive a refactor.
  * @invariant Returns plain data or handles, never formatted text.
  * @invariant In-process only in v1; a server can wrap it later without changing it.
@@ -29,6 +29,7 @@ import type { RunRequest } from '../run/run-request.js';
 import type { Run, RunDetails, RunSummary } from '../run/run.js';
 import type { StepRun } from '../run/step-run.js';
 import { PipelineRunner } from '../runner/pipeline-runner.js';
+import { StackRunner } from '../runner/stack-runner.js';
 import { StepRunner } from '../runner/step-runner.js';
 import { RunStore } from '../store/run-store.js';
 import type { RunFilter, TranscriptEntry } from '../store/run-store.js';
@@ -221,6 +222,6 @@ export function createEngine(config: EngineConfig): Engine {
   const store = new RunStore(config.runsDir, now);
   const executors = new ExecutorRegistry({ agent: new AgentStepExecutor(), command: new CommandStepExecutor(), ...overrides.executors });
   const steps = new StepRunner(executors, new ContextResolver(store), templates, new OutputCollector(store), new Fingerprinter(templates), store, bus, now);
-  const runner = new PipelineRunner(store, bus, new EventJournal(bus, store), new RunWorkspaceFactory(git, bus), steps, config.projectRoot, now);
+  const runner = new PipelineRunner(store, bus, new EventJournal(bus, store), new RunWorkspaceFactory(git, bus), steps, new StackRunner(steps, store, bus, now), config.projectRoot, now);
   return new LimnosEngine(loader, new InputBinder(fileSystem, git, config.projectRoot), runner, store, bus);
 }
