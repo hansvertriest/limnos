@@ -130,7 +130,7 @@ describe('rerun from a point', () => {
     expect(reused).toEqual(['prepare', 'slice', 'build/01-model/implement', 'build/01-model/check'].map(p => `${p} ${parent.id}`));
     expect(events[0]).toMatchObject({ type: 'RunStarted', parent: parent.id, from: 'build:02' });
     expect(events.filter(e => e.type === 'SliceStarted').map(e => e.type === 'SliceStarted' && e.path)).toEqual(['build/02-api', 'build/03-ui']);
-    expect((await engine.listRuns())[0]).toMatchObject({ id: run.id, parent: parent.id });
+    expect((await engine.listRuns()).find(summary => summary.id === run.id)).toMatchObject({ parent: parent.id });
   });
 
   it('--from the first step after the stack reuses the whole stack and runs on the top of each stack', async () => {

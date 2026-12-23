@@ -150,7 +150,8 @@ export class TextFormatter implements OutputFormatter {
       step.exitCode !== undefined ? `exit ${step.exitCode}` : undefined,
       ...agentFacts(step),
     ].filter(fact => fact !== undefined);
-    const lines = [`${indent}${MARK[step.status]} ${step.path}  ${step.kind}  ${step.status}${facts.length > 0 ? `  ${facts.join('  ')}` : ''}`];
+    const status = step.status === 'reused' && step.reusedFrom !== undefined ? `reused from ${step.reusedFrom}` : step.status;
+    const lines = [`${indent}${MARK[step.status]} ${step.path}  ${step.kind}  ${status}${facts.length > 0 ? `  ${facts.join('  ')}` : ''}`];
     if (step.error !== undefined) {
       lines.push(`${indent}    error: ${step.error}`);
     }
@@ -251,6 +252,9 @@ function sliceStatus(nodes: readonly StepRun[]): StepRun['status'] {
   }
   if (all('skipped')) {
     return 'skipped';
+  }
+  if (all('reused')) {
+    return 'reused';
   }
   return all('succeeded', 'reused') ? 'succeeded' : 'pending';
 }

@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { CliApp, EXIT_FAILED, EXIT_OK, EXIT_USAGE } from '../cli-app.js';
 import { ListCommand } from './list-command.js';
+import { RerunCommand } from './rerun-command.js';
 import { RunCommand } from './run-command.js';
 import { ShowCommand } from './show-command.js';
 
@@ -108,7 +109,7 @@ describe('limnos run and show with a foreach stack', () => {
   /** The CLI on an engine whose agent steps (the slicer) write a fixed slice list. */
   async function stackCli(...argv: string[]): Promise<{ code: number; out: string }> {
     let out = '';
-    const app = new CliApp([new RunCommand(), new ShowCommand()], {
+    const app = new CliApp([new RunCommand(), new RerunCommand(), new ListCommand(), new ShowCommand()], {
       cwd: root,
       out: t => (out += `${t}\n`),
       err: t => (out += `${t}\n`),
@@ -154,5 +155,38 @@ describe('limnos run and show with a foreach stack', () => {
     expect(one.out).toContain(`--- note  runs/${id}/steps/build/02-api/implement/out/note.txt\n2 limnos/${id}/02-api`);
     expect((await stackCli('show', id, '--step', 'build:05')).code).toBe(EXIT_FAILED);
   });
-});
 
+  it('reruns from a slice: reused steps, the parent and the point in progress, show and list', async () => {
+    await copyFile(stackFixture, join(root, 'pipelines/stack-demo.yaml'));
+    const parent = /run (\S+)/.exec((await stackCli('run', 'pipelines/stack-demo.yaml', '--repo', 'a=a', '--repo', 'b=b')).out)?.[1] ?? '';
+    const rerun = await stackCli('rerun', parent, '--from', 'build:02');
+    expect(rerun.code).toBe(EXIT_OK);
+    const id = /run (\S+)/.exec(rerun.out)?.[1] ?? '';
+    expect(id).not.toBe(parent);
+    expect(rerun.out).toContain(`  rerun of ${parent} from build:02`);
+    expect(rerun.out).toContain(`  = prepare reused from ${parent}`);
+    expect(rerun.out).toContain(`      = build/01-model/implement reused from ${parent}`);
+    expect(rerun.out).toContain('  ▸ build/02-api  API');
+    expect(rerun.out).not.toContain('build/01-model  Model');
+
+    const show = await stackCli('show', id);
+    expect(show.out).toContain(`  rerun of ${parent} from build:02`);
+    expect(show.out).toContain(`    = build/01-model  slice  reused\n      = build/01-model/implement  command  reused from ${parent}`);
+    expect(show.out).toContain('    ✓ build/02-api  slice  succeeded');
+    const list = await stackCli('list');
+    expect(list.out.split('\n').find(line => line.startsWith(id))).toContain(parent);
+  });
+
+  it('refuses a rerun without --from, with a bad point or with an unknown slice', async () => {
+    await copyFile(stackFixture, join(root, 'pipelines/stack-demo.yaml'));
+    const parent = /run (\S+)/.exec((await stackCli('run', 'pipelines/stack-demo.yaml', '--repo', 'a=a', '--repo', 'b=b')).out)?.[1] ?? '';
+    const missing = await stackCli('rerun', parent);
+    expect(missing).toMatchObject({ code: EXIT_USAGE });
+    expect(missing.out).toContain('limnos rerun: --from is required');
+    expect((await stackCli('rerun', parent, '--from', 'build:')).code).toBe(EXIT_USAGE);
+    const unknown = await stackCli('rerun', parent, '--from', 'build:07');
+    expect(unknown.code).toBe(EXIT_FAILED);
+    expect(unknown.out).toContain(`FAILED  rerun of ${parent}  the run was not started`);
+    expect(unknown.out).toContain('no slice index 7 in a list of 2');
+  });
+});

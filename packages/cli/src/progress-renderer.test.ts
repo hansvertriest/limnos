@@ -82,4 +82,30 @@ describe('ProgressRenderer', () => {
   it('formats durations', () => {
     expect([seconds(450), seconds(65_000), seconds(7_200_000)]).toEqual(['0.5s', '1m05s', '2.0h']);
   });
+
+  it('shows a rerun\'s parent and point, reused nodes dimmed and which components of a reused step changed', () => {
+    const rerun: EngineEvent[] = [
+      { ...base, seq: 1, type: 'RunStarted', pipeline: 'demo', repos: ['a'], parent: 'r0', from: 'build:02' },
+      { ...base, seq: 2, type: 'StepReused', path: 'scope', from: 'r0' },
+      { ...base, seq: 3, type: 'Warning', path: 'scope', message: 'reused step `scope` changed since run r0: instructions, context', changed: ['instructions', 'context'] },
+    ];
+    const renderRerun = (color: boolean): string[] => {
+      const lines: string[] = [];
+      new ProgressRenderer(line => lines.push(line), color).attach({
+        subscribe(listener: EventListener) {
+          rerun.forEach(listener);
+          return () => undefined;
+        },
+      }, 'default');
+      return lines;
+    };
+    expect(renderRerun(false)).toEqual([
+      'run r1  demo  repos a',
+      '  rerun of r0 from build:02',
+      '  = scope reused from r0',
+      '  ! reused step `scope` changed since run r0: instructions, context',
+      '    changed: instructions, context; its outputs are reused as they are',
+    ]);
+    expect(renderRerun(true)[2]).toBe('  \u001b[2m= scope reused from r0\u001b[0m');
+  });
 });

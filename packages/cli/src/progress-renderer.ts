@@ -1,7 +1,7 @@
 /**
  * @mechanic progress-renderer
  * @responsibility Render a live run's events as terminal progress.
- * @hides An Observer on a RunHandle. Hides TTY colours, indentation by step-path, quiet/default/verbose levels (verbose streams command output and agent messages) and the final line.
+ * @hides An Observer on a RunHandle. Hides TTY colours, indentation by step-path, quiet/default/verbose levels (verbose streams command output and agent messages), reused nodes dimmed and changed-step warnings with their components, and the final line.
  * @interface attach(RunHandle, level) → detach.
  * @dependsOn engine-api, engine-event, step-path-codec
  * @rejected Printing from inside the engine: rejected by the engine ↔ client contract.
@@ -33,7 +33,10 @@ export class ProgressRenderer {
     const quiet = level === 'quiet';
     switch (event.type) {
       case 'RunStarted':
-        return quiet ? [] : [`${this.paint('bold', `run ${event.runId}`)}  ${event.pipeline}  ${this.paint('dim', `repos ${event.repos.join(', ')}`)}`];
+        return quiet ? [] : [
+          `${this.paint('bold', `run ${event.runId}`)}  ${event.pipeline}  ${this.paint('dim', `repos ${event.repos.join(', ')}`)}`,
+          ...event.parent !== undefined ? [`  ${this.paint('dim', `rerun of ${event.parent} from ${event.from ?? '?'}`)}`] : [],
+        ];
       case 'RunFinished':
         return [`${this.paint('green', '✓')} run ${event.runId} succeeded in ${seconds(event.durationMs)}`];
       case 'RunFailed':
@@ -57,7 +60,10 @@ export class ProgressRenderer {
       case 'Committed':
         return quiet ? [] : [`${this.indent(event.path)}  ${this.paint('dim', `↳ ${event.repo}  ${short(event.sha)}  ${event.message.split('\n')[0] ?? ''}`)}`];
       case 'Warning':
-        return [`${this.indent(event.path)}${this.paint('yellow', '!')} ${event.message}`];
+        return [
+          `${this.indent(event.path)}${this.paint('yellow', '!')} ${event.message}`,
+          ...event.changed !== undefined ? [`${this.indent(event.path)}  ${this.paint('dim', `changed: ${event.changed.join(', ')}; its outputs are reused as they are`)}`] : [],
+        ];
       case 'Log':
         return level === 'verbose' ? this.stream(event.path, event.text) : [];
       case 'Message':
