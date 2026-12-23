@@ -49,6 +49,18 @@ describe('pipeline schema', () => {
     ]);
   });
 
+  it('rejects repo paths that reach outside the worktree', () => {
+    const result = draft([{
+      id: 'plan', kind: 'agent', prompt: 'Plan.',
+      context: [{ repo: 'app', paths: '../secrets/**' }, { repo: 'app', paths: ['src/**', '/etc/*'] }, { repo: 'app', paths: 'src/../../x' }],
+    }]);
+    expect(errorsOf(result).map(e => e.path)).toEqual([
+      'steps[0].context[0].paths',
+      'steps[0].context[1].paths[1]',
+      'steps[0].context[2].paths',
+    ]);
+  });
+
   it('rejects the keys v1 leaves out, timeout included', () => {
     const result = draft([{ id: 'plan', kind: 'agent', prompt: 'Plan.', timeout: 60, retries: 1, when: 'x', checks: [] }], { budget: 5, mcpServers: {} });
     expect(errorsOf(result)).toEqual(expect.arrayContaining([

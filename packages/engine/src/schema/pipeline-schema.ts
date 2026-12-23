@@ -63,9 +63,15 @@ const stepSourceSchema = z.strictObject({ step: kebabCase('A step id'), output: 
   .transform(s => ({ source: 'step' as const, ...s }));
 const fileSourceSchema = z.strictObject({ file: nonEmpty })
   .transform(s => ({ source: 'file' as const, ...s }));
+/** A relative path with no `..` segment, so it can't reach outside the folder it is relative to. */
+function insidePath(message: string): z.ZodType<string> {
+  return nonEmpty.refine(path => !path.startsWith('/') && !/^[a-zA-Z]:/.test(path) && !path.split(/[\\/]/).includes('..'), message);
+}
+
+const repoPathSchema = insidePath('must be a glob inside the repo\'s worktree (relative, no `..`)');
 const repoSourceSchema = z.strictObject({
   repo: kebabCase('A repo name'),
-  paths: z.union([nonEmpty, z.array(nonEmpty).min(1)]).transform(p => typeof p === 'string' ? [p] : p),
+  paths: z.union([repoPathSchema, z.array(repoPathSchema).min(1)]).transform(p => typeof p === 'string' ? [p] : p),
 }).transform(s => ({ source: 'repo' as const, ...s }));
 const sliceSourceSchema = z.strictObject({
   slice: z.enum(['current', 'previous']),
@@ -109,10 +115,7 @@ const contextSourceSchema = oneOf<[
 
 // ---- outputs ---------------------------------------------------------------------------------
 
-const outputFileSchema = nonEmpty.refine(
-  file => !file.startsWith('/') && !file.split(/[\\/]/).includes('..'),
-  'must be a path inside the step\'s output dir (relative, no `..`)',
-);
+const outputFileSchema = insidePath('must be a path inside the step\'s output dir (relative, no `..`)');
 
 const outputSpecSchema = z.strictObject({
   name: kebabCase('An output name'),

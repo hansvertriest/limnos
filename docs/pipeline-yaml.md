@@ -96,7 +96,7 @@ never inlined; within a source, paths are sorted.
 | `{ input: <name> }` | A file input's copy; a text input written to `context/input-<name>.txt` |
 | `{ step: <id>, output: <name> }` | That output of an earlier step; without `output`, all its outputs. A stack's output gives one path per slice |
 | `{ file: <path> }` | A file from the pipeline (read from the run's snapshot) |
-| `{ repo: <name>, paths: <glob or list> }` | Matching files in the repo's worktree (`.git` excluded) |
+| `{ repo: <name>, paths: <glob or list> }` | Matching files in the repo's worktree (`.git` excluded); globs are relative, no `..` |
 | `slice: current` | Stack only: `context/slice.json`, the slice plus `index`, `total`, `key`, `branch` |
 | `{ slice: previous, output: <name> }` | Stack only: this sub-step's output in every earlier slice |
 | `slices: all` | Stack only: the slice list file |
