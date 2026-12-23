@@ -1,0 +1,44 @@
+# A stack over two repos whose sub-steps are commands, used by the stack integration tests.
+# The slicer is an agent step (only agents may output `type: slices`); tests fake it.
+name: stack-demo
+description: Slices work, writes each slice's file in the repos it lists, then reports on the top of the stack.
+inputs:
+  a: { type: git, base: main }
+  b: { type: git, base: main }
+steps:
+  - id: prepare
+    kind: command
+    cwd: a
+    run: echo base > base.txt
+
+  - id: slice
+    kind: agent
+    prompt: Slice the work.
+    git: { commit: none }
+    outputs:
+      - { name: slices, file: slices.json, type: slices }
+
+  - id: build
+    foreach:
+      slices: { step: slice, output: slices }
+    steps:
+      - id: implement
+        kind: command
+        run: >-
+          for repo in $(echo "{{slice.repos}}" | tr ',' ' '); do echo "{{slice.title}}" > "$repo/{{slice.id}}.txt"; done
+          && echo "{{slice.index}} {{slice.branch}}" > "{{outputDir}}/note.txt"
+        outputs:
+          - { name: note, file: note.txt }
+      - id: check
+        kind: command
+        git: { commit: none }
+        run: test -f {{steps.implement.outputs.note}}
+
+  - id: report
+    kind: command
+    git: { commit: none }
+    cwd: output
+    run: ls {{repos.a.path}} {{repos.b.path}} > tree.txt && cat {{steps.build.outputs.note}} > notes.txt
+    outputs:
+      - { name: tree, file: tree.txt }
+      - { name: notes, file: notes.txt }
