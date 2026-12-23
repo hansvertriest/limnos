@@ -6,7 +6,7 @@ import type { Command, CommandArgs, CommandContext } from '../cli-app.js';
 /** `limnos show <run-id>`: the run's node tree and branches, or one step's outputs or transcript. */
 export class ShowCommand implements Command {
   public readonly name = 'show';
-  public readonly usage = 'show <run-id> [--step <id>[:<slice>]] [--repo <name>] [--transcript] [--json]';
+  public readonly usage = 'show <run-id> [--step <id>[:<slice>[/<sub-step>]]] [--repo <name>] [--transcript] [--json]';
   public readonly summary = 'Show a run, or one step\'s outputs or transcript';
   public readonly options = {
     step: { type: 'string' },
@@ -30,6 +30,9 @@ export class ShowCommand implements Command {
         out(`limnos show: ${parsed.errors.map(e => e.message).join('; ')}`);
         return EXIT_USAGE;
       }
+      if (parsed.value.slice !== undefined && parsed.value.subStep === undefined) {
+        return this.showSlice(runId, parsed.value, transcript, context);
+      }
       return this.showStep(runId, parsed.value, transcript, context);
     }
     const details = await engine.getRun(runId);
@@ -39,6 +42,22 @@ export class ShowCommand implements Command {
     }
     const repo = args.values['repo'];
     out(formatter.run(details, await engine.getRefs(runId), typeof repo === 'string' ? repo : undefined));
+    return EXIT_OK;
+  }
+
+  /** `--step build:02`: the slice's sub-steps. */
+  private async showSlice(runId: string, path: StepPath, transcript: boolean, { engine, formatter, out }: CommandContext): Promise<number> {
+    const name = stepPathCodec.format(path, 'user');
+    if (transcript) {
+      out(`limnos show: --transcript needs one sub-step, e.g. \`${name}/<sub-step>\``);
+      return EXIT_USAGE;
+    }
+    const nodes = await engine.getNodes(runId, path);
+    if (nodes.length === 0) {
+      out(`limnos show: run \`${runId}\` has no slice \`${name}\``);
+      return EXIT_FAILED;
+    }
+    out(formatter.nodes(nodes));
     return EXIT_OK;
   }
 

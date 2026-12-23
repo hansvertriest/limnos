@@ -2,7 +2,7 @@
  * @mechanic engine-api
  * @responsibility Be the engine's whole public surface: one facade object plus the exported types.
  * @hides A Facade and composition root (Factory: `createEngine(config)`). Hides every internal class and how they're wired; nothing else is exported from the package except step-path-codec and the entity types.
- * @interface createEngine(engine-config) → Engine { loadPipeline(path) → pipeline | validation-error[]; startRun(run-request) → RunHandle | validation-error[]; listRuns(filter) → summaries; getRun(id) → run + step-runs; getStep(id, step-path) → step-run; readOutput(id, step-path, name); readTranscript(id, step-path); getRefs(id, repo?); subscribe(listener, filter) }. RunHandle { runId, subscribe(listener), done → run }. Request errors come back as validation errors before a run is created. rerun arrives with rerun-planner.
+ * @interface createEngine(engine-config) → Engine { loadPipeline(path) → pipeline | validation-error[]; startRun(run-request) → RunHandle | validation-error[]; listRuns(filter) → summaries; getRun(id) → run + step-runs; getStep(id, step-path) → step-run; getNodes(id, step-path) → the step-runs at or under it; readOutput(id, step-path, name); readTranscript(id, step-path); getRefs(id, repo?); subscribe(listener, filter) }. RunHandle { runId, subscribe(listener), done → run }. Request errors come back as validation errors before a run is created. rerun arrives with rerun-planner.
  * @dependsOn pipeline-loader, pipeline-validator, template-engine, input-binder, pipeline-runner, step-runner, stack-runner, run-workspace, run-store, event-bus, event-journal, git-client, step-executor, agent-step-executor, command-step-executor, context-resolver, output-collector, fingerprinter, step-path-codec, engine-config, pipeline, run, step-run, refs, engine-event, validation-error, run-request, step-path
  * @rejected Exporting the classes for clients to compose: every client then depends on internals and can't survive a refactor.
  * @invariant Returns plain data or handles, never formatted text.
@@ -72,6 +72,11 @@ export interface Engine {
   getRun(runId: string): Promise<RunDetails | undefined>;
   /** The state of one node, named by a user step-path (`build:02/implement`), or undefined. */
   getStep(runId: string, step: StepPath): Promise<StepRun | undefined>;
+  /**
+   * Every node at or under a user step-path, in run order: a stack and its sub-nodes, one slice's
+   * sub-nodes (`build:02`), or a single node. Empty when nothing matches.
+   */
+  getNodes(runId: string, step: StepPath): Promise<StepRun[]>;
   /** The contents of a node's output, or undefined. */
   readOutput(runId: string, step: StepPath, name: string): Promise<string | undefined>;
   /** A node's transcript (a command's stdout/stderr as log entries), or undefined. */
@@ -169,6 +174,11 @@ class LimnosEngine implements Engine {
     return this.findNode(runId, step);
   }
 
+  public async getNodes(runId: string, step: StepPath): Promise<StepRun[]> {
+    const nodes = await this.store.readStepRuns(runId);
+    return nodes.filter(node => matches(node, step, 'under'));
+  }
+
   public async readOutput(runId: string, step: StepPath, name: string): Promise<string | undefined> {
     const node = await this.findNode(runId, step);
     return node === undefined ? undefined : this.store.readNodeOutput(runId, node, name);
@@ -193,19 +203,25 @@ class LimnosEngine implements Engine {
   /** The node a user step-path names: a top-level step, or a slice's sub-step matched by index or id. */
   private async findNode(runId: string, step: StepPath): Promise<StepRun | undefined> {
     const nodes = await this.store.readStepRuns(runId);
-    return nodes.find(node => {
-      const parsed = stepPathCodec.parseStorage(node.path);
-      if (!parsed.ok || parsed.value.step !== step.step || parsed.value.subStep !== step.subStep) {
-        return false;
-      }
-      const slice = parsed.value.slice;
-      const wanted = step.slice;
-      if (wanted === undefined || slice === undefined) {
-        return wanted === slice;
-      }
-      return 'index' in wanted ? wanted.index === slice.index : wanted.id === slice.id;
-    });
+    return nodes.find(node => matches(node, step, 'exact'));
   }
+}
+
+/** Whether a node is the one a user step-path names, or (`under`) sits at or below it. */
+function matches(node: StepRun, step: StepPath, mode: 'exact' | 'under'): boolean {
+  const parsed = stepPathCodec.parseStorage(node.path);
+  if (!parsed.ok || parsed.value.step !== step.step) {
+    return false;
+  }
+  const { slice, subStep } = parsed.value;
+  const wanted = step.slice;
+  if (wanted === undefined) {
+    return mode === 'under' || (slice === undefined && subStep === undefined);
+  }
+  if (slice === undefined || !('index' in wanted ? wanted.index === slice.index : wanted.id === slice.id)) {
+    return false;
+  }
+  return step.subStep === undefined ? mode === 'under' || subStep === undefined : step.subStep === subStep;
 }
 
 /** Builds an engine: the only place that wires concrete classes (rule r10). */

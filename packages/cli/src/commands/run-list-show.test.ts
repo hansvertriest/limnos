@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { copyFile, mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createEngine } from '@limnos/engine';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { CliApp, EXIT_FAILED, EXIT_OK, EXIT_USAGE } from '../cli-app.js';
@@ -99,3 +100,59 @@ describe('limnos run, list and show', () => {
     expect((await cli('list')).out).toContain('command-demo');
   });
 });
+
+describe('limnos run and show with a foreach stack', () => {
+  const stackFixture = fileURLToPath(new URL('../../../engine/fixtures/project/pipelines/stack-demo.yaml', import.meta.url));
+  const slices = { slices: [{ id: 'model', title: 'Model', description: '', repos: ['a'] }, { id: 'api', title: 'API', description: '' }] };
+
+  /** The CLI on an engine whose agent steps (the slicer) write a fixed slice list. */
+  async function stackCli(...argv: string[]): Promise<{ code: number; out: string }> {
+    let out = '';
+    const app = new CliApp([new RunCommand(), new ShowCommand()], {
+      cwd: root,
+      out: t => (out += `${t}\n`),
+      err: t => (out += `${t}\n`),
+      createEngine: config => createEngine({
+        ...config,
+        overrides: {
+          executors: {
+            agent: {
+              async execute(invocation) {
+                await writeFile(join(invocation.outputDir, 'slices.json'), JSON.stringify(slices));
+                return { ok: true, finalMessage: 'sliced', durationMs: 1 };
+              },
+            },
+          },
+        },
+      }),
+    });
+    return { code: await app.main(argv), out };
+  }
+
+  it('shows slice headers in progress, the slice tree, slice branches per repo and one slice', async () => {
+    await copyFile(stackFixture, join(root, 'pipelines/stack-demo.yaml'));
+    const run = await stackCli('run', 'pipelines/stack-demo.yaml', '--repo', 'a=a', '--repo', 'b=b');
+    expect(run.code).toBe(EXIT_OK);
+    const id = /run (\S+)/.exec(run.out)?.[1] ?? '';
+    expect(run.out).toContain('  ▸ build/01-model  Model');
+    expect(run.out).toContain(`    branch a  limnos/${id}/01-model @ `);
+
+    const show = await stackCli('show', id);
+    expect(show.out).toContain('    ✓ build/01-model  slice  succeeded\n      ✓ build/01-model/implement  command  succeeded');
+    const sha = (repo: string, key: string) => git(join(root, repo), 'rev-parse', '--short=7', `limnos/${id}/${key}`);
+    expect(show.out).toContain(`    01-model  limnos/${id}/01-model @ ${sha('a', '01-model')}\n    02-api  limnos/${id}/02-api @ ${sha('a', '02-api')}`);
+    expect(show.out).toContain(`    limnos/${id}/run @ ${sha('b', 'run')}  worktree runs/${id}/workspace/b\n    02-api  limnos/${id}/02-api @ ${sha('b', '02-api')}`);
+
+    for (const step of ['build:02', 'build:api']) {
+      const slice = await stackCli('show', id, '--step', step);
+      expect(slice.out.trim().split('\n').filter(line => line.includes('✓')).map(line => line.trim().split('  ')[0])).toEqual([
+        '✓ build/02-api', '✓ build/02-api/implement', '✓ build/02-api/check',
+      ]);
+    }
+    const one = await stackCli('show', id, '--step', 'build:02/implement');
+    expect(one.code).toBe(EXIT_OK);
+    expect(one.out).toContain(`--- note  runs/${id}/steps/build/02-api/implement/out/note.txt\n2 limnos/${id}/02-api`);
+    expect((await stackCli('show', id, '--step', 'build:05')).code).toBe(EXIT_FAILED);
+  });
+});
+

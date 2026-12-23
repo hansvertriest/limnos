@@ -132,6 +132,10 @@ describe('a foreach stack over two repos', () => {
     expect((await engine.getStep(run.id, { step: 'build', slice: { id: 'ui' }, subStep: 'implement' }))?.commits).toEqual({ b: sha(b, '03-ui') });
     expect((await engine.getStep(run.id, { step: 'build', slice: { index: 2 }, subStep: 'implement' }))?.commits).toEqual({ a: sha(a, '02-api'), b: sha(b, '02-api') });
 
+    expect((await engine.getNodes(run.id, { step: 'build', slice: { index: 2 } })).map(n => n.path)).toEqual(['build/02-api/implement', 'build/02-api/check']);
+    expect((await engine.getNodes(run.id, { step: 'build', slice: { id: 'ui' }, subStep: 'check' })).map(n => n.path)).toEqual(['build/03-ui/check']);
+    expect((await engine.getNodes(run.id, { step: 'build' })).length).toBe(7);
+    expect(await engine.getStep(run.id, { step: 'build', slice: { index: 2 } })).toBeUndefined();
     const kinds = events
       .filter(e => e.type !== 'Log' && ('path' in e && e.path !== undefined && e.path.startsWith('build')))
       .map(e => `${e.type} ${'path' in e ? e.path ?? '' : ''}${'repo' in e ? ` ${e.repo}` : ''}`);

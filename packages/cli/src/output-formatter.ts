@@ -3,10 +3,11 @@
  * @responsibility Render the engine's returned data for the terminal or as JSON.
  * @hides Strategy: a text formatter and a JSON formatter (`--json`). Hides tables, the step/slice tree, durations and cost formatting, and validation errors with their YAML paths.
  * @interface format(validation-errors | run summaries | run + step-runs | refs | output) → string.
- * @dependsOn engine-api, pipeline, validation-error, run, step-run, refs
+ * @dependsOn engine-api, pipeline, validation-error, run, step-run, refs, step-path-codec
  * @rejected Formatting inside each command: list and show would format runs differently and --json would be re-implemented five times.
  */
 import { relative } from 'node:path';
+import { stepPathCodec } from '@limnos/engine';
 import type { LoadResult, Pipeline, Refs, RunDetails, RunSummary, StepRun, TranscriptEntry, ValidationError } from '@limnos/engine';
 import { agentFacts, cost, seconds, short } from './progress-renderer.js';
 
@@ -28,6 +29,8 @@ export interface OutputFormatter {
   run(details: RunDetails, refs: Refs | undefined, repo?: string): string;
   /** One node with its outputs. */
   step(step: StepRun, outputs: readonly OutputView[]): string;
+  /** Several nodes, e.g. one slice's sub-steps (`--step build:02`). */
+  nodes(steps: readonly StepRun[]): string;
   transcript(step: StepRun, entries: readonly TranscriptEntry[]): string;
 }
 
@@ -80,16 +83,14 @@ export class TextFormatter implements OutputFormatter {
         lines.push(`  ${name}  ${value.type === 'file' ? this.path(value.path) : JSON.stringify(value.value)}`);
       }
     }
-    lines.push('', 'steps');
-    for (const step of steps) {
-      lines.push(...this.stepLines(step, repo));
-    }
+    lines.push('', 'steps', ...this.tree(steps, repo));
     lines.push('', 'branches');
     for (const binding of Object.values(run.repos).filter(b => repo === undefined || b.name === repo)) {
       const repoRefs = refs?.[binding.name];
       lines.push(`  ${binding.name}  ${binding.path}  (base ${binding.base} @ ${short(binding.baseSha)})`);
       lines.push(`    ${binding.branch} @ ${repoRefs !== undefined ? short(repoRefs.sha) : '-'}  worktree ${this.path(binding.worktree)}`);
-      for (const [key, ref] of Object.entries(repoRefs?.slices ?? {})) {
+      // Slice keys are zero-padded, so sorting them gives stack order.
+      for (const [key, ref] of Object.entries(repoRefs?.slices ?? {}).sort(([x], [y]) => x.localeCompare(y))) {
         lines.push(`    ${key}  ${ref.branch} @ ${short(ref.sha)}`);
       }
     }
@@ -110,6 +111,10 @@ export class TextFormatter implements OutputFormatter {
     return lines.join('\n');
   }
 
+  public nodes(steps: readonly StepRun[]): string {
+    return this.tree(steps).join('\n');
+  }
+
   public transcript(step: StepRun, entries: readonly TranscriptEntry[]): string {
     const lines = [...this.stepLines(step), ...this.tokenLines(step)];
     for (const entry of entries) {
@@ -119,6 +124,23 @@ export class TextFormatter implements OutputFormatter {
       lines.push('', 'no transcript');
     }
     return lines.join('\n');
+  }
+
+  /** Nodes in run order, with a header line where a stack's slice begins. */
+  private tree(steps: readonly StepRun[], repo?: string): string[] {
+    const lines: string[] = [];
+    let current: string | undefined;
+    for (const step of steps) {
+      const parsed = stepPathCodec.parseStorage(step.path);
+      const slice = parsed.ok && parsed.value.slice !== undefined ? stepPathCodec.format({ step: parsed.value.step, slice: parsed.value.slice }, 'storage') : undefined;
+      if (slice !== undefined && slice !== current) {
+        const status = sliceStatus(steps.filter(s => s.path.startsWith(`${slice}/`)));
+        lines.push(`    ${MARK[status]} ${slice}  slice  ${status}`);
+      }
+      current = slice;
+      lines.push(...this.stepLines(step, repo));
+    }
+    return lines;
   }
 
   private stepLines(step: StepRun, repo?: string): string[] {
@@ -207,6 +229,10 @@ export class JsonFormatter implements OutputFormatter {
     return json({ step, outputs });
   }
 
+  public nodes(steps: readonly StepRun[]): string {
+    return json(steps);
+  }
+
   public transcript(step: StepRun, entries: readonly TranscriptEntry[]): string {
     return json({ step, transcript: entries });
   }
@@ -215,6 +241,19 @@ export class JsonFormatter implements OutputFormatter {
 const MARK: Readonly<Record<StepRun['status'], string>> = {
   pending: '·', running: '▸', succeeded: '✓', failed: '✗', reused: '=', skipped: '-',
 };
+
+/** A slice's status from its sub-nodes. */
+function sliceStatus(nodes: readonly StepRun[]): StepRun['status'] {
+  const has = (status: StepRun['status']) => nodes.some(node => node.status === status);
+  const all = (...statuses: StepRun['status'][]) => nodes.length > 0 && nodes.every(node => statuses.includes(node.status));
+  if (has('failed') || has('running')) {
+    return has('failed') ? 'failed' : 'running';
+  }
+  if (all('skipped')) {
+    return 'skipped';
+  }
+  return all('succeeded', 'reused') ? 'succeeded' : 'pending';
+}
 
 function json(value: unknown): string {
   return JSON.stringify(value, null, 2);

@@ -31,4 +31,27 @@ describe('TextFormatter', () => {
     expect(formatter.step(command, []).split('\n')[0]).toBe('  ✓ lint  command  succeeded  0.3s  exit 0');
     expect(formatter.step(command, [])).not.toContain('tokens');
   });
+
+  it('groups a stack\'s nodes under slice headers and lists slice branches in stack order', () => {
+    const node = (path: string, status: StepRun['status'], order: number): StepRun => ({ path, kind: path === 'build' ? 'stack' : 'command', status, order, outputs: {}, commits: {} });
+    const steps = [
+      node('build', 'failed', 1), node('build/01-model/implement', 'succeeded', 1.2), node('build/02-api/implement', 'failed', 1.4), node('build/03-ui/implement', 'skipped', 1.6),
+    ];
+    const run = {
+      formatVersion: 1, id: 'r1', pipeline: 'p', pipelineFile: '/p.yaml', inputs: {}, status: 'failed', startedAt: '2026-12-23T00:00:00Z', costUsd: 0, tokens: { input: 0, output: 0 }, warnings: [],
+      repos: { a: { name: 'a', path: '/a', base: 'main', baseSha: 'abc1234', worktree: '/project/ws/a', branch: 'limnos/r1/run' } },
+    } as const;
+    const refs = { a: { branch: 'limnos/r1/run', sha: 'aaaaaaa', slices: { '02-api': { branch: 'limnos/r1/02-api', sha: 'ccccccc' }, '01-model': { branch: 'limnos/r1/01-model', sha: 'bbbbbbb' } } } };
+    const text = formatter.run({ run, steps }, refs);
+    expect(text).toContain([
+      '  ✗ build  stack  failed',
+      '    ✓ build/01-model  slice  succeeded',
+      '      ✓ build/01-model/implement  command  succeeded',
+      '    ✗ build/02-api  slice  failed',
+      '      ✗ build/02-api/implement  command  failed',
+      '    - build/03-ui  slice  skipped',
+      '      - build/03-ui/implement  command  skipped',
+    ].join('\n'));
+    expect(text).toContain('    01-model  limnos/r1/01-model @ bbbbbbb\n    02-api  limnos/r1/02-api @ ccccccc');
+  });
 });
