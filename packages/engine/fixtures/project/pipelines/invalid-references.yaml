@@ -1,0 +1,30 @@
+# Reference errors: the schema is fine, the references are not.
+name: invalid-references
+inputs:
+  scope: { type: file }
+  backend: { type: git, base: main }
+steps:
+  - id: scope
+    kind: agent
+    instructions: context/missing.md
+    prompt: "Use {{steps.report.outputs.report}} and {{inputs.nope}} in {{slice.id}}"
+    context:
+      - { step: report }
+      - { repo: frontend, paths: "src/**" }
+      - slice: current
+    outputs:
+      - { name: summary, file: summary.md }
+      - { name: plan, file: plan.json, type: json }
+  - id: build
+    foreach:
+      slices: { step: scope, output: plan }
+    steps:
+      - id: check
+        kind: command
+        run: test -f {{repos.frontend.path}}/x
+        cwd: frontend
+  - id: report
+    kind: agent
+    prompt: Report.
+    outputs:
+      - { name: report, file: report.md }

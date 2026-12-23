@@ -1,0 +1,25 @@
+# Schema errors: excluded keys, a missing key, a bad kind, context on a command step, a nested stack.
+name: Invalid_Schema
+inputs:
+  repo: { type: git, base: main }
+steps:
+  - id: plan
+    kind: agent
+    prompt: Plan the work.
+    timeout: 600
+    retries: 2
+  - id: lint
+    kind: command
+    context:
+      - { step: plan }
+  - id: review
+    kind: reviewer
+    prompt: Review.
+  - id: outer
+    foreach:
+      slices: { step: plan, output: slices }
+    steps:
+      - id: inner
+        foreach:
+          slices: { step: plan, output: slices }
+        steps: []

@@ -1,0 +1,72 @@
+# The scope's example pipeline: scope → slice → build per slice, stacked across two repos → report.
+name: feature-from-scope
+description: Scoping doc → stacked branches in frontend + backend → report
+inputs:
+  scope:    { type: file, required: true }
+  frontend: { type: git, base: main }     # a repo; path from --repo frontend=../web
+  backend:  { type: git, base: main }     # a repo; path from --repo backend=../api
+defaults:
+  model: claude-opus-5-5
+  tools: [Read, Grep, Glob, Edit, Write, Bash]
+  permissionMode: acceptEdits
+  maxTurns: 80
+
+steps:
+  - id: scope
+    kind: agent
+    instructions: context/scope.md
+    prompt: Turn the scoping doc into a technical scope for these repos.
+    tools: [Read, Grep, Glob, Write]
+    git: { commit: none }
+    context:
+      - input: scope
+      - { repo: frontend, paths: ["README.md", "src/**/*.tsx"] }
+      - { repo: backend,  paths: ["README.md", "src/**/*.ts"] }
+    outputs:
+      - { name: scope, file: scope.md, type: md }
+
+  - id: slice
+    kind: agent
+    instructions: context/slice.md
+    prompt: Slice the scope into small, reviewable, stackable parts. Name the repos each slice touches.
+    git: { commit: none }
+    context:
+      - { step: scope, output: scope }
+    outputs:
+      - { name: slices, file: slices.json, type: slices }
+
+  - id: build                       # the stack, across both repos
+    foreach:
+      slices: { step: slice, output: slices }
+    steps:
+      - id: implement
+        kind: agent                 # cwd = runs/<id>/workspace (frontend/ + backend/)
+        instructions: context/implement.md
+        prompt: "Implement slice {{slice.index}}: {{slice.title}} (repos: {{slice.repos}})"
+        context:                    # each one reaches the agent as a path
+          - slice: current
+          - { slice: previous, output: summary }
+          - slices: all
+          - { step: scope, output: scope }
+          - file: context/code-style.md
+        # No `summary` output here: every agent step has an implicit `summary` (its final
+        # message), and the name is reserved (design: output-spec).
+      - id: verify-backend
+        kind: command
+        run: npm run lint && npm test
+        cwd: backend
+      - id: verify-frontend
+        kind: command
+        run: npm run lint && npm test
+        cwd: frontend
+
+  - id: report                      # optional; runs on the top of the stack
+    kind: agent
+    instructions: context/report.md
+    prompt: Write a short report of what was built, slice by slice and repo by repo, and what is left open.
+    git: { commit: none }
+    context:
+      - { step: scope, output: scope }
+      - { step: build, output: summary }
+    outputs:
+      - { name: report, file: report.md, type: md }
