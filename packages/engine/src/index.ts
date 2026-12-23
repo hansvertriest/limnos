@@ -8,6 +8,7 @@ export type { RunRequest } from './run/run-request.js';
 export type { InputValue, Run, RunDetails, RunStatus, RunSummary } from './run/run.js';
 export type { RepoBinding } from './run/repo-binding.js';
 export type { BranchRef, Refs, RepoRefs } from './run/refs.js';
+export type { Fingerprint, FingerprintComponent } from './fingerprint/fingerprint.js';
 export type { StepRun, StepStatus, TokenUsage } from './run/step-run.js';
 export type { RunFilter, TranscriptEntry } from './store/run-store.js';
 export type { EngineConfig, EngineOverrides, FileSystem } from './config/engine-config.js';

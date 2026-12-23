@@ -1,9 +1,9 @@
 /**
  * @mechanic step-runner
  * @responsibility Own the lifecycle of one agent or command node: from pending to succeeded or failed.
- * @hides A service (Template Method in composition form). Hides the fixed sequence: mark running and emit, pick the executor, resolve context, render prompt/command, execute, forward sink entries to logs/transcript and events, collect outputs, commit by policy, record step-run, emit finished or failed. Fingerprinting slots in before execute in build 2b.
+ * @hides A service (Template Method in composition form). Hides the fixed sequence: mark running and emit, pick the executor, resolve context, render prompt/command, execute, forward sink entries to logs/transcript and events, collect outputs, commit by policy, record step-run, emit finished or failed. The fingerprint is computed from the resolved invocation, just before execute.
  * @interface run({ step, node, scope, workspace, settings, order }) → step-run.
- * @dependsOn step-executor, context-resolver, template-engine, output-collector, run-workspace, run-store, event-bus, execution-scope, step-run, step-invocation, step-path-codec
+ * @dependsOn step-executor, context-resolver, fingerprinter, fingerprint, template-engine, output-collector, run-workspace, run-store, event-bus, execution-scope, step-run, step-invocation, step-path-codec
  * @rejected Spreading these phases over the pipeline runner and the executors: then agent and command steps each repeat the bookkeeping and miss steps.
  * @invariant The status is written before the matching event is published (r8).
  */
@@ -11,6 +11,8 @@ import type { ContextResolver } from '../context/context-resolver.js';
 import type { EventPublisher } from '../events/event-bus.js';
 import { forNode } from '../execution/execution-scope.js';
 import type { ExecutionScope } from '../execution/execution-scope.js';
+import type { Fingerprint } from '../fingerprint/fingerprint.js';
+import type { Fingerprinter } from '../fingerprint/fingerprinter.js';
 import type { ExecutionSink, ExecutorRegistry } from '../execution/step-executor.js';
 import type { StepInvocation } from '../execution/step-invocation.js';
 import type { StepResult } from '../execution/step-result.js';
@@ -25,7 +27,7 @@ import type { TemplateEngine } from '../template/template-engine.js';
 import type { RunWorkspace } from '../workspace/run-workspace.js';
 
 /** The part of run-store the step runner uses. */
-export type StepStore = Pick<RunStore, 'writeStepRun' | 'nodeDirs' | 'appendLog' | 'appendTranscript' | 'snapshotFile'>;
+export type StepStore = Pick<RunStore, 'writeStepRun' | 'nodeDirs' | 'runDir' | 'appendLog' | 'appendTranscript' | 'snapshotFile'>;
 
 export interface NodeRequest {
   readonly step: DeepReadonly<AgentStep | CommandStep>;
@@ -50,6 +52,7 @@ export class StepRunner {
     private readonly context: ContextResolver,
     private readonly templates: TemplateEngine,
     private readonly outputs: OutputCollector,
+    private readonly fingerprints: Pick<Fingerprinter, 'fingerprint'>,
     private readonly store: StepStore,
     private readonly events: EventPublisher,
     private readonly now: () => Date = () => new Date(),
@@ -65,6 +68,7 @@ export class StepRunner {
     this.events.publish({ runId, type: 'StepStarted', path, kind: step.kind });
 
     let result: StepResult | undefined;
+    let fingerprint: Fingerprint | undefined;
     try {
       const found = this.executors.executorFor(step.kind);
       if (!found.ok) {
@@ -72,6 +76,7 @@ export class StepRunner {
       }
       const dirs = await this.store.nodeDirs(runId, path);
       const invocation = await this.invocation(request, path, dirs);
+      fingerprint = await this.fingerprints.fingerprint({ step, invocation, inputs: scope.inputs, runDir: this.store.runDir(runId) });
       result = await found.executor.execute(invocation, this.sink(runId, path));
       if (!result.ok) {
         throw new StepFailure(result.error ?? 'the step failed', result);
@@ -84,13 +89,13 @@ export class StepRunner {
       if (!commit.ok) {
         throw new StepFailure(commit.error, result);
       }
-      const finished = this.finish(running, started, result, { status: 'succeeded', outputs: collected.outputs, commits: commit.commits });
+      const finished = this.finish(running, started, result, { status: 'succeeded', fingerprint, outputs: collected.outputs, commits: commit.commits });
       await this.store.writeStepRun(runId, finished);
       this.events.publish({ runId, type: 'StepFinished', path, durationMs: finished.durationMs ?? 0, outputs: finished.outputs });
       return finished;
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      const failed = this.finish(running, started, error instanceof StepFailure ? error.result ?? result : result, { status: 'failed', error: message });
+      const failed = this.finish(running, started, error instanceof StepFailure ? error.result ?? result : result, { status: 'failed', error: message, ...fingerprint !== undefined ? { fingerprint } : {} });
       await this.store.writeStepRun(runId, failed);
       this.events.publish({ runId, type: 'StepFailed', path, error: message, durationMs: failed.durationMs ?? 0 });
       return failed;

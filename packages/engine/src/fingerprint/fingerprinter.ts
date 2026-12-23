@@ -1,0 +1,126 @@
+/**
+ * @mechanic fingerprinter
+ * @responsibility Compute a node's fingerprint and compare two fingerprints.
+ * @hides A service. Hides canonical serialisation of a step definition, which files and inputs count, and the hash.
+ * @interface fingerprint({ step, invocation, inputs, runDir }) → fingerprint; diff(a, b) → changed components.
+ * @dependsOn fingerprint, step-definition, step-invocation, template-engine
+ * @rejected Comparing raw YAML text: whitespace edits warn, and context file edits are missed.
+ */
+import { createHash } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { isAbsolute, relative, sep } from 'node:path';
+import type { StepInvocation } from '../execution/step-invocation.js';
+import type { DeepReadonly } from '../pipeline/pipeline.js';
+import type { InputValue } from '../run/run.js';
+import type { AgentStep, CommandStep } from '../schema/pipeline-schema.js';
+import type { TemplateEngine } from '../template/template-engine.js';
+import { FINGERPRINT_COMPONENTS } from './fingerprint.js';
+import type { Fingerprint, FingerprintComponent } from './fingerprint.js';
+
+/** What a node's fingerprint is computed from. */
+export interface FingerprintRequest {
+  readonly step: DeepReadonly<AgentStep | CommandStep>;
+  /** The resolved invocation: effective settings, the instructions path and the context bundle. */
+  readonly invocation: StepInvocation;
+  /** Every input value of the run; only the ones the step reads count. */
+  readonly inputs: Readonly<Record<string, InputValue>>;
+  /** The run folder; paths inside it count relative to it. */
+  readonly runDir: string;
+}
+
+const INPUT_VARIABLE = /^inputs\.([A-Za-z0-9_-]+)$/;
+
+export class Fingerprinter {
+  constructor(private readonly templates: Pick<TemplateEngine, 'parse'>) {}
+
+  public async fingerprint(request: FingerprintRequest): Promise<Fingerprint> {
+    const { step, invocation, runDir } = request;
+    const parts: Record<FingerprintComponent, unknown> = {
+      definition: step,
+      settings: settingsOf(invocation, runDir),
+      instructions: invocation.kind === 'agent' && invocation.instructionsPath !== undefined
+        ? await fileDigest(invocation.instructionsPath)
+        : null,
+      context: await Promise.all(invocation.context.map(async entry => ({
+        label: entry.label,
+        path: portable(entry.path, runDir),
+        content: await fileDigest(entry.path),
+      }))),
+      inputs: await this.inputsRead(request),
+    };
+    const components = Object.fromEntries(FINGERPRINT_COMPONENTS.map(name => [name, sha256(canonical(parts[name]))])) as Record<FingerprintComponent, string>;
+    return { hash: sha256(FINGERPRINT_COMPONENTS.map(name => `${name}:${components[name]}`).join('\n')), components };
+  }
+
+  /** The components that differ; every component when there's nothing to compare with. */
+  public diff(a: Fingerprint | undefined, b: Fingerprint | undefined): FingerprintComponent[] {
+    if (a === undefined || b === undefined) {
+      return [...FINGERPRINT_COMPONENTS];
+    }
+    return FINGERPRINT_COMPONENTS.filter(name => a.components[name] !== b.components[name]);
+  }
+
+  /** Inputs named by an `input:` context source or an `{{inputs.x}}` template, by name. */
+  private async inputsRead({ step, inputs }: FingerprintRequest): Promise<Record<string, unknown>> {
+    const names = new Set<string>();
+    const text = step.kind === 'agent' ? step.prompt : step.run;
+    for (const variable of this.templates.parse(text).variables) {
+      const match = INPUT_VARIABLE.exec(variable.expression);
+      if (match?.[1] !== undefined) {
+        names.add(match[1]);
+      }
+    }
+    if (step.kind === 'agent') {
+      for (const source of step.context) {
+        if (source.source === 'input') {
+          names.add(source.input);
+        }
+      }
+    }
+    const read: Record<string, unknown> = {};
+    for (const name of [...names].sort()) {
+      const value = inputs[name];
+      read[name] = value === undefined ? null : value.type === 'text' ? { text: value.value } : { file: await fileDigest(value.path) };
+    }
+    return read;
+  }
+}
+
+/** The settings the step ends up with, defaults and pipeline env applied. */
+function settingsOf(invocation: StepInvocation, runDir: string): unknown {
+  const common = { env: invocation.env, cwd: portable(invocation.cwd, runDir) };
+  if (invocation.kind === 'command') {
+    return common;
+  }
+  return { ...common, model: invocation.model ?? null, tools: invocation.tools ?? null, permissionMode: invocation.permissionMode, maxTurns: invocation.maxTurns ?? null };
+}
+
+/** A path inside the run folder as a run-relative POSIX path; others stay as they are. */
+function portable(path: string, runDir: string): string {
+  const inside = relative(runDir, path);
+  return inside !== '' && !inside.startsWith('..') && !isAbsolute(inside) ? inside.split(sep).join('/') : path;
+}
+
+/** The content hash of a file, or a marker when it can't be read. */
+async function fileDigest(path: string): Promise<string> {
+  try {
+    return sha256(await readFile(path));
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    return code === 'EISDIR' ? 'directory' : 'missing';
+  }
+}
+
+/** JSON with sorted keys, so key order in the YAML doesn't change the hash. */
+function canonical(value: unknown): string {
+  return JSON.stringify(value, (_key, inner: unknown) => {
+    if (inner !== null && typeof inner === 'object' && !Array.isArray(inner)) {
+      return Object.fromEntries(Object.entries(inner as Record<string, unknown>).sort(([x], [y]) => (x < y ? -1 : x > y ? 1 : 0)));
+    }
+    return inner;
+  }) ?? 'null';
+}
+
+function sha256(data: string | Buffer): string {
+  return createHash('sha256').update(data).digest('hex');
+}

@@ -9,6 +9,7 @@ import type { ExecutionScope } from '../execution/execution-scope.js';
 import { ExecutorRegistry } from '../execution/step-executor.js';
 import type { StepExecutor } from '../execution/step-executor.js';
 import type { StepInvocation } from '../execution/step-invocation.js';
+import { Fingerprinter } from '../fingerprint/fingerprinter.js';
 import { OutputCollector } from '../output/output-collector.js';
 import type { AgentStep, CommandStep } from '../schema/pipeline-schema.js';
 import { RunStore } from '../store/run-store.js';
@@ -55,7 +56,7 @@ function fakeExecutor(files: Record<string, string>, ok = true): StepExecutor {
 function runner(executor?: StepExecutor): StepRunner {
   return new StepRunner(
     new ExecutorRegistry(executor !== undefined ? { command: executor } : {}),
-    new ContextResolver(store), new TemplateEngine(), new OutputCollector(store), store, bus,
+    new ContextResolver(store), new TemplateEngine(), new OutputCollector(store), new Fingerprinter(new TemplateEngine()), store, bus,
   );
 }
 
@@ -82,6 +83,7 @@ describe('StepRunner', () => {
     const out = join(store.runDir(runId), 'steps/list/out');
     expect(stepRun).toMatchObject({ path: 'list', kind: 'command', status: 'succeeded', order: 1, exitCode: 0, outputs: { files: join(out, 'files.txt') }, commits: { a: 'sha1' } });
     expect(await store.readStepRun(runId, 'list')).toEqual(stepRun);
+    expect(stepRun.fingerprint?.hash).toMatch(/^[0-9a-f]{64}$/);
     expect(invocations[0]).toMatchObject({ kind: 'command', command: `ls > ${out}/files.txt`, cwd: join(dir, 'ws/a'), env: { PIPE: 'p', STEP: '1' }, outputDir: out });
     expect(await readFile(join(store.runDir(runId), 'steps/list/stdout.log'), 'utf8')).toBe('working\n');
     expect(events.map(e => e.type)).toEqual(['StepStarted', 'Log', 'StepFinished']);
@@ -102,6 +104,7 @@ describe('StepRunner', () => {
   it('fails when the executor fails, keeping the exit code', async () => {
     const stepRun = await runner(fakeExecutor({}, false)).run(request(command));
     expect(stepRun).toMatchObject({ status: 'failed', exitCode: 2, error: 'the command exited with code 2' });
+    expect(stepRun.fingerprint).toBeDefined();
     expect(events.at(-1)).toMatchObject({ type: 'StepFailed', path: 'list' });
   });
 

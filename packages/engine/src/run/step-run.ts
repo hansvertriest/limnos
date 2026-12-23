@@ -3,8 +3,10 @@
  * @holds The state of one node (status.json): its step-path, kind, status (pending, running, succeeded, failed, reused, skipped), start/finish, duration, cost and tokens (agent), exit code (command), output paths by name, fingerprint, error, and for reused nodes the run it came from.
  * @invariant A reused node keeps its parent's outputs, transcript and fingerprint byte for byte.
  * @invariant succeeded means its declared outputs exist and validated and its commit policy held.
- * @dependsOn step-path
+ * @dependsOn step-path, fingerprint
  */
+import type { Fingerprint } from '../fingerprint/fingerprint.js';
+
 export interface StepRun {
   /** The node's step-path in storage form, e.g. `lint` or `build/02-auth-api/implement`. */
   readonly path: string;
@@ -24,8 +26,8 @@ export interface StepRun {
   readonly outputs: Readonly<Record<string, string>>;
   /** Commit SHAs this node made, by repo name. */
   readonly commits: Readonly<Record<string, string>>;
-  /** Filled by the fingerprinter (build 2b). */
-  readonly fingerprint?: string;
+  /** What determined the result, computed before the step executes; rerun compares it. */
+  readonly fingerprint?: Fingerprint;
   readonly error?: string;
   /** For a reused node: the run it was copied from. */
   readonly reusedFrom?: string;
