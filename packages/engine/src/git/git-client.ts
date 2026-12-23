@@ -1,0 +1,124 @@
+/**
+ * @mechanic git-client
+ * @responsibility Run git operations on one repository.
+ * @hides An Adapter over the git CLI (child_process). Hides commands, output parsing and git errors.
+ * @interface topLevel, resolveCommit, addWorktree, createBranch, checkout, changedFiles, commitAll(message) → sha, branchSha, headSha.
+ * @rejected A JS git library: weaker worktree support than the real CLI. Also rejected: shelling out to git wherever needed, which leaves git output parsing in five places.
+ */
+import { execFile } from 'node:child_process';
+
+/** Git operations on one repository or worktree. */
+export interface GitClient {
+  /** The repo's top-level folder, or undefined if the path is not inside a git work tree. */
+  topLevel(): Promise<string | undefined>;
+  /** The commit a ref points at, or undefined if it doesn't resolve. */
+  resolveCommit(ref: string): Promise<string | undefined>;
+  /** Adds a worktree at `path` on a new branch `branch` that starts at `startPoint`. */
+  addWorktree(path: string, branch: string, startPoint: string): Promise<void>;
+  createBranch(name: string, at: string): Promise<void>;
+  checkout(name: string): Promise<void>;
+  /** Paths with uncommitted changes, untracked files included. */
+  changedFiles(): Promise<string[]>;
+  /** Stages everything and commits it; returns the new commit's SHA. */
+  commitAll(message: string): Promise<string>;
+  /** The SHA a local branch points at, or undefined if it doesn't exist. */
+  branchSha(name: string): Promise<string | undefined>;
+  headSha(): Promise<string>;
+}
+
+/** Opens a git client on a folder (Factory). */
+export type GitClientFactory = (path: string) => GitClient;
+
+/** Raised when a git command fails; carries git's own message. */
+export class GitError extends Error {}
+
+/** Variables that would point git at another repository than `cwd`. */
+const LEAKY_ENV = ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR', 'GIT_PREFIX'];
+const FALLBACK_IDENTITY = ['-c', 'user.name=Limnos', '-c', 'user.email=limnos@localhost'];
+
+/** The git CLI behind {@link GitClient}. */
+export class GitCli implements GitClient {
+  constructor(private readonly cwd: string) {}
+
+  public async topLevel(): Promise<string | undefined> {
+    return (await this.tryGit(['rev-parse', '--show-toplevel']))?.trim();
+  }
+
+  public async resolveCommit(ref: string): Promise<string | undefined> {
+    return (await this.tryGit(['rev-parse', '--verify', '--quiet', `${ref}^{commit}`]))?.trim();
+  }
+
+  public async addWorktree(path: string, branch: string, startPoint: string): Promise<void> {
+    await this.git(['worktree', 'add', '-b', branch, path, startPoint]);
+  }
+
+  public async createBranch(name: string, at: string): Promise<void> {
+    await this.git(['branch', name, at]);
+  }
+
+  public async checkout(name: string): Promise<void> {
+    await this.git(['checkout', name]);
+  }
+
+  public async changedFiles(): Promise<string[]> {
+    const out = await this.git(['status', '--porcelain=v1', '-z', '--untracked-files=all']);
+    const files: string[] = [];
+    const records = out.split('\0');
+    for (let i = 0; i < records.length; i++) {
+      const record = records[i] ?? '';
+      if (record.length < 4) {
+        continue;
+      }
+      files.push(record.slice(3));
+      // A rename or copy is followed by its source path.
+      if (record[0] === 'R' || record[0] === 'C') {
+        i++;
+      }
+    }
+    return files;
+  }
+
+  public async commitAll(message: string): Promise<string> {
+    await this.git(['add', '--all']);
+    const identity = await this.tryGit(['config', 'user.email']) === undefined ? FALLBACK_IDENTITY : [];
+    // Hooks are skipped: the engine commits leftover changes mechanically; checks are a later feature.
+    await this.git([...identity, 'commit', '--no-verify', '--quiet', '-m', message]);
+    return this.headSha();
+  }
+
+  public async branchSha(name: string): Promise<string | undefined> {
+    return this.resolveCommit(`refs/heads/${name}`);
+  }
+
+  public async headSha(): Promise<string> {
+    return (await this.git(['rev-parse', 'HEAD'])).trim();
+  }
+
+  private git(args: readonly string[]): Promise<string> {
+    const env = { ...process.env };
+    for (const name of LEAKY_ENV) {
+      delete env[name];
+    }
+    return new Promise((resolve, reject) => {
+      execFile('git', args, { cwd: this.cwd, env, maxBuffer: 64 * 1024 * 1024 }, (error, stdout, stderr) => {
+        if (error) {
+          const detail = stderr.trim() || error.message;
+          reject(new GitError(`git ${args.filter(a => !a.startsWith('user.')).join(' ')} failed in ${this.cwd}: ${detail}`));
+          return;
+        }
+        resolve(stdout);
+      });
+    });
+  }
+
+  private async tryGit(args: readonly string[]): Promise<string | undefined> {
+    try {
+      return await this.git(args);
+    } catch {
+      return undefined;
+    }
+  }
+}
+
+/** The default factory: the git CLI. */
+export const gitCli: GitClientFactory = path => new GitCli(path);

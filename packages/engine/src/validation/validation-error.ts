@@ -39,7 +39,11 @@ export type ValidationErrorCode =
   | 'unknown-template-variable'
   | 'template-syntax'
   | 'invalid-step-path'
-  | 'unknown-slice';
+  | 'unknown-slice'
+  | 'missing-input'
+  | 'missing-repo'
+  | 'not-a-repo'
+  | 'unknown-ref';
 
 /** One segment of a YAML path: a mapping key or a sequence index. */
 export type PathSegment = string | number;
