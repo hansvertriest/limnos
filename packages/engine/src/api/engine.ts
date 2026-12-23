@@ -2,44 +2,217 @@
  * @mechanic engine-api
  * @responsibility Be the engine's whole public surface: one facade object plus the exported types.
  * @hides A Facade and composition root (Factory: `createEngine(config)`). Hides every internal class and how they're wired; nothing else is exported from the package except step-path-codec and the entity types.
- * @interface createEngine(engine-config) → Engine { loadPipeline(path) → pipeline | validation-error[] }. The run, rerun and query methods arrive with their build steps.
- * @dependsOn pipeline-loader, pipeline-validator, template-engine, engine-config, pipeline, validation-error
+ * @interface createEngine(engine-config) → Engine { loadPipeline(path) → pipeline | validation-error[]; startRun(run-request) → RunHandle | validation-error[]; listRuns(filter) → summaries; getRun(id) → run + step-runs; readOutput(id, step-path, name); readTranscript(id, step-path); getRefs(id, repo?); subscribe(listener, filter) }. RunHandle { runId, subscribe(listener), done → run }. Request errors come back as validation errors before a run is created. rerun arrives with rerun-planner.
+ * @dependsOn pipeline-loader, pipeline-validator, template-engine, input-binder, pipeline-runner, step-runner, run-workspace, run-store, event-bus, event-journal, git-client, step-executor, command-step-executor, context-resolver, output-collector, step-path-codec, engine-config, pipeline, run, step-run, refs, engine-event, validation-error, run-request, step-path
  * @rejected Exporting the classes for clients to compose: every client then depends on internals and can't survive a refactor.
  * @invariant Returns plain data or handles, never formatted text.
  * @invariant In-process only in v1; a server can wrap it later without changing it.
  */
 import { NodeFileSystem } from '../config/engine-config.js';
 import type { EngineConfig } from '../config/engine-config.js';
+import { ContextResolver } from '../context/context-resolver.js';
+import type { EngineEvent } from '../events/engine-event.js';
+import { EventBus } from '../events/event-bus.js';
+import type { EventFilter, EventListener, EventSource } from '../events/event-bus.js';
+import { EventJournal } from '../events/event-journal.js';
+import { CommandStepExecutor } from '../execution/command-step-executor.js';
+import { ExecutorRegistry } from '../execution/step-executor.js';
+import { gitCli } from '../git/git-client.js';
+import { InputBinder } from '../inputs/input-binder.js';
 import { PipelineLoader } from '../loader/pipeline-loader.js';
+import { OutputCollector } from '../output/output-collector.js';
 import type { Pipeline } from '../pipeline/pipeline.js';
+import type { Refs, RepoRefs } from '../run/refs.js';
+import type { RunRequest } from '../run/run-request.js';
+import type { Run, RunDetails, RunSummary } from '../run/run.js';
+import type { StepRun } from '../run/step-run.js';
+import { PipelineRunner } from '../runner/pipeline-runner.js';
+import { StepRunner } from '../runner/step-runner.js';
+import { RunStore } from '../store/run-store.js';
+import type { RunFilter, TranscriptEntry } from '../store/run-store.js';
+import { stepPathCodec } from '../step-path/step-path-codec.js';
+import type { StepPath } from '../step-path/step-path.js';
 import { TemplateEngine } from '../template/template-engine.js';
 import { PipelineValidator } from '../validator/pipeline-validator.js';
 import { defaultRules } from '../validator/rules/default-rules.js';
 import type { ValidationError } from '../validation/validation-error.js';
+import { RunWorkspaceFactory } from '../workspace/run-workspace.js';
 
 /** The result of loading a pipeline: a valid pipeline, or every error found. */
 export type LoadResult =
   | { readonly ok: true; readonly pipeline: Pipeline }
   | { readonly ok: false; readonly errors: readonly ValidationError[] };
 
+/** The result of starting a run: a handle on the running run, or every request error. */
+export type StartResult =
+  | { readonly ok: true; readonly handle: RunHandle }
+  | { readonly ok: false; readonly errors: readonly ValidationError[] };
+
+/** A live run. */
+export interface RunHandle {
+  readonly runId: string;
+  /** Receives every event of the run, including those published before subscribing. */
+  subscribe(listener: EventListener): () => void;
+  /** Resolves to the final run, succeeded or failed. */
+  readonly done: Promise<Run>;
+}
+
 /** The engine's public surface. */
 export interface Engine {
   /** Loads and validates a pipeline file (resolved against the project root). Never throws for a bad pipeline. */
   loadPipeline(path: string): Promise<LoadResult>;
+  /** Checks the request, creates the run and starts it. */
+  startRun(request: RunRequest): Promise<StartResult>;
+  /** Run summaries, newest first. */
+  listRuns(filter?: RunFilter): Promise<RunSummary[]>;
+  /** A run and the state of every node, or undefined if there is no such run. */
+  getRun(runId: string): Promise<RunDetails | undefined>;
+  /** The contents of a node's output, or undefined. */
+  readOutput(runId: string, step: StepPath, name: string): Promise<string | undefined>;
+  /** A node's transcript (a command's stdout/stderr as log entries), or undefined. */
+  readTranscript(runId: string, step: StepPath): Promise<TranscriptEntry[] | undefined>;
+  /** Branch state of every repo of a run, or of one repo. */
+  getRefs(runId: string): Promise<Refs | undefined>;
+  getRefs(runId: string, repo: string): Promise<RepoRefs | undefined>;
+  /** Events of every run (or one run) this engine executes. */
+  subscribe(listener: EventListener, filter?: EventFilter): () => void;
+}
+
+/** Buffers a run's events from before the client subscribes, then streams the rest. */
+class LiveRunHandle implements RunHandle {
+  private readonly seen: EngineEvent[] = [];
+  private readonly listeners = new Set<EventListener>();
+  private readonly stop: () => void;
+  public done: Promise<Run> = Promise.resolve(undefined as unknown as Run);
+
+  constructor(public readonly runId: string, events: EventSource) {
+    this.stop = events.subscribe(event => {
+      this.seen.push(event);
+      for (const listener of [...this.listeners]) {
+        listener(event);
+      }
+    }, { runId });
+  }
+
+  public start(done: Promise<Run>): this {
+    this.done = done.finally(() => this.stop());
+    return this;
+  }
+
+  public subscribe(listener: EventListener): () => void {
+    for (const event of this.seen) {
+      listener(event);
+    }
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
 }
 
 class LimnosEngine implements Engine {
-  constructor(private readonly loader: PipelineLoader) {}
+  constructor(
+    private readonly loader: PipelineLoader,
+    private readonly binder: InputBinder,
+    private readonly runner: PipelineRunner,
+    private readonly store: RunStore,
+    private readonly bus: EventBus,
+  ) {}
 
   public async loadPipeline(path: string): Promise<LoadResult> {
     const result = await this.loader.load(path);
     return result.ok ? { ok: true, pipeline: result.value } : { ok: false, errors: result.errors };
   }
+
+  public async startRun(request: RunRequest): Promise<StartResult> {
+    let pipeline: Pipeline;
+    if (typeof request.pipeline === 'string') {
+      const loaded = await this.loadPipeline(request.pipeline);
+      if (!loaded.ok) {
+        return loaded;
+      }
+      pipeline = loaded.pipeline;
+    } else {
+      pipeline = request.pipeline;
+    }
+    const errors: ValidationError[] = [];
+    if (request.to !== undefined && !pipeline.steps.some(step => step.id === request.to)) {
+      errors.push({ code: 'unknown-step', path: 'to', message: `\`${request.to}\` is not a top-level step of ${pipeline.name}` });
+    }
+    const bound = await this.binder.bind(pipeline, request);
+    if (!bound.ok) {
+      errors.push(...bound.errors);
+    }
+    if (!bound.ok || errors.length > 0) {
+      return { ok: false, errors };
+    }
+    const prepared = await this.runner.create(pipeline, bound.value, request.to !== undefined ? { to: request.to } : {});
+    const handle = new LiveRunHandle(prepared.runId, this.bus);
+    return { ok: true, handle: handle.start(prepared.execute()) };
+  }
+
+  public listRuns(filter?: RunFilter): Promise<RunSummary[]> {
+    return this.store.listRuns(filter);
+  }
+
+  public async getRun(runId: string): Promise<RunDetails | undefined> {
+    const run = await this.store.readRun(runId);
+    return run === undefined ? undefined : { run, steps: await this.store.readStepRuns(runId) };
+  }
+
+  public async readOutput(runId: string, step: StepPath, name: string): Promise<string | undefined> {
+    const node = await this.findNode(runId, step);
+    return node === undefined ? undefined : this.store.readNodeOutput(runId, node, name);
+  }
+
+  public async readTranscript(runId: string, step: StepPath): Promise<TranscriptEntry[] | undefined> {
+    const node = await this.findNode(runId, step);
+    return node === undefined ? undefined : this.store.readTranscript(runId, node.path);
+  }
+
+  public getRefs(runId: string): Promise<Refs | undefined>;
+  public getRefs(runId: string, repo: string): Promise<RepoRefs | undefined>;
+  public async getRefs(runId: string, repo?: string): Promise<Refs | RepoRefs | undefined> {
+    const refs = await this.store.readRefs(runId);
+    return repo === undefined ? refs : refs?.[repo];
+  }
+
+  public subscribe(listener: EventListener, filter?: EventFilter): () => void {
+    return this.bus.subscribe(listener, filter);
+  }
+
+  /** The node a user step-path names: a top-level step, or a slice's sub-step matched by index or id. */
+  private async findNode(runId: string, step: StepPath): Promise<StepRun | undefined> {
+    const nodes = await this.store.readStepRuns(runId);
+    return nodes.find(node => {
+      const parsed = stepPathCodec.parseStorage(node.path);
+      if (!parsed.ok || parsed.value.step !== step.step || parsed.value.subStep !== step.subStep) {
+        return false;
+      }
+      const slice = parsed.value.slice;
+      const wanted = step.slice;
+      if (wanted === undefined || slice === undefined) {
+        return wanted === slice;
+      }
+      return 'index' in wanted ? wanted.index === slice.index : wanted.id === slice.id;
+    });
+  }
 }
 
 /** Builds an engine: the only place that wires concrete classes (rule r10). */
 export function createEngine(config: EngineConfig): Engine {
-  const fileSystem = config.overrides?.fileSystem ?? new NodeFileSystem();
-  const validator = new PipelineValidator(defaultRules(fileSystem, new TemplateEngine()));
-  return new LimnosEngine(new PipelineLoader(fileSystem, validator, config.projectRoot));
+  const overrides = config.overrides ?? {};
+  const fileSystem = overrides.fileSystem ?? new NodeFileSystem();
+  const git = overrides.git ?? gitCli;
+  const now = overrides.now ?? (() => new Date());
+  const templates = new TemplateEngine();
+  const validator = new PipelineValidator(defaultRules(fileSystem, templates));
+  const loader = new PipelineLoader(fileSystem, validator, config.projectRoot);
+
+  const bus = new EventBus(now);
+  const store = new RunStore(config.runsDir, now);
+  const executors = new ExecutorRegistry({ command: new CommandStepExecutor(), ...overrides.executors });
+  const steps = new StepRunner(executors, new ContextResolver(store), templates, new OutputCollector(store), store, bus, now);
+  const runner = new PipelineRunner(store, bus, new EventJournal(bus, store), new RunWorkspaceFactory(git, bus), steps, config.projectRoot, now);
+  return new LimnosEngine(loader, new InputBinder(fileSystem, git, config.projectRoot), runner, store, bus);
 }

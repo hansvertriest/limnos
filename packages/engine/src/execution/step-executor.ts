@@ -1,0 +1,43 @@
+/**
+ * @mechanic step-executor
+ * @responsibility Define how one resolved step is executed, independent of its kind.
+ * @hides A Strategy interface plus a registry (Factory) by step kind. Hides which executor runs a kind; the step-runner never branches on kind.
+ * @interface execute(step-invocation, sink) → step-result, where sink receives message and log entries as they happen. Registry: executorFor(kind) → executor or an error.
+ * @dependsOn step-invocation, step-result, engine-event
+ * @rejected A switch on kind inside the runner: every new kind (later: loop, checks) edits the runner.
+ */
+import type { LogStream } from '../events/engine-event.js';
+import type { StepInvocation } from './step-invocation.js';
+import type { StepResult } from './step-result.js';
+
+/** Receives what a step produces while it runs. */
+export interface ExecutionSink {
+  log(stream: LogStream, text: string): void;
+  message(role: 'assistant' | 'tool', text: string): void;
+}
+
+/** Runs one kind of step (Strategy). Sees only the invocation and the sink (r6). */
+export interface StepExecutor {
+  execute(invocation: StepInvocation, sink: ExecutionSink): Promise<StepResult>;
+}
+
+export type ExecutableKind = StepInvocation['kind'];
+
+const NOT_AVAILABLE: Readonly<Record<ExecutableKind, string>> = {
+  agent: 'agent executor not available: agent steps can\'t run yet (they arrive in build 2b)',
+  command: 'command executor not available',
+};
+
+/** Finds the executor of a step kind (Factory over registered strategies). */
+export class ExecutorRegistry {
+  private readonly executors: Map<ExecutableKind, StepExecutor>;
+
+  constructor(executors: Partial<Record<ExecutableKind, StepExecutor>>) {
+    this.executors = new Map(Object.entries(executors) as [ExecutableKind, StepExecutor][]);
+  }
+
+  public executorFor(kind: ExecutableKind): { ok: true; executor: StepExecutor } | { ok: false; error: string } {
+    const executor = this.executors.get(kind);
+    return executor !== undefined ? { ok: true, executor } : { ok: false, error: NOT_AVAILABLE[kind] };
+  }
+}

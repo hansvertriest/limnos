@@ -1,0 +1,59 @@
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { CommandStepExecutor } from './command-step-executor.js';
+import type { ExecutionSink } from './step-executor.js';
+import { ExecutorRegistry } from './step-executor.js';
+import type { CommandInvocation } from './step-invocation.js';
+
+let dir: string;
+let logs: [string, string][];
+const sink: ExecutionSink = {
+  log: (stream, text) => logs.push([stream, text]),
+  message: () => undefined,
+};
+
+function invocation(command: string, env: Record<string, string> = {}): CommandInvocation {
+  return { kind: 'command', command, cwd: dir, env, outputDir: dir, repoDirs: {}, context: [] };
+}
+
+beforeEach(async () => {
+  dir = await mkdtemp(join(tmpdir(), 'limnos-cmd-'));
+  logs = [];
+});
+
+afterEach(async () => {
+  await rm(dir, { recursive: true, force: true });
+});
+
+describe('CommandStepExecutor', () => {
+  it('runs the shell command in the cwd with the merged env and streams output', async () => {
+    const result = await new CommandStepExecutor({ PATH: process.env['PATH'], BASE: 'base' })
+      .execute(invocation('echo "$BASE $EXTRA" > out.txt && echo done && echo warn >&2', { EXTRA: 'extra' }), sink);
+    expect(result).toMatchObject({ ok: true, exitCode: 0 });
+    expect(await readFile(join(dir, 'out.txt'), 'utf8')).toBe('base extra\n');
+    expect(logs).toContainEqual(['stdout', 'done\n']);
+    expect(logs).toContainEqual(['stderr', 'warn\n']);
+  });
+
+  it('fails with the exit code of a failing command', async () => {
+    const result = await new CommandStepExecutor().execute(invocation('exit 3'), sink);
+    expect(result).toMatchObject({ ok: false, exitCode: 3, error: 'the command exited with code 3' });
+  });
+
+  it('refuses an agent invocation', async () => {
+    const agent = { ...invocation('x'), kind: 'agent', prompt: 'p', permissionMode: 'acceptEdits' } as const;
+    expect((await new CommandStepExecutor().execute(agent, sink)).ok).toBe(false);
+  });
+});
+
+describe('ExecutorRegistry', () => {
+  it('finds a registered executor and explains a missing one', () => {
+    const registry = new ExecutorRegistry({ command: new CommandStepExecutor() });
+    expect(registry.executorFor('command').ok).toBe(true);
+    const agent = registry.executorFor('agent');
+    expect(agent.ok).toBe(false);
+    expect(!agent.ok && agent.error).toMatch(/^agent executor not available/);
+  });
+});

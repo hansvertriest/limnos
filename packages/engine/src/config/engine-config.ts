@@ -1,4 +1,6 @@
 import { access, readFile } from 'node:fs/promises';
+import type { ExecutableKind, StepExecutor } from '../execution/step-executor.js';
+import type { GitClientFactory } from '../git/git-client.js';
 
 /**
  * @entity engine-config
@@ -16,6 +18,12 @@ export interface EngineConfig {
 /** @entity engine-config */
 export interface EngineOverrides {
   readonly fileSystem?: FileSystem;
+  /** Opens git on a folder; the git CLI by default. */
+  readonly git?: GitClientFactory;
+  /** Replaces or adds step executors by kind. */
+  readonly executors?: Partial<Record<ExecutableKind, StepExecutor>>;
+  /** The clock for run ids and timings. */
+  readonly now?: () => Date;
 }
 
 /** @entity engine-config */

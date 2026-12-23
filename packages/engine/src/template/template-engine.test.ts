@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { TemplateEngine } from './template-engine.js';
+import type { ExecutionScope } from '../execution/execution-scope.js';
+import { TemplateEngine, TemplateRenderError } from './template-engine.js';
 import type { TemplatePosition } from './template-engine.js';
 
 const engine = new TemplateEngine();
@@ -43,5 +44,35 @@ describe('template engine', () => {
 
   it('parses variables with their offsets', () => {
     expect(engine.parse('a {{ x }} b {{y.z}}').variables).toEqual([{ expression: 'x', offset: 2 }, { expression: 'y.z', offset: 12 }]);
+  });
+});
+
+describe('template engine render', () => {
+  const scope: ExecutionScope = {
+    runId: 'r1',
+    workspace: '/runs/r1/workspace',
+    repos: { backend: { name: 'backend', path: '/src/api', base: 'main', baseSha: 'abc', worktree: '/runs/r1/workspace/backend', branch: 'limnos/r1' } },
+    inputs: { scope: { type: 'file', source: '/doc.md', path: '/runs/r1/inputs/scope.md' }, note: { type: 'text', value: 'hi' } },
+    outputs: { plan: { plan: '/runs/r1/steps/plan/out/plan.md' }, build: { summary: ['/a.md', '/b.md'] } },
+    outputDir: '/runs/r1/steps/x/out',
+  };
+
+  it('maps every variable to its value in the scope', () => {
+    const text = '{{inputs.scope}}|{{ inputs.note }}|{{inputs.absent}}|{{steps.plan.outputs.plan}}|{{steps.build.outputs.summary}}|{{run.id}}|{{repos.backend.path}}|{{repos.backend.baseRef}}|{{workspace}}|{{outputDir}}';
+    expect(engine.render(text, scope)).toBe('/runs/r1/inputs/scope.md|hi||/runs/r1/steps/plan/out/plan.md|/a.md /b.md|r1|/runs/r1/workspace/backend|abc|/runs/r1/workspace|/runs/r1/steps/x/out');
+  });
+
+  it('renders slice fields inside a stack', () => {
+    const inStack: ExecutionScope = {
+      ...scope,
+      slice: { slice: { id: 'auth-api', title: 'Auth', description: '' }, position: { index: 2, total: 3, id: 'auth-api' }, branch: 'limnos/r1/02-auth-api' },
+    };
+    expect(engine.render('{{slice.index}} {{slice.title}} {{slice.repos}} {{slice.branch}}', inStack)).toBe('2 Auth backend limnos/r1/02-auth-api');
+  });
+
+  it('throws for what validation should have caught', () => {
+    expect(() => engine.render('{{steps.nope.outputs.x}}', scope)).toThrow(TemplateRenderError);
+    expect(() => engine.render('{{slice.id}}', scope)).toThrow(TemplateRenderError);
+    expect(() => engine.render('{{oops', scope)).toThrow(TemplateRenderError);
   });
 });

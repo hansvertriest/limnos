@@ -3,9 +3,10 @@
  * @responsibility Be the one place that knows the `{{…}}` language and its variable namespace (inputs, steps.<id>.outputs.<name>, slice.*, run.id, repos.<name>.path/baseRef, workspace, outputDir).
  * @hides A service. Hides the parser, which variables exist at which position in a pipeline (slice.* only inside a stack, steps.* only for earlier steps), and how each maps to a value in the execution scope (an output variable is a path).
  * @interface check(text, position in pipeline) → unknown-variable errors (used by validation); render(text, execution-scope) → string.
- * @dependsOn validation-error
+ * @dependsOn validation-error, execution-scope
  * @rejected Ad-hoc string replace in each executor plus a separate list of valid names in the validator: validate and run then disagree about what a variable means.
  */
+import type { ExecutionScope } from '../execution/execution-scope.js';
 import type { ValidationError } from '../validation/validation-error.js';
 
 /** What a template can see at one position in a pipeline. */
@@ -28,6 +29,9 @@ export interface TemplateVariable {
 const SLICE_FIELDS = ['id', 'title', 'index', 'branch', 'repos'] as const;
 const REPO_FIELDS = ['path', 'baseRef'] as const;
 const EXPRESSION = /^[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*$/;
+
+/** Raised when a template can't be rendered against a scope; validation should have caught it. */
+export class TemplateRenderError extends Error {}
 
 export class TemplateEngine {
   /** Every `{{…}}` in a text, plus syntax errors for unbalanced braces. */
@@ -65,6 +69,73 @@ export class TemplateEngine {
       }
     }
     return errors;
+  }
+
+  /**
+   * Renders a text against an execution scope. An output variable is a path (a stack's output, a
+   * list of paths, is joined with spaces); an optional input that was not given renders empty.
+   */
+  public render(text: string, scope: ExecutionScope): string {
+    const { variables, syntaxErrors } = this.parse(text);
+    if (syntaxErrors.length > 0) {
+      throw new TemplateRenderError(syntaxErrors.join('; '));
+    }
+    let out = '';
+    let cursor = 0;
+    for (const variable of variables) {
+      const close = text.indexOf('}}', variable.offset) + 2;
+      out += text.slice(cursor, variable.offset) + this.valueOf(variable.expression, scope);
+      cursor = close;
+    }
+    return out + text.slice(cursor);
+  }
+
+  private valueOf(expression: string, scope: ExecutionScope): string {
+    const [root, a, b, c] = expression.split('.');
+    const missing = (why: string) => new TemplateRenderError(`\`{{${expression}}}\`: ${why}`);
+    switch (root) {
+      case 'inputs': {
+        const input = scope.inputs[a ?? ''];
+        return input === undefined ? '' : input.type === 'file' ? input.path : input.value;
+      }
+      case 'steps': {
+        const value = scope.outputs[a ?? '']?.[c ?? ''];
+        if (b !== 'outputs' || value === undefined) {
+          throw missing('no such output has been produced');
+        }
+        return typeof value === 'string' ? value : value.join(' ');
+      }
+      case 'slice': {
+        if (scope.slice === undefined) {
+          throw missing('not inside a stack');
+        }
+        const { slice, position, branch } = scope.slice;
+        const fields: Record<string, string> = {
+          id: slice.id, title: slice.title, index: String(position.index), branch, repos: (slice.repos ?? Object.keys(scope.repos)).join(', '),
+        };
+        const field = fields[a ?? ''];
+        if (field === undefined) {
+          throw missing('unknown slice field');
+        }
+        return field;
+      }
+      case 'repos': {
+        const repo = scope.repos[a ?? ''];
+        if (repo === undefined || (b !== 'path' && b !== 'baseRef')) {
+          throw missing('unknown repo or field');
+        }
+        // The base commit, not the branch name: it stays what the run started from.
+        return b === 'path' ? repo.worktree : repo.baseSha;
+      }
+      case 'run':
+        return scope.runId;
+      case 'workspace':
+        return scope.workspace;
+      case 'outputDir':
+        return scope.outputDir;
+      default:
+        throw missing('unknown variable');
+    }
   }
 
   /** Why an expression doesn't resolve at a position, or undefined when it does. */

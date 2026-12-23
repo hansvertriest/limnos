@@ -244,6 +244,15 @@ export class RunStore {
     return path;
   }
 
+  /** Contents of a recorded output of a node, or undefined. */
+  public async readNodeOutput(id: string, stepRun: StepRun, name: string): Promise<string | undefined> {
+    const path = stepRun.outputs[name];
+    if (path === undefined) {
+      return undefined;
+    }
+    return readText(this.inside(this.nodeDir(id, stepRun.path), path));
+  }
+
   /** Appends one entry to `transcript.jsonl`. Synchronous, so entries keep their order. */
   public appendTranscript(id: string, node: string, entry: TranscriptEntry): void {
     appendLine(join(this.nodeDir(id, node), TRANSCRIPT_FILE), JSON.stringify(entry));

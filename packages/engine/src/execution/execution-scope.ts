@@ -1,0 +1,41 @@
+/**
+ * @entity execution-scope
+ * @holds Internal. What a node can see at run time: run id, workspace path, repo bindings, input values, the output paths of every finished node, and inside a stack the current slice, its position, branch and the earlier slices' nodes; plus the node's output dir.
+ * @invariant Built only by the runners (pipeline-runner, stack-runner); grows as nodes finish and is never rewritten.
+ * @invariant The single source both template-engine and context-resolver read from, so templates and context always agree.
+ * @dependsOn repo-binding, slice, step-path, run
+ */
+import type { InputValue } from '../run/run.js';
+import type { RepoBinding } from '../run/repo-binding.js';
+import type { Slice } from '../schema/pipeline-schema.js';
+import type { SlicePosition } from '../step-path/step-path.js';
+
+export interface ExecutionScope {
+  readonly runId: string;
+  readonly workspace: string;
+  readonly repos: Readonly<Record<string, RepoBinding>>;
+  readonly inputs: Readonly<Record<string, InputValue>>;
+  /** Output paths of every finished node, by step id then output name; a stack's are lists across slices. */
+  readonly outputs: Readonly<Record<string, Readonly<Record<string, string | readonly string[]>>>>;
+  /** Inside a stack: the current slice. */
+  readonly slice?: SliceScope;
+  /** The current node's output dir. */
+  readonly outputDir: string;
+}
+
+/** @entity execution-scope */
+export interface SliceScope {
+  readonly slice: Slice;
+  readonly position: SlicePosition;
+  readonly branch: string;
+}
+
+/** A scope that also sees a finished node's outputs. Returns a new scope; the old one is never changed. */
+export function withOutputs(scope: ExecutionScope, stepId: string, outputs: Readonly<Record<string, string>>): ExecutionScope {
+  return { ...scope, outputs: { ...scope.outputs, [stepId]: outputs } };
+}
+
+/** The scope as one node sees it, with its own output dir. */
+export function forNode(scope: ExecutionScope, outputDir: string): ExecutionScope {
+  return { ...scope, outputDir };
+}

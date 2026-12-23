@@ -1,0 +1,34 @@
+# A command-only pipeline over two repos, used by the run integration tests and by hand:
+#   limnos run pipelines/command-demo.yaml --repo a=<repo> --repo b=<repo> [--input brief=<file>]
+name: command-demo
+description: Writes a file in each repo, lists them into an output and checks the result.
+inputs:
+  note: { type: text, default: hello from limnos }
+  brief: { type: file }
+  a: { type: git, base: main }
+  b: { type: git, base: main }
+env:
+  GREETING: hi
+steps:
+  - id: write-a
+    kind: command
+    cwd: a
+    run: echo "{{inputs.note}}" > note.txt && echo "wrote a/note.txt"
+
+  - id: list
+    kind: command
+    cwd: output
+    run: ls {{repos.a.path}} {{repos.b.path}} > files.txt && echo "$GREETING from {{run.id}}"
+    git: { commit: none }
+    outputs:
+      - { name: files, file: files.txt }
+
+  - id: write-b
+    kind: command
+    cwd: b
+    run: cp {{steps.list.outputs.files}} listed.txt && echo "copied the list into b"
+
+  - id: check
+    kind: command
+    run: test -f a/note.txt && test -f b/listed.txt && echo "both repos changed"
+    git: { commit: none }
