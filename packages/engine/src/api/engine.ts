@@ -105,26 +105,25 @@ export interface Engine {
   subscribe(listener: EventListener, filter?: EventFilter): () => void;
 }
 
-/** Buffers a run's events from before the client subscribes, then streams the rest. */
-class LiveRunHandle implements RunHandle {
+/**
+ * Buffers a run's events from before the client subscribes, then streams the rest. Exported for
+ * its unit test only; the package index doesn't re-export it.
+ */
+export class LiveRunHandle implements RunHandle {
   private readonly seen: EngineEvent[] = [];
   private readonly listeners = new Set<EventListener>();
-  private readonly stop: () => void;
   private readonly abort = new AbortController();
-  public done: Promise<Run> = Promise.resolve(undefined as unknown as Run);
+  public readonly done: Promise<Run>;
 
-  constructor(public readonly runId: string, events: EventSource) {
-    this.stop = events.subscribe(event => {
+  /** Subscribes to the run's events first, then starts `execute`, so no event is missed. */
+  constructor(public readonly runId: string, events: EventSource, execute: (signal: AbortSignal) => Promise<Run>) {
+    const stop = events.subscribe(event => {
       this.seen.push(event);
       for (const listener of [...this.listeners]) {
         listener(event);
       }
     }, { runId });
-  }
-
-  public start(execute: (signal: AbortSignal) => Promise<Run>): this {
-    this.done = execute(this.abort.signal).finally(() => this.stop());
-    return this;
+    this.done = execute(this.abort.signal).finally(stop);
   }
 
   public cancel(options: { readonly force?: boolean } = {}): void {
@@ -217,8 +216,7 @@ class LimnosEngine implements Engine {
     } catch (error) {
       return { ok: false, errors: [{ code: 'run-setup-failed', path: '', message: `could not create the run: ${error instanceof Error ? error.message : String(error)}` }] };
     }
-    const handle = new LiveRunHandle(prepared.runId, this.bus);
-    return { ok: true, handle: handle.start(signal => prepared.execute(signal)) };
+    return { ok: true, handle: new LiveRunHandle(prepared.runId, this.bus, signal => prepared.execute(signal)) };
   }
 
   public listRuns(filter?: RunFilter): Promise<RunSummary[]> {
