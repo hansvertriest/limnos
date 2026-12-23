@@ -1,7 +1,8 @@
 import { stepPathCodec } from '@limnos/engine';
-import { EXIT_FAILED, EXIT_USAGE, followRun, parsePairs } from '../cli-app.js';
-import type { Command, CommandArgs, CommandContext } from '../cli-app.js';
-import type { ProgressLevel } from '../progress-renderer.js';
+import { EXIT_FAILED, EXIT_USAGE, parsePairs } from '../support/command.js';
+import { followRun } from '../support/run-follower.js';
+import type { Command, CommandArgs, CommandContext } from '../support/command.js';
+import type { ProgressLevel } from '../output/progress-renderer.js';
 
 /** `limnos rerun <run-id> --from <step>[:<slice>]`: a new run that reuses its parent up to the point. */
 export class RerunCommand implements Command {

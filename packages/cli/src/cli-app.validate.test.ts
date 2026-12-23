@@ -1,9 +1,10 @@
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { CliApp, EXIT_FAILED, EXIT_OK, EXIT_USAGE } from '../cli-app.js';
-import { ValidateCommand } from './validate-command.js';
+import { CliApp } from './cli-app.js';
+import { EXIT_FAILED, EXIT_OK, EXIT_USAGE } from './support/command.js';
+import { ValidateCommand } from './commands/validate-command.js';
 
-const project = fileURLToPath(new URL('../../../engine/fixtures/project', import.meta.url));
+const project = fileURLToPath(new URL('../../engine/fixtures/project', import.meta.url));
 
 async function run(...argv: string[]): Promise<{ code: number; out: string; err: string }> {
   let out = '';

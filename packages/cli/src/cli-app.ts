@@ -1,64 +1,19 @@
 /**
  * @mechanic cli-app
  * @responsibility Turn argv into one command object, run it against the engine and return its exit code.
- * @hides Command pattern with a registry. Hides the argument parser, `name=value` pairs for --input/--repo, `--from` parsing through step-path-codec, building the engine with config (runs folder = ./runs, project root = cwd), following a live run (progress, Ctrl-C cancels it through the run handle) and mapping results and errors to exit codes. The commands validate, run, rerun, list and show are its implementations, one engine call each.
+ * @hides Command pattern with a registry. Hides the argument parser, `name=value` pairs for --input/--repo, `--from` parsing through step-path-codec, building the engine with config (runs folder = ./runs, project root = cwd) and mapping results and errors to exit codes; the command contract and following a live run (progress, Ctrl-C cancels it through the run handle) live in `support/` (cli-command-support). The commands validate, run, rerun, list and show are its implementations, one engine call each.
  * @interface main(argv) → exit code. Command { name, options, execute(args, { engine, formatter, progress }) → exit code }.
- * @dependsOn engine-api, step-path-codec, output-formatter, progress-renderer, run-request, validation-error
+ * @dependsOn engine-api, cli-command-support, step-path-codec, output-formatter, progress-renderer, run-request, validation-error
  * @rejected One big switch on the command name: options, help and behaviour of all five commands in one function.
  */
 import { resolve } from 'node:path';
 import { parseArgs } from 'node:util';
-import type { ParseArgsConfig } from 'node:util';
 import { createEngine } from '@limnos/engine';
-import type { Engine, EngineConfig, RunHandle } from '@limnos/engine';
-import { JsonFormatter, TextFormatter } from './output-formatter.js';
-import type { OutputFormatter } from './output-formatter.js';
-import { ProgressRenderer } from './progress-renderer.js';
-import type { ProgressLevel } from './progress-renderer.js';
-
-export const EXIT_OK = 0;
-export const EXIT_FAILED = 1;
-export const EXIT_USAGE = 2;
-/** A run stopped with Ctrl-C (128 + SIGINT, as shells report it). */
-export const EXIT_INTERRUPTED = 130;
-
-/** Registers a listener for Ctrl-C (SIGINT) and returns a function that removes it. */
-export type InterruptSource = (listener: () => void) => () => void;
-
-const processInterrupts: InterruptSource = listener => {
-  process.on('SIGINT', listener);
-  process.on('SIGTERM', listener);
-  return () => {
-    process.off('SIGINT', listener);
-    process.off('SIGTERM', listener);
-  };
-};
-
-export type CommandOptions = NonNullable<ParseArgsConfig['options']>;
-
-/** What a command gets to work with. */
-export interface CommandContext {
-  readonly engine: Engine;
-  readonly formatter: OutputFormatter;
-  readonly progress: ProgressRenderer;
-  readonly out: (text: string) => void;
-  readonly interrupts: InterruptSource;
-}
-
-/** The parsed arguments of one command. */
-export interface CommandArgs {
-  readonly positionals: readonly string[];
-  readonly values: Readonly<Record<string, string | boolean | (string | boolean)[] | undefined>>;
-}
-
-/** One CLI command: one engine call plus rendering (rule r11). */
-export interface Command {
-  readonly name: string;
-  readonly usage: string;
-  readonly summary: string;
-  readonly options: CommandOptions;
-  execute(args: CommandArgs, context: CommandContext): Promise<number>;
-}
+import type { Engine, EngineConfig } from '@limnos/engine';
+import { JsonFormatter, TextFormatter } from './output/output-formatter.js';
+import { ProgressRenderer } from './output/progress-renderer.js';
+import { EXIT_OK, EXIT_USAGE, processInterrupts } from './support/command.js';
+import type { Command, CommandArgs, CommandContext, InterruptSource } from './support/command.js';
 
 /** Where the CLI runs and writes; injected so tests can use fakes. */
 export interface CliEnvironment {
@@ -118,43 +73,4 @@ export class CliApp {
     }
     return lines.join('\n');
   }
-}
-
-/**
- * Follows a live run to its end: renders its progress and turns Ctrl-C into `handle.cancel()`, so
- * the engine stops the current step and writes the run as failed instead of the process dying
- * with the run still `running`. Returns the exit code.
- */
-export async function followRun(handle: RunHandle, level: ProgressLevel, { progress, out, interrupts }: CommandContext): Promise<number> {
-  let cancelled = false;
-  const stopListening = interrupts(() => {
-    if (!cancelled) {
-      out('limnos: cancelling: stopping the current step and saving the run as failed…');
-    }
-    cancelled = true;
-    handle.cancel();
-  });
-  const detach = progress.attach(handle, level);
-  try {
-    const run = await handle.done;
-    return run.status === 'succeeded' ? EXIT_OK : cancelled ? EXIT_INTERRUPTED : EXIT_FAILED;
-  } finally {
-    detach();
-    stopListening();
-  }
-}
-
-/** Parses repeated `name=value` options (`--input`, `--repo`) into a record, or returns the bad one. */
-export function parsePairs(values: unknown, option: string): { ok: true; pairs: Record<string, string> } | { ok: false; error: string } {
-  const pairs: Record<string, string> = {};
-  const list = Array.isArray(values) ? values : values === undefined ? [] : [values];
-  for (const value of list) {
-    const text = String(value);
-    const at = text.indexOf('=');
-    if (at < 1) {
-      return { ok: false, error: `--${option} takes name=value, got \`${text}\`` };
-    }
-    pairs[text.slice(0, at)] = text.slice(at + 1);
-  }
-  return { ok: true, pairs };
 }

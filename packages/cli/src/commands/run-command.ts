@@ -1,6 +1,7 @@
-import { EXIT_FAILED, EXIT_USAGE, followRun, parsePairs } from '../cli-app.js';
-import type { Command, CommandArgs, CommandContext } from '../cli-app.js';
-import type { ProgressLevel } from '../progress-renderer.js';
+import { EXIT_FAILED, EXIT_USAGE, parsePairs } from '../support/command.js';
+import { followRun } from '../support/run-follower.js';
+import type { Command, CommandArgs, CommandContext } from '../support/command.js';
+import type { ProgressLevel } from '../output/progress-renderer.js';
 
 /** `limnos run <pipeline>`: start a run and render its live progress. */
 export class RunCommand implements Command {

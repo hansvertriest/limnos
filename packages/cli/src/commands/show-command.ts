@@ -1,7 +1,7 @@
 import { stepPathCodec } from '@limnos/engine';
 import type { StepPath } from '@limnos/engine';
-import { EXIT_FAILED, EXIT_OK, EXIT_USAGE } from '../cli-app.js';
-import type { Command, CommandArgs, CommandContext } from '../cli-app.js';
+import { EXIT_FAILED, EXIT_OK, EXIT_USAGE } from '../support/command.js';
+import type { Command, CommandArgs, CommandContext } from '../support/command.js';
 
 /** `limnos show <run-id>`: the run's node tree and branches, or one step's outputs or transcript. */
 export class ShowCommand implements Command {

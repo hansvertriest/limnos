@@ -1,5 +1,5 @@
-import { EXIT_FAILED, EXIT_OK, EXIT_USAGE } from '../cli-app.js';
-import type { Command, CommandArgs, CommandContext } from '../cli-app.js';
+import { EXIT_FAILED, EXIT_OK, EXIT_USAGE } from '../support/command.js';
+import type { Command, CommandArgs, CommandContext } from '../support/command.js';
 
 /** `limnos validate <pipeline> [--json]`: schema and reference checks, no execution. */
 export class ValidateCommand implements Command {

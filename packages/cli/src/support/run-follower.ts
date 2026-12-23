@@ -1,0 +1,29 @@
+/** @mechanic cli-command-support */
+import type { RunHandle } from '@limnos/engine';
+import type { ProgressLevel } from '../output/progress-renderer.js';
+import { EXIT_FAILED, EXIT_INTERRUPTED, EXIT_OK } from './command.js';
+import type { CommandContext } from './command.js';
+
+/**
+ * Follows a live run to its end: renders its progress and turns Ctrl-C into `handle.cancel()`, so
+ * the engine stops the current step and writes the run as failed instead of the process dying
+ * with the run still `running`. Returns the exit code.
+ */
+export async function followRun(handle: RunHandle, level: ProgressLevel, { progress, out, interrupts }: CommandContext): Promise<number> {
+  let cancelled = false;
+  const stopListening = interrupts(() => {
+    if (!cancelled) {
+      out('limnos: cancelling: stopping the current step and saving the run as failed…');
+    }
+    cancelled = true;
+    handle.cancel();
+  });
+  const detach = progress.attach(handle, level);
+  try {
+    const run = await handle.done;
+    return run.status === 'succeeded' ? EXIT_OK : cancelled ? EXIT_INTERRUPTED : EXIT_FAILED;
+  } finally {
+    detach();
+    stopListening();
+  }
+}

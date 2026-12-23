@@ -6,13 +6,14 @@ import { join } from 'node:path';
 import { createEngine } from '@limnos/engine';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { CliApp, EXIT_FAILED, EXIT_INTERRUPTED, EXIT_OK, EXIT_USAGE } from '../cli-app.js';
-import { ListCommand } from './list-command.js';
-import { RerunCommand } from './rerun-command.js';
-import { RunCommand } from './run-command.js';
-import { ShowCommand } from './show-command.js';
+import { CliApp } from './cli-app.js';
+import { EXIT_FAILED, EXIT_INTERRUPTED, EXIT_OK, EXIT_USAGE } from './support/command.js';
+import { ListCommand } from './commands/list-command.js';
+import { RerunCommand } from './commands/rerun-command.js';
+import { RunCommand } from './commands/run-command.js';
+import { ShowCommand } from './commands/show-command.js';
 
-const fixture = fileURLToPath(new URL('../../../engine/fixtures/project/pipelines/command-demo.yaml', import.meta.url));
+const fixture = fileURLToPath(new URL('../../engine/fixtures/project/pipelines/command-demo.yaml', import.meta.url));
 let root: string;
 
 function git(cwd: string, ...args: string[]): string {
@@ -138,7 +139,7 @@ describe('limnos run, list and show', () => {
 });
 
 describe('limnos run and show with a foreach stack', () => {
-  const stackFixture = fileURLToPath(new URL('../../../engine/fixtures/project/pipelines/stack-demo.yaml', import.meta.url));
+  const stackFixture = fileURLToPath(new URL('../../engine/fixtures/project/pipelines/stack-demo.yaml', import.meta.url));
   const slices = { slices: [{ id: 'model', title: 'Model', description: '', repos: ['a'] }, { id: 'api', title: 'API', description: '' }] };
 
   /** The CLI on an engine whose agent steps (the slicer) write a fixed slice list. */

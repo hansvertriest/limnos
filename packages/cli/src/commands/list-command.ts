@@ -1,5 +1,5 @@
-import { EXIT_OK, EXIT_USAGE } from '../cli-app.js';
-import type { Command, CommandArgs, CommandContext } from '../cli-app.js';
+import { EXIT_OK, EXIT_USAGE } from '../support/command.js';
+import type { Command, CommandArgs, CommandContext } from '../support/command.js';
 
 /** `limnos list`: runs, newest first. */
 export class ListCommand implements Command {
