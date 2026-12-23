@@ -22,4 +22,27 @@ describe('EventJournal', () => {
     expect(lines).toHaveLength(1);
     expect(lines[0]).toMatch(/ lint started \(command\)$/);
   });
+
+  it('reports its own write errors once, as a run.log line and a Warning event, without recursing', () => {
+    const seen: EngineEvent[] = [];
+    const lines: string[] = [];
+    const bus = new EventBus(undefined, error => {
+      throw error;
+    });
+    bus.subscribe(event => seen.push(event));
+    const journal = new EventJournal(bus, {
+      appendEvent: () => {
+        throw new Error('disk full');
+      },
+      appendRunLog: (_id, line) => lines.push(line),
+    });
+    journal.attach('r1');
+    bus.publish({ runId: 'r1', type: 'StepStarted', path: 'lint', kind: 'command' });
+    bus.publish({ runId: 'r1', type: 'StepFinished', path: 'lint', durationMs: 5, outputs: {} });
+    const warnings = seen.filter(e => e.type === 'Warning');
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toMatchObject({ runId: 'r1', message: expect.stringMatching(/could not write the run journal \(StepStarted\): disk full/) as unknown });
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatch(/ warning: could not write the run journal/);
+  });
 });

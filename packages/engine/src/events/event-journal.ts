@@ -8,24 +8,46 @@
  */
 import type { RunStore } from '../store/run-store.js';
 import type { EngineEvent } from './engine-event.js';
-import type { EventSource } from './event-bus.js';
+import type { EventPublisher, EventSource } from './event-bus.js';
 
 /** The part of run-store the journal writes through. */
 export type JournalStore = Pick<RunStore, 'appendEvent' | 'appendRunLog'>;
 
 export class EventJournal {
   constructor(
-    private readonly events: EventSource,
+    private readonly events: EventSource & EventPublisher,
     private readonly store: JournalStore,
   ) {}
 
-  /** Starts journaling one run; call the returned function to stop. */
+  /**
+   * Starts journaling one run; call the returned function to stop. A failing write never reaches
+   * the bus: the first one per run is noted in `run.log` (if that still works) and reported as a
+   * Warning event; later ones are dropped, so a broken disk can't loop or flood the run.
+   */
   public attach(runId: string): () => void {
+    let reported = false;
+    const report = (event: EngineEvent, error: unknown): void => {
+      if (reported) {
+        return;
+      }
+      reported = true;
+      const message = `could not write the run journal (${event.type}): ${error instanceof Error ? error.message : String(error)}; later journal write errors are not reported`;
+      try {
+        this.store.appendRunLog(runId, `${new Date().toISOString()} warning: ${message}`);
+      } catch {
+        // run.log is not writable either: the Warning event is all that's left.
+      }
+      this.events.publish({ runId, type: 'Warning', message });
+    };
     return this.events.subscribe(event => {
-      this.store.appendEvent(runId, event);
-      const line = logLine(event);
-      if (line !== undefined) {
-        this.store.appendRunLog(runId, `${event.time} ${line}`);
+      try {
+        this.store.appendEvent(runId, event);
+        const line = logLine(event);
+        if (line !== undefined) {
+          this.store.appendRunLog(runId, `${event.time} ${line}`);
+        }
+      } catch (error) {
+        report(event, error);
       }
     }, { runId });
   }
