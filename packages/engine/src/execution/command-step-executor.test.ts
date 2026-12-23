@@ -51,7 +51,8 @@ describe('CommandStepExecutor', () => {
 
   it('kills the command and everything it started when the signal aborts', async () => {
     const cancel = new AbortController();
-    const running = new CommandStepExecutor().execute(invocation('echo started; sleep 30 & wait; echo never > after.txt'), {
+    // A short grace period, so a slow SIGTERM under full-suite load still ends in a SIGKILL well within the timeout.
+    const running = new CommandStepExecutor(process.env, 300).execute(invocation('echo started; sleep 30 & wait; echo never > after.txt'), {
       log: (stream, text) => {
         logs.push([stream, text]);
         if (text.includes('started')) {
@@ -64,7 +65,7 @@ describe('CommandStepExecutor', () => {
     expect(result).toMatchObject({ ok: false, error: 'cancelled' });
     expect(result.durationMs).toBeLessThan(10_000);
     await expect(readFile(join(dir, 'after.txt'), 'utf8')).rejects.toThrow();
-  });
+  }, 15_000);
 
   it('kills a command that ignores SIGTERM after the grace period', async () => {
     const cancel = new AbortController();
