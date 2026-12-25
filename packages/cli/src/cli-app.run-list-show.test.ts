@@ -244,6 +244,29 @@ describe('limnos run and show with a foreach stack', () => {
     expect(list.out.split('\n').find(line => line.startsWith(id))).toContain(parent);
   });
 
+  it('reruns with extra context: show lists it with the mode, list marks the run', async () => {
+    await copyFile(stackFixture, join(root, 'pipelines/stack-demo.yaml'));
+    await writeFile(join(root, 'extra.md'), 'more\n');
+    const parent = /run (\S+)/.exec((await stackCli('run', 'pipelines/stack-demo.yaml', '--repo', 'a=a', '--repo', 'b=b')).out)?.[1] ?? '';
+    const rerun = await stackCli('rerun', parent, '--from', 'build', '--context-text', 'Use JWT.', '--context-text', 'Keep it small.', '--context-file', 'extra.md');
+    expect(rerun.code).toBe(EXIT_OK);
+    const id = /run (\S+)/.exec(rerun.out)?.[1] ?? '';
+    const show = await stackCli('show', id);
+    expect(show.out).toContain(`  rerun of ${parent} from build  mode reforge`);
+    expect(show.out).toContain([
+      'extra context',
+      '  text  "Use JWT."  (this run)',
+      '  text  "Keep it small."  (this run)',
+      `  file  runs/${id}/extra-context/${id}/extra.md  (this run, from extra.md)`,
+    ].join('\n'));
+    const list = await stackCli('list');
+    expect(list.out.split('\n').find(line => line.startsWith(id))).toContain('reforge +context');
+    expect(list.out.split('\n').find(line => line.startsWith(parent))).not.toContain('+context');
+    const outside = await stackCli('rerun', parent, '--from', 'build', '--context-file', '../x.md');
+    expect(outside.code).toBe(EXIT_FAILED);
+    expect(outside.out).toContain('extraContext.files[0]');
+  });
+
   it('refuses a rerun without --from, with a bad point or with an unknown slice', async () => {
     await copyFile(stackFixture, join(root, 'pipelines/stack-demo.yaml'));
     const parent = /run (\S+)/.exec((await stackCli('run', 'pipelines/stack-demo.yaml', '--repo', 'a=a', '--repo', 'b=b')).out)?.[1] ?? '';

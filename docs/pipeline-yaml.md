@@ -207,10 +207,20 @@ the parent's nodes before the point and runs again from there.
   point keep their ids, kinds and order; reused slices have the same sub-steps; the parent reached
   the point (every reused node succeeded or was reused).
 - **Inputs**: the parent's values, with `--input` overrides; they only affect steps that run again.
+- **Mode**: a rerun is a `reforge`: the nodes from the point run again from scratch. (`patch`, which
+  changes the previous result instead, is planned; the engine refuses it for now.)
+- **Extra context**: `--context-text "<text>"` and `--context-file <path>` (both repeatable; a file
+  is a relative path inside the project root that exists, else `file-outside-project` or
+  `file-not-found`) add context no YAML declares. Every agent step that runs again gets each entry
+  as a path after its declared context, labelled `Additional context from the user for rerun
+  <id>`; reused nodes and command steps never get it. A rerun inherits its parent's extra context:
+  the entries add up over reruns, each labelled with the run that added it. They are copied into
+  the run's `extra-context/` folder ([runs layout](runs-layout.md)) and `limnos show` lists them.
 - **Fingerprint warnings**: each node records a fingerprint of its definition, settings,
-  instructions, context files and inputs. When a reused node would fingerprint differently now, the
+  instructions, context files, inputs and extra context. When a reused node would fingerprint differently now, the
   rerun warns (`reused step \`<step>\` changed since run <id>: context, …`) and records it in
-  `run.json` `warnings`. It still reuses the node; rerun from earlier to pick the change up.
+  `run.json` `warnings`. It still reuses the node; rerun from earlier to pick the change up. Extra
+  context never makes a reused node warn: reused nodes don't get it.
 
 ## Rejected keys
 

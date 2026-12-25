@@ -1,7 +1,7 @@
 /**
  * @mechanic output-formatter
  * @responsibility Render the engine's returned data for the terminal or as JSON.
- * @hides Strategy: a text formatter and a JSON formatter (`--json`). Hides tables, the step/slice tree, durations and cost formatting, and validation errors with their YAML paths.
+ * @hides Strategy: a text formatter and a JSON formatter (`--json`). Hides tables, the step/slice tree, durations and cost formatting, validation errors with their YAML paths, and a run's mode and extra context (in `show`, and marked in `list`).
  * @interface format(validation-errors | run summaries | run + step-runs | refs | output) → string.
  * @dependsOn engine-api, pipeline, validation-error, run, step-run, refs, step-path-codec, progress-renderer
  * @rejected Formatting inside each command: list and show would format runs differently and --json would be re-implemented five times.
@@ -54,8 +54,8 @@ export class TextFormatter implements OutputFormatter {
     if (runs.length === 0) {
       return 'no runs yet';
     }
-    return table(['ID', 'PIPELINE', 'STATUS', 'PARENT', 'DURATION', 'COST'], runs.map(run => [
-      run.id, run.pipeline, run.status, run.parent ?? '-', run.durationMs !== undefined ? seconds(run.durationMs) : '-', cost(run.costUsd),
+    return table(['ID', 'PIPELINE', 'STATUS', 'PARENT', 'MODE', 'DURATION', 'COST'], runs.map(run => [
+      run.id, run.pipeline, run.status, run.parent ?? '-', `${run.mode ?? '-'}${run.hasExtraContext ? ' +context' : ''}`, run.durationMs !== undefined ? seconds(run.durationMs) : '-', cost(run.costUsd),
     ]));
   }
 
@@ -65,7 +65,7 @@ export class TextFormatter implements OutputFormatter {
       `  started ${run.startedAt}${run.durationMs !== undefined ? `  took ${seconds(run.durationMs)}` : ''}  cost ${cost(run.costUsd)}`,
     ];
     if (run.parent !== undefined) {
-      lines.push(`  rerun of ${run.parent} from ${run.from ?? '?'}`);
+      lines.push(`  rerun of ${run.parent} from ${run.from ?? '?'}  mode ${run.mode ?? 'reforge'}`);
     }
     if (run.to !== undefined) {
       lines.push(`  stopped after ${run.to}`);
@@ -81,6 +81,13 @@ export class TextFormatter implements OutputFormatter {
       lines.push('', 'inputs');
       for (const [name, value] of inputs) {
         lines.push(`  ${name}  ${value.type === 'file' ? this.path(value.path) : JSON.stringify(value.value)}`);
+      }
+    }
+    if (run.extraContext.length > 0) {
+      lines.push('', 'extra context');
+      for (const entry of run.extraContext) {
+        const by = entry.addedBy === run.id ? 'this run' : entry.addedBy;
+        lines.push(entry.kind === 'text' ? `  text  ${JSON.stringify(entry.note)}  (${by})` : `  file  ${this.path(entry.path)}  (${by}, from ${this.path(entry.source)})`);
       }
     }
     lines.push('', 'steps', ...this.tree(steps, repo));
