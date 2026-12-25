@@ -1,0 +1,65 @@
+import type { ComponentChildren } from 'preact';
+import type { Display } from '../presentation/node-presentation';
+
+/** The status glyph: an ingot in the status's metal, with the hammer mark when patched. */
+export function Glyph({ display }: { readonly display: Display }) {
+  return <i class={`g ${display.tone}${display.patched ? ' hm' : ''}`} title={display.aside !== undefined ? `${display.word}, ${display.aside}` : display.word} />;
+}
+
+/** A status pill: glyph, word and its aside (`forging`, `tempered`, `patched`). */
+export function Pill({ display, word }: { readonly display: Display; readonly word?: string }) {
+  return (
+    <span class={`pill ${display.tone}`}>
+      <Glyph display={display} />
+      {word ?? display.word}
+      {display.aside !== undefined && <span class="fnt"> · {display.aside}</span>}
+    </span>
+  );
+}
+
+export function Hammer() {
+  return (
+    <svg class="ham" width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M1.6 4.2 L5 1.2 L7.6 4 L4.2 7 Z" />
+      <path d="M5.9 5.5 L10.8 10.6" />
+    </svg>
+  );
+}
+
+/** The `patched` tag next to a run or slice. */
+export function PatchTag() {
+  return <span class="ptag" title="Started from the parent's result instead of starting over"><Hammer />patched</span>;
+}
+
+export function Logo() {
+  return (
+    <div class="logo">
+      <svg width="20" height="18" viewBox="0 0 20 18" fill="none">
+        <path d="M1.5 16.5 L7.5 5 L10 8.5 L12.5 5 L18.5 16.5 Z" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round" />
+        <path d="M8.7 1.5 Q10 3 10 4.6 M11.4 2.2 Q11.1 3.5 10.6 4.4" stroke="var(--em)" stroke-width="1.2" stroke-linecap="round" />
+      </svg>
+      LIMNOS
+    </div>
+  );
+}
+
+/** Loading placeholder bars. */
+export function Skeleton({ lines, full }: { readonly lines: number; readonly full?: boolean }) {
+  return <>{Array.from({ length: lines }, (_, i) => <div key={i} class={`sk${full === true ? ' full' : ''}`} style={{ width: `${40 + ((i * 37) % 50)}%` }} />)}</>;
+}
+
+/** An empty state: a big line and an explanation. */
+export function Empty({ title, children }: { readonly title?: string; readonly children?: ComponentChildren }) {
+  return (
+    <div class="empty">
+      {title !== undefined && <div class="big">{title}</div>}
+      {children}
+    </div>
+  );
+}
+
+/** Text with `backticks` shown as code. */
+export function Ticked({ text }: { readonly text: string }) {
+  const parts = text.split(/`([^`]+)`/);
+  return <>{parts.map((part, i) => i % 2 === 1 ? <code key={i}>{part}</code> : part)}</>;
+}
