@@ -2,7 +2,7 @@ import { useEffect, useState } from 'preact/hooks';
 import type { ExtraContextItem } from '../../contract/ui-api-contract';
 import { ApiFailure } from '../api/ui-api-client';
 import {
-  cancelAction, displayNode, displayRun, formatDuration, formatTime, formatTokens, formatUsd, shortSha, sliceDisplay,
+  axisTicks, cancelAction, displayNode, displayRun, formatDuration, formatTime, formatTokens, formatUsd, shortSha, sliceDisplay,
   timelineRows,
 } from '../presentation/node-presentation';
 import type { TimelineRow } from '../presentation/node-presentation';
@@ -213,7 +213,7 @@ function Timeline({ state }: { readonly state: RunViewState }) {
       {rows.map(row => <TimelineItem key={row.kind === 'slice' ? row.path : row.node.path} row={row} state={state} start={start} total={total} onSelect={select} />)}
       <div class="tlax">
         <span />
-        <div>{[0, 0.25, 0.5, 0.75, 1].map(f => <span key={f}>{formatDuration(total * f)}</span>)}</div>
+        <div>{axisTicks(total).map(tick => <span key={tick.label} style={{ left: `${tick.at * 100}%` }}>{tick.label}</span>)}</div>
         <span />
       </div>
       <div class="fnt" style={{ fontSize: '11px', marginTop: '6px' }}>

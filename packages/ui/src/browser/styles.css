@@ -162,7 +162,9 @@ font-family:var(--sans);font-size:13px;line-height:1.4;color:var(--tx);backgroun
 #lm .bar.C{background:var(--fl);opacity:.5}
 #lm .bar.L{background:var(--em);animation:lmb 2.8s ease-in-out infinite}
 #lm .tlax{display:grid;grid-template-columns:190px 1fr 74px;gap:12px;padding:0 6px;font-size:10.5px;color:var(--ft);font-family:var(--mono)}
-#lm .tlax div{display:flex;justify-content:space-between}
+#lm .tlax div{position:relative;height:14px}
+#lm .tlax div span{position:absolute;top:0;transform:translateX(-50%);white-space:nowrap}
+#lm .tlax div span:first-child{transform:none}
 #lm .form{padding:0 22px 24px;max-width:860px}
 #lm .fld{display:grid;grid-template-columns:170px 1fr;gap:14px;align-items:start;padding:12px 0;border-bottom:1px solid var(--ln)}
 #lm .fld>.l{padding-top:6px}

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Run, StepRun } from '../../contract/ui-api-contract';
 import {
-  cancelAction, displayNode, displayRun, formatDuration, formatTokens, formatUsd, previewActionDisplay, sliceDisplay, slicesOf, STALE_AFTER_MS,
+  axisTicks, cancelAction, displayNode, displayRun, formatDuration, formatTokens, formatUsd, previewActionDisplay, sliceDisplay, slicesOf, STALE_AFTER_MS,
   tabsFor, timelineRows, transcriptLine,
 } from './node-presentation';
 
@@ -87,8 +87,22 @@ describe('node-presentation', () => {
     expect(formatDuration(247_000)).toBe('4m 07s');
     expect(formatDuration(3_780_000)).toBe('1h 03m');
     expect(formatDuration(undefined)).toBe('');
+    expect(formatDuration(0)).toBe('0s');
+    expect(formatDuration(340)).toBe('340ms');
+    expect(formatDuration(1000)).toBe('1s');
+    expect(formatDuration(4_234)).toBe('4.2s');
+    expect(formatDuration(9_960)).toBe('10s');
     expect(formatUsd(1.5)).toBe('$1.50');
     expect(formatTokens({ input: 262_000, output: 1_200_000 })).toBe('262k in · 1.2M out');
+  });
+
+  it('gives the timeline axis distinct round ticks, also for a sub-second run', () => {
+    const short = axisTicks(1_080);
+    expect(short.map(tick => tick.label)).toEqual(['0s', '250ms', '500ms', '750ms', '1s']);
+    expect(new Set(short.map(tick => tick.label)).size).toBe(short.length);
+    expect(short.every(tick => tick.at >= 0 && tick.at <= 1)).toBe(true);
+    expect(axisTicks(4_000_000).map(tick => tick.label)).toEqual(['0s', '15m', '30m', '45m', '1h']);
+    expect(axisTicks(0)).toEqual([{ label: '0s', at: 0 }]);
   });
 
   it('shows a preview action in the metal of what it will become: reuse steel, patch with the hammer, skip dashed', () => {

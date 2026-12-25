@@ -2,7 +2,7 @@
  * @mechanic node-presentation
  * @responsibility Decide how a run or node is shown: its display status, metal, marks and labels.
  * @hides Pure functions. Hides the mapping from stored state to what the user sees: cancelled derived from a failed status with the cancel error, reused shown as tempered (steel), succeeded as bronze, running as ember, skipped and pending as ash, the patch hammer, a running run not owned by this server with no event for 20 minutes shown as stale, durations, cost and the node label (the `step[:slice]` user form arrives with the run view, since the browser can't use step-path-codec).
- * @interface displayNode(node) / displayRun(run, liveness) → { status, tone, word, patched }; sliceDisplay(sub-nodes); timelineRows(nodes); transcriptLine(entry); previewActionDisplay(action); cancelAction(run, owned); formatDuration, formatUsd, formatTokens, shortSha.
+ * @interface displayNode(node) / displayRun(run, liveness) → { status, tone, word, patched }; sliceDisplay(sub-nodes); timelineRows(nodes); transcriptLine(entry); previewActionDisplay(action); cancelAction(run, owned); axisTicks(total); formatDuration, formatUsd, formatTokens, shortSha.
  * @dependsOn ui-api-contract
  * @rejected Status rules inside each screen's markup: the derived states (cancelled, tempered, stale) are exactly the ones that drift when written twice.
  */
@@ -270,7 +270,17 @@ export function formatDuration(ms: number | undefined): string {
   if (ms === undefined || !Number.isFinite(ms)) {
     return '';
   }
-  const seconds = Math.max(0, Math.round(ms / 1000));
+  if (ms <= 0) {
+    return '0s';
+  }
+  if (ms < 1000) {
+    return `${Math.round(ms)}ms`;
+  }
+  if (ms < 9950) {
+    const tenths = Math.round(ms / 100);
+    return tenths % 10 === 0 ? `${tenths / 10}s` : `${(tenths / 10).toFixed(1)}s`;
+  }
+  const seconds = Math.round(ms / 1000);
   if (seconds < 60) {
     return `${seconds}s`;
   }
@@ -279,6 +289,34 @@ export function formatDuration(ms: number | undefined): string {
     return `${minutes}m ${pad(seconds % 60)}s`;
   }
   return `${Math.floor(minutes / 60)}h ${pad(minutes % 60)}m`;
+}
+
+/** A tick on the timeline axis: its label and where it sits, as a share (0–1) of the axis. */
+export interface AxisTick {
+  readonly label: string;
+  readonly at: number;
+}
+
+const TICK_STEPS_MS = [
+  100, 200, 250, 500, 1000, 2000, 5000, 10_000, 15_000, 30_000, 60_000, 120_000, 300_000, 600_000, 900_000, 1_800_000, 3_600_000,
+  7_200_000, 10_800_000, 21_600_000,
+];
+
+/**
+ * The ticks of a timeline axis `totalMs` long: 0 and then a round step (100ms … 6h) chosen so there
+ * are at most `maxTicks` ticks, each with a distinct label.
+ */
+export function axisTicks(totalMs: number, maxTicks = 5): readonly AxisTick[] {
+  if (!(totalMs > 0)) {
+    return [{ label: formatDuration(0), at: 0 }];
+  }
+  const step = TICK_STEPS_MS.find(candidate => totalMs / candidate < maxTicks) ?? Math.ceil(totalMs / (maxTicks - 1) / 3_600_000) * 3_600_000;
+  const ticks: AxisTick[] = [];
+  for (let at = 0; at <= totalMs; at += step) {
+    // Round steps make the trailing unit zero: `15m`, not `15m 00s`.
+    ticks.push({ label: formatDuration(at).replace(/ 00[sm]$/, ''), at: at / totalMs });
+  }
+  return ticks;
 }
 
 export function formatUsd(usd: number | undefined): string {
