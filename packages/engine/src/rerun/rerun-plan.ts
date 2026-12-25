@@ -1,13 +1,14 @@
 /**
  * @entity rerun-plan
- * @holds Internal. The decision for a rerun: parent run, the pipeline used (current files or the parent's snapshot), the start node, the nodes before it to reuse (the parent's state of each, by storage path), the branch tips to restore per repo, and the parent's repos. Fingerprint warnings are not part of it: they need the new run's resolved context, so step-runner compares fingerprints as it reuses each node.
+ * @holds Internal. The decision for a rerun: parent run, the pipeline used (current files or the parent's snapshot), the start node, the nodes before it to reuse (the parent's state of each, by storage path), the branch tips to restore per repo, and the parent's repos; the mode and the bound extra context (the parent's entries, then this run's). Fingerprint warnings are not part of it: they need the new run's resolved context, so step-runner compares fingerprints as it reuses each node.
  * @invariant The start node exists in both the parent and the pipeline used; a slice index exists in the reused slice list.
  * @invariant Every reused node succeeded in the parent (or was reused there).
- * @dependsOn run, step-run, step-path, refs, repo-binding
+ * @dependsOn run, step-run, step-path, refs, repo-binding, extra-context
  */
+import type { BoundExtraContext } from '../run/extra-context.js';
 import type { RepoSource } from '../run/repo-binding.js';
 import type { RestorePoint } from '../run/refs.js';
-import type { Run } from '../run/run.js';
+import type { RerunMode, Run } from '../run/run.js';
 import type { StepRun } from '../run/step-run.js';
 import type { NodePath } from '../step-path/step-path.js';
 
@@ -25,4 +26,7 @@ export interface RerunPlan {
   readonly repos: readonly RepoSource[];
   /** Whether the pipeline is the parent's snapshot. */
   readonly snapshot: boolean;
+  readonly mode: RerunMode;
+  /** The parent's entries (inherited), then this run's new ones (no `addedBy` yet). */
+  readonly extraContext: readonly BoundExtraContext[];
 }

@@ -158,11 +158,12 @@ export class RunStore {
 
   /**
    * Copies extra context into `extra-context/<added-by>/`: the texts a run added go into one
-   * `note.md`, its files keep their names (a clash gets a number prefix). Returns the stored
-   * entries in the same order.
+   * `note.md`, its files keep their names (a clash gets a number prefix). An entry without
+   * `addedBy` is this run's. Returns the stored entries in the same order.
    */
-  public async snapshotExtraContext(id: string, entries: readonly BoundExtraContext[]): Promise<ExtraContextEntry[]> {
+  public async snapshotExtraContext(id: string, bound: readonly BoundExtraContext[]): Promise<ExtraContextEntry[]> {
     const root = join(this.runDir(id), EXTRA_CONTEXT_DIR);
+    const entries = bound.map(entry => ({ ...entry, addedBy: entry.addedBy ?? id }));
     const notes = new Map<string, string[]>();
     for (const entry of entries) {
       if (entry.kind === 'text') {

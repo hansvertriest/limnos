@@ -97,7 +97,7 @@ beforeEach(async () => {
   store = new RunStore(join(root, 'runs'));
   const fileSystem = new NodeFileSystem();
   const loader = new PipelineLoader(fileSystem, new PipelineValidator(defaultRules(fileSystem, new TemplateEngine())), project);
-  planner = new RerunPlanner(store, loader, project);
+  planner = new RerunPlanner(store, loader, project, fileSystem);
 });
 
 afterEach(async () => {
@@ -266,5 +266,53 @@ describe('RerunPlanner: structural errors', () => {
     expect(await codes({ to: 'prepare' })).toEqual(['invalid-value to: `prepare` comes before the rerun point `build`']);
     expect(await codes({ to: 'nope' })).toEqual(['unknown-step to: `nope` is not a top-level step of stack-demo']);
     expect(await codes({ snapshot: true, pipeline: 'x.yaml' })).toEqual(['invalid-value pipeline: `snapshot` and `pipeline` exclude each other: the snapshot is the parent\'s pipeline']);
+  });
+});
+
+describe('RerunPlanner: mode and extra context', () => {
+  it('is a reforge without extra context by default', async () => {
+    await parentRun();
+    const result = await plan({});
+    expect(result.ok && result.value.plan).toMatchObject({ mode: 'reforge', extraContext: [] });
+  });
+
+  it('rejects patch mode for now', async () => {
+    await parentRun();
+    expect(await codes({ mode: 'patch', extraContext: { texts: ['x'] } })).toEqual([
+      'invalid-value mode: patch mode is not available yet; rerun as a reforge (the default)',
+    ]);
+  });
+
+  it('inherits the parent\'s entries and adds the new texts and files after them, unlabelled until the run exists', async () => {
+    await parentRun();
+    const parent = await store.readRun(PARENT);
+    if (parent === undefined) {
+      throw new Error('no parent');
+    }
+    await store.writeRun({
+      ...parent,
+      extraContext: [
+        { kind: 'text', addedBy: '20261222-0900-aaa', note: 'old', path: '/runs/p/extra-context/20261222-0900-aaa/note.md' },
+        { kind: 'file', addedBy: PARENT, source: '/src/a.md', path: '/runs/p/extra-context/x/a.md' },
+      ],
+    });
+    await writeFile(join(project, 'notes.md'), 'n');
+    const result = await plan({ extraContext: { texts: ['use JWT'], files: ['notes.md'] } });
+    expect(result.ok && result.value.plan.extraContext).toEqual([
+      { kind: 'text', addedBy: '20261222-0900-aaa', note: 'old' },
+      { kind: 'file', addedBy: PARENT, source: '/src/a.md', from: '/runs/p/extra-context/x/a.md' },
+      { kind: 'text', note: 'use JWT' },
+      { kind: 'file', source: join(project, 'notes.md'), from: join(project, 'notes.md') },
+    ]);
+  });
+
+  it('rejects a file outside the project, a missing file and an empty text', async () => {
+    await parentRun();
+    expect(await codes({ extraContext: { texts: [' '], files: ['../secret.md', '/etc/passwd', 'missing.md'] } })).toEqual([
+      'invalid-value extraContext.texts[0]: an extra context text is empty',
+      'file-outside-project extraContext.files[0]: file `../secret.md` must be a relative path inside the project root (no absolute path, no `..`)',
+      'file-outside-project extraContext.files[1]: file `/etc/passwd` must be a relative path inside the project root (no absolute path, no `..`)',
+      'file-not-found extraContext.files[2]: file `missing.md` does not exist (paths resolve against the project root)',
+    ]);
   });
 });

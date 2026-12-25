@@ -1,13 +1,16 @@
 /**
  * @mechanic rerun-planner
  * @responsibility Decide what a rerun reuses and where it starts.
- * @hides A service. Hides loading the parent, choosing current files vs the parent's snapshot, resolving `from` (step or step:slice) against both pipelines and the reused slice list, the structural checks (from exists in both, reused ids kept, parent reached the point, same repos), replaying the reused nodes' commits into the branch tips to restore, and carrying the parent's input values with the overrides. Fingerprints are compared later, by step-runner, as each node is reused.
- * @interface plan(rerun request) → the plan, the pipeline to use and the run's input values, or validation errors.
- * @dependsOn run-store, pipeline-loader, pipeline-schema, pipeline, step-path-codec, rerun-plan, run-request, run, step-run, refs, slice, validation-error, repo-binding, step-definition, step-path
+ * @hides A service. Hides loading the parent, choosing current files vs the parent's snapshot, resolving `from` (step or step:slice) against both pipelines and the reused slice list, the structural checks (from exists in both, reused ids kept, parent reached the point, same repos), replaying the reused nodes' commits into the branch tips to restore, carrying the parent's input values with the overrides, the mode (only reforge is built so far), and binding the extra context (the parent's entries inherited, the new texts and files checked to exist inside the project; the new entries belong to the run being created). Fingerprints are compared later, by step-runner, as each node is reused.
+ * @interface plan(rerun request) → the plan (with mode and extra context), the pipeline to use and the run's input values, or validation errors.
+ * @dependsOn engine-config, extra-context, run-store, pipeline-loader, pipeline-schema, pipeline, step-path-codec, rerun-plan, run-request, run, step-run, refs, slice, validation-error, repo-binding, step-definition, step-path
  * @rejected Copying the parent run folder and deleting from the point on: it mutates history-shaped data by hand and can't compare fingerprints.
  */
+import { isAbsolute, resolve } from 'node:path';
+import type { FileSystem } from '../config/engine-config.js';
 import type { PipelineLoader } from '../loader/pipeline-loader.js';
 import type { DeepReadonly, Pipeline } from '../pipeline/pipeline.js';
+import type { BoundExtraContext } from '../run/extra-context.js';
 import type { RepoRestore, RestorePoint, RestoredSlice } from '../run/refs.js';
 import type { RerunRequest } from '../run/run-request.js';
 import type { Run } from '../run/run.js';
@@ -44,6 +47,7 @@ export class RerunPlanner {
     private readonly store: PlannerStore,
     private readonly loader: Pick<PipelineLoader, 'load'>,
     private readonly projectRoot: string,
+    private readonly fileSystem: Pick<FileSystem, 'exists'>,
   ) {}
 
   public async plan(request: RerunRequest): Promise<Checked<PlannedRerun>> {
@@ -59,6 +63,13 @@ export class RerunPlanner {
     const from = stepPathCodec.format(request.from, 'user');
     if (request.from.subStep !== undefined) {
       return fail('invalid-step-path', 'from', `\`${from}\`: rerun from a step or a slice (\`<step>[:<slice>]\`), not from a sub-step`);
+    }
+    if (request.mode === 'patch') {
+      return fail('invalid-value', 'mode', 'patch mode is not available yet; rerun as a reforge (the default)');
+    }
+    const extraContext = await this.bindExtraContext(request, parent);
+    if (!extraContext.ok) {
+      return extraContext;
     }
     if (request.snapshot === true && request.pipeline !== undefined) {
       return fail('invalid-value', 'pipeline', '`snapshot` and `pipeline` exclude each other: the snapshot is the parent\'s pipeline');
@@ -141,8 +152,43 @@ export class RerunPlanner {
       restore: restorePoint(parent, reused, slice => Object.keys(parent.repos).filter(repo => refs?.[repo]?.slices[slice] !== undefined)),
       repos: Object.values(parent.repos).map(({ name, path, base, baseSha }) => ({ name, path, base, baseSha })),
       snapshot: request.snapshot === true,
+      mode: request.mode ?? 'reforge',
+      extraContext: extraContext.value,
     };
     return { ok: true, value: { plan, pipeline, pipelineRoot, pipelineFile: request.snapshot === true ? parent.pipelineFile : pipeline.sourceFile, inputs, origins } };
+  }
+
+  /**
+   * The parent's entries, inherited as they are (a file is copied from the parent's copy), then
+   * the request's texts and files. A new file is a relative path inside the project that exists.
+   */
+  private async bindExtraContext(request: RerunRequest, parent: Run): Promise<Checked<BoundExtraContext[]>> {
+    const inherited = parent.extraContext.map((entry): BoundExtraContext => entry.kind === 'text'
+      ? { kind: 'text', addedBy: entry.addedBy, note: entry.note }
+      : { kind: 'file', addedBy: entry.addedBy, source: entry.source, from: entry.path });
+    const errors: ValidationError[] = [];
+    const added: BoundExtraContext[] = [];
+    for (const [k, note] of (request.extraContext?.texts ?? []).entries()) {
+      if (note.trim() === '') {
+        errors.push(error('invalid-value', `extraContext.texts[${k}]`, 'an extra context text is empty'));
+      } else {
+        added.push({ kind: 'text', note });
+      }
+    }
+    for (const [k, file] of (request.extraContext?.files ?? []).entries()) {
+      const path = `extraContext.files[${k}]`;
+      if (isAbsolute(file) || file.split(/[\\/]/).includes('..')) {
+        errors.push(error('file-outside-project', path, `file \`${file}\` must be a relative path inside the project root (no absolute path, no \`..\`)`));
+        continue;
+      }
+      const source = resolve(this.projectRoot, file);
+      if (!await this.fileSystem.exists(source)) {
+        errors.push(error('file-not-found', path, `file \`${file}\` does not exist (paths resolve against the project root)`));
+        continue;
+      }
+      added.push({ kind: 'file', source, from: source });
+    }
+    return errors.length > 0 ? { ok: false, errors } : { ok: true, value: [...inherited, ...added] };
   }
 
   /** The new pipeline's repos must be the parent's: same names (the paths come from the parent). */

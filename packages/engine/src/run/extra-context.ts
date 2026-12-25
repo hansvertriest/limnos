@@ -28,12 +28,13 @@ export type ExtraContextEntry =
 
 /**
  * An entry before it is copied into a run: a text, or a file to copy (`from`) with its original
- * source. An inherited file is copied from the parent's copy but keeps its first source.
+ * source. An inherited file is copied from the parent's copy but keeps its first source. A new
+ * entry has no `addedBy` yet: it is the run being created, whose id is known only then.
  * @entity extra-context
  */
 export type BoundExtraContext =
-  | { readonly kind: 'text'; readonly addedBy: string; readonly note: string }
-  | { readonly kind: 'file'; readonly addedBy: string; readonly source: string; readonly from: string };
+  | { readonly kind: 'text'; readonly addedBy?: string; readonly note: string }
+  | { readonly kind: 'file'; readonly addedBy?: string; readonly source: string; readonly from: string };
 
 /**
  * An entry with its content, as a client reads it.

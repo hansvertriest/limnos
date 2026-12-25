@@ -1,10 +1,11 @@
 /**
  * @entity run-request
- * @holds What a client asks for. New run: pipeline (or its path), input values, repo paths by name, optional `to` step. Rerun: parent run id, `from` (a step-path), `snapshot` flag, optional pipeline path, input overrides for steps from the point on, optional `to`.
+ * @holds What a client asks for. New run: pipeline (or its path), input values, repo paths by name, optional `to` step. Rerun: parent run id, `from` (a step-path), `snapshot` flag, optional pipeline path, input overrides for steps from the point on, optional `to`, `mode` (reforge, the default, or patch), and new extra context (text and/or file paths).
  * @invariant A rerun carries no repo paths: it always uses the parent's repos.
  * @dependsOn pipeline, step-path
  */
 import type { Pipeline } from '../pipeline/pipeline.js';
+import type { RerunMode } from './run.js';
 import type { StepPath } from '../step-path/step-path.js';
 
 /** A request for a new run. */
@@ -37,4 +38,18 @@ export interface RerunRequest {
   readonly inputs?: Readonly<Record<string, string>>;
   /** Stop the rerun after this top-level step. */
   readonly to?: string;
+  /** `reforge` (the default) runs the nodes from the point again from scratch; `patch` changes their previous result. */
+  readonly mode?: RerunMode;
+  /** New extra context for the agent steps that run again; the parent's is inherited. */
+  readonly extraContext?: ExtraContextRequest;
+}
+
+/**
+ * The user's new extra context for a rerun.
+ * @entity run-request
+ */
+export interface ExtraContextRequest {
+  readonly texts?: readonly string[];
+  /** Files, relative to the project root. */
+  readonly files?: readonly string[];
 }

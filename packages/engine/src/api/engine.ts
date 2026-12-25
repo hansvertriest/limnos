@@ -297,5 +297,5 @@ export function createEngine(config: EngineConfig): Engine {
   const executors = new ExecutorRegistry({ agent: new AgentStepExecutor(), command: new CommandStepExecutor(), ...overrides.executors });
   const steps = new StepRunner(executors, new ContextResolver(store), templates, new OutputCollector(store), new Fingerprinter(templates), store, bus, now);
   const runner = new PipelineRunner(store, bus, new EventJournal(bus, store), new RunWorkspaceFactory(git, bus), steps, new StackRunner(steps, store, bus, now), config.projectRoot, now);
-  return new LimnosEngine(loader, new InputBinder(fileSystem, git, config.projectRoot), runner, new RerunPlanner(store, loader, config.projectRoot), store, bus);
+  return new LimnosEngine(loader, new InputBinder(fileSystem, git, config.projectRoot), runner, new RerunPlanner(store, loader, config.projectRoot, fileSystem), store, bus);
 }
