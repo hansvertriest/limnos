@@ -1,4 +1,4 @@
-import { realpath, writeFile } from 'node:fs/promises';
+import { realpath, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { git, tempRoot } from '../testing/temp-repos.js';
@@ -41,6 +41,19 @@ describe('GitCli', () => {
     expect(git(repo, 'branch', '--show-current')).toBe('main');
     expect(git(worktree, 'branch', '--show-current')).toBe('limnos/x');
     expect(await client.branchSha('limnos/x')).toBe(git(repo, 'rev-parse', 'main'));
+  });
+
+  it('adds a detached worktree without creating a branch, and prunes worktrees whose folder is gone', async () => {
+    const client = new GitCli(repo);
+    const worktree = join(root.dir, 'detached');
+    const branches = git(repo, 'branch', '--list');
+    await client.addWorktree(worktree, undefined, 'main');
+    expect(await new GitCli(worktree).currentBranch()).toBeUndefined();
+    expect(await new GitCli(worktree).headSha()).toBe(git(repo, 'rev-parse', 'main'));
+    expect(git(repo, 'branch', '--list')).toBe(branches);
+    await rm(worktree, { recursive: true, force: true });
+    await client.pruneWorktrees();
+    expect(git(repo, 'worktree', 'list')).not.toContain('detached');
   });
 
   it('reads the current branch and tells ancestors apart', async () => {

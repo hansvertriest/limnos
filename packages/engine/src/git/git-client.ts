@@ -2,7 +2,7 @@
  * @mechanic git-client
  * @responsibility Run git operations on one repository.
  * @hides An Adapter over the git CLI (child_process). Hides commands, output parsing and git errors.
- * @interface topLevel, commonDir, resolveCommit, addWorktree, createBranch, checkout, changedFiles, commitAll(message) → sha, branchSha, headSha, currentBranch, isAncestor, removeWorktree, deleteBranch.
+ * @interface topLevel, commonDir, resolveCommit, addWorktree (on a new branch, or detached), createBranch, checkout, changedFiles, commitAll(message) → sha, branchSha, headSha, currentBranch, isAncestor, removeWorktree, pruneWorktrees, deleteBranch.
  * @rejected A JS git library: weaker worktree support than the real CLI. Also rejected: shelling out to git wherever needed, which leaves git output parsing in five places.
  */
 import { execFile } from 'node:child_process';
@@ -20,8 +20,8 @@ export interface GitClient {
   commonDir(): Promise<string>;
   /** The commit a ref points at, or undefined if it doesn't resolve. */
   resolveCommit(ref: string): Promise<string | undefined>;
-  /** Adds a worktree at `path` on a new branch `branch` that starts at `startPoint`. */
-  addWorktree(path: string, branch: string, startPoint: string): Promise<void>;
+  /** Adds a worktree at `path` on a new branch `branch` that starts at `startPoint`; without a branch, detached at `startPoint`. */
+  addWorktree(path: string, branch: string | undefined, startPoint: string): Promise<void>;
   createBranch(name: string, at: string): Promise<void>;
   checkout(name: string): Promise<void>;
   /** Paths with uncommitted changes, untracked files included. */
@@ -35,6 +35,8 @@ export interface GitClient {
   currentBranch(): Promise<string | undefined>;
   /** Removes a worktree (and its folder), even with changes in it. */
   removeWorktree(path: string): Promise<void>;
+  /** Forgets worktrees whose folder is gone. */
+  pruneWorktrees(): Promise<void>;
   /** Deletes a local branch, merged or not. */
   deleteBranch(name: string): Promise<void>;
   /** Whether `ancestor` is `descendant` or one of its ancestors. */
@@ -81,8 +83,8 @@ export class GitCli implements GitClient {
     return (await this.tryGit(['rev-parse', '--verify', '--quiet', `${ref}^{commit}`]))?.trim();
   }
 
-  public async addWorktree(path: string, branch: string, startPoint: string): Promise<void> {
-    await this.git(['worktree', 'add', '-b', branch, path, startPoint]);
+  public async addWorktree(path: string, branch: string | undefined, startPoint: string): Promise<void> {
+    await this.git(['worktree', 'add', ...branch !== undefined ? ['-b', branch] : ['--detach'], path, startPoint]);
   }
 
   public async createBranch(name: string, at: string): Promise<void> {
@@ -133,6 +135,10 @@ export class GitCli implements GitClient {
 
   public async removeWorktree(path: string): Promise<void> {
     await this.git(['worktree', 'remove', '--force', path]);
+  }
+
+  public async pruneWorktrees(): Promise<void> {
+    await this.git(['worktree', 'prune']);
   }
 
   public async deleteBranch(name: string): Promise<void> {
