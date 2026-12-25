@@ -3,7 +3,7 @@ import {
   displayNode, displayRun, displaySummaryStatus, formatDuration, formatTime, formatUsd, lastActivity,
 } from '../presentation/node-presentation';
 import { api, router, runsList } from '../services';
-import { OfflineBanner } from './app';
+import { OfflineBanner } from './offline-banner';
 import { now } from './clock';
 import { Glyph, PatchTag, Pill, Skeleton } from './glyph';
 

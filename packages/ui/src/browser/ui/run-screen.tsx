@@ -9,7 +9,7 @@ import type { TimelineRow } from '../presentation/node-presentation';
 import { api, router, runsList, runView } from '../services';
 import { pointOf } from '../state/rerun-form';
 import type { LiveNode, RunViewState } from '../state/run-view-state';
-import { OfflineBanner } from './app';
+import { OfflineBanner } from './offline-banner';
 import { now } from './clock';
 import { Empty, Glyph, Hammer, PatchTag, Pill, Skeleton, Ticked } from './glyph';
 import { Detail } from './node-detail';

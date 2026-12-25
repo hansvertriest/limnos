@@ -3,7 +3,7 @@ import type { InputSpec, PipelineEntry } from '../../contract/ui-api-contract';
 import type { FieldErrors } from '../api/ui-api-client';
 import { api, router } from '../services';
 import { NewRunForm, fieldOf, isRequired } from '../state/new-run-form';
-import { OfflineBanner } from './app';
+import { OfflineBanner } from './offline-banner';
 import { Empty, Skeleton, Ticked } from './glyph';
 import { useResource } from './use-resource';
 

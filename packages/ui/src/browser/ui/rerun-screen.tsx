@@ -7,7 +7,7 @@ import {
 import { api, router } from '../services';
 import { RerunForm, initialDraft, pointOf } from '../state/rerun-form';
 import type { PipelineSource, PreviewState, RerunDraft } from '../state/rerun-form';
-import { OfflineBanner } from './app';
+import { OfflineBanner } from './offline-banner';
 import { Empty, Glyph, Hammer, Skeleton, Ticked } from './glyph';
 import { FieldError } from './new-run-screen';
 import { pipelineOf, useRunPipeline } from './run-data';

@@ -2,7 +2,7 @@ import { useState } from 'preact/hooks';
 import type { PipelineEntry, ValidationError } from '../../contract/ui-api-contract';
 import { ApiFailure } from '../api/ui-api-client';
 import { api, router } from '../services';
-import { OfflineBanner } from './app';
+import { OfflineBanner } from './offline-banner';
 import { Empty, Skeleton, Ticked } from './glyph';
 import { useResource } from './use-resource';
 
