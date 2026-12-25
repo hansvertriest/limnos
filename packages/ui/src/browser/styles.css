@@ -286,3 +286,49 @@ font-family:var(--sans);font-size:13px;line-height:1.4;color:var(--tx);backgroun
 #lm .md pre{font-family:var(--mono);font-size:11.5px;background:var(--pn);border:1px solid var(--ln);border-radius:6px;padding:8px 10px;white-space:pre-wrap}
 #lm .md h1,#lm .md h2,#lm .md h3,#lm .md h4{margin:14px 0 6px}
 #lm .md h1{font-size:16px}#lm .md h2{font-size:14px}#lm .md h3,#lm .md h4{font-size:13px}
+#lm .top .srv{margin-top:0}
+#lm .tabs{overflow-x:auto;scrollbar-width:none}
+#lm .tab{white-space:nowrap}
+
+/* Phone (≤ 640px): the mockup has no phone layout, so this keeps it simple. The page scrolls as a
+   whole instead of in fixed panes, two-column screens stack, and the runs table drops the columns
+   a phone has no room for (pipeline, rerun of, started). */
+@media (max-width:640px){
+  #lm{height:auto;min-height:100vh;overflow:visible}
+  #lm .body,#lm main,#lm .rv,#lm .dt,#lm .dc,#lm .rr2,#lm .rrl,#lm .rrr,#lm .val,#lm .vl,#lm .vr{display:block;overflow:visible;min-height:0;flex:none}
+  #lm .tl{max-height:none;overflow:visible;padding:10px 12px 14px}
+  #lm .top{gap:8px;padding:0 8px;position:sticky;top:0;z-index:6}
+  #lm .logo{padding:0;gap:0;font-size:0}
+  #lm .nv{padding:6px 7px;white-space:nowrap}
+  #lm .nv.later{display:none}
+  #lm .srv{font-size:0;padding:0 4px;gap:0}
+  #lm .mt{padding:4px 2px;white-space:nowrap}
+  #lm .ph{padding:14px 14px 10px;flex-wrap:wrap}
+  #lm .chips{padding:0 14px 12px;flex-wrap:wrap}
+  #lm .live{margin:0 14px 14px}
+  #lm table.runs th:nth-child(n+3):nth-child(-n+5),#lm table.runs td:nth-child(n+3):nth-child(-n+5){display:none}
+  #lm th,#lm td{padding:8px 6px}
+  #lm .rh{padding:12px 14px 10px}
+  #lm .rt{flex-wrap:wrap;gap:8px 10px}
+  #lm .rid{font-size:14px}
+  #lm .facts{gap:6px 14px}
+  #lm .xc{flex-wrap:wrap}
+  #lm .xc .xt{flex-basis:100%;order:1}
+  #lm .tlr,#lm .tlax{grid-template-columns:104px 1fr 52px;gap:8px}
+  #lm .dh{padding:12px 14px 0}
+  #lm .tabs{padding:0 14px;gap:14px}
+  #lm .dc{padding:14px 14px 24px}
+  #lm .kv{grid-template-columns:96px 1fr}
+  #lm .kv>span{min-width:0;overflow-wrap:anywhere}
+  #lm .scol{width:100%}
+  #lm .form{padding:0 14px 24px}
+  #lm .fld{grid-template-columns:1fr;gap:6px}
+  #lm .fld>.l{padding-top:0}
+  #lm .rrl{border-right:0;border-bottom:1px solid var(--ln)}
+  #lm .rrr,#lm .vr{padding:0 14px 24px}
+  #lm .vl{border-right:0;border-bottom:1px solid var(--ln)}
+  #lm .pv,#lm .modes{grid-template-columns:1fr}
+  #lm .act{flex-wrap:wrap}
+  #lm .ban{margin:12px 14px 0}
+  #lm .ft{flex-wrap:wrap}
+}

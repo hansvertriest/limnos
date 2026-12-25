@@ -58,7 +58,7 @@ export function RunsScreen({ pipeline }: { readonly pipeline?: string | undefine
           {pipelines.map(name => <a key={name} class={`chip${pipeline === name ? ' on' : ''}`} href={router.href({ screen: 'runs', pipeline: name })}>{name}</a>)}
         </div>
         <div style={{ padding: '0 10px 20px' }}>
-          <table>
+          <table class="runs">
             <thead>
               <tr><th>Status</th><th>Run</th><th>Pipeline</th><th>Rerun of</th><th>Started</th><th class="num">Duration</th><th class="num">Cost</th></tr>
             </thead>
