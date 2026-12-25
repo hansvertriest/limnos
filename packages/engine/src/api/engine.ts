@@ -2,8 +2,8 @@
  * @mechanic engine-api
  * @responsibility Be the engine's whole public surface: one facade object plus the exported types.
  * @hides A Facade and composition root (Factory: `createEngine(config)`). Hides every internal class and how they're wired; nothing else is exported from the package except step-path-codec and the entity types.
- * @interface createEngine(engine-config) → Engine { loadPipeline(path) → pipeline | validation-error[]; startRun(run-request) → RunHandle | validation-error[]; rerun(rerun request) → RunHandle | validation-error[]; listRuns(filter) → summaries; getRun(id) → run + step-runs; getStep(id, step-path) → step-run; getNodes(id, step-path) → the step-runs at or under it; readOutput(id, step-path, name); readTranscript(id, step-path); getRefs(id, repo?); subscribe(listener, filter) }. RunHandle { runId, subscribe(listener) (replays the run's events published before it subscribed), cancel(), done → run }. Request errors come back as validation errors before a run is created.
- * @dependsOn pipeline-loader, pipeline-validator, template-engine, input-binder, pipeline-runner, rerun-planner, step-runner, stack-runner, run-workspace, run-store, event-bus, event-journal, git-client, step-executor, agent-step-executor, command-step-executor, context-resolver, output-collector, fingerprinter, step-path-codec, engine-config, pipeline, run, step-run, refs, engine-event, validation-error, run-request, step-path, repo-binding, rerun-plan
+ * @interface createEngine(engine-config) → Engine { loadPipeline(path) → pipeline | validation-error[]; startRun(run-request) → RunHandle | validation-error[]; rerun(rerun request, with mode and extra context) → RunHandle | validation-error[]; listRuns(filter) → summaries; getRun(id) → run + step-runs; getStep(id, step-path) → step-run; getNodes(id, step-path) → the step-runs at or under it; readOutput(id, step-path, name); readExtraContext(id) → its entries with their text; readTranscript(id, step-path); getRefs(id, repo?); subscribe(listener, filter) }. RunHandle { runId, subscribe(listener) (replays the run's events published before it subscribed), cancel(), done → run }. Request errors come back as validation errors before a run is created.
+ * @dependsOn pipeline-loader, pipeline-validator, template-engine, input-binder, pipeline-runner, rerun-planner, step-runner, stack-runner, run-workspace, run-store, event-bus, event-journal, git-client, step-executor, agent-step-executor, command-step-executor, context-resolver, output-collector, fingerprinter, step-path-codec, engine-config, pipeline, run, step-run, refs, engine-event, validation-error, run-request, step-path, repo-binding, rerun-plan, extra-context
  * @rejected Exporting the classes for clients to compose: every client then depends on internals and can't survive a refactor.
  * @invariant Returns plain data or handles, never formatted text.
  * @invariant In-process only in v1; a server can wrap it later without changing it.
@@ -27,6 +27,7 @@ import type { Pipeline } from '../pipeline/pipeline.js';
 import type { Refs, RepoRefs } from '../run/refs.js';
 import { RerunPlanner } from '../rerun/rerun-planner.js';
 import type { BoundInput } from '../store/run-store.js';
+import type { ExtraContextItem } from '../run/extra-context.js';
 import type { RerunRequest, RunRequest } from '../run/run-request.js';
 import type { Run, RunDetails, RunSummary } from '../run/run.js';
 import type { StepRun } from '../run/step-run.js';
@@ -81,6 +82,8 @@ export interface Engine {
    * Starts a rerun: a new run that reuses its parent up to `from` and runs again from there, on
    * the parent's repos. Structural problems come back as errors before anything is created; a
    * reused step that changed since the parent only warns (a `Warning` event and `run.warnings`).
+   * `mode` is `reforge` (patch is not available yet); `extraContext` adds texts and files for the
+   * agent steps that run again, after the parent's (inherited) entries.
    */
   rerun(request: RerunRequest): Promise<StartResult>;
   /** Run summaries, newest first. */
@@ -98,6 +101,8 @@ export interface Engine {
   readOutput(runId: string, step: StepPath, name: string): Promise<string | undefined>;
   /** A node's transcript (a command's stdout/stderr as log entries), or undefined. */
   readTranscript(runId: string, step: StepPath): Promise<TranscriptEntry[] | undefined>;
+  /** A run's extra context, inherited entries first, each with its text; undefined if there is no such run. */
+  readExtraContext(runId: string): Promise<ExtraContextItem[] | undefined>;
   /** Branch state of every repo of a run, or of one repo. */
   getRefs(runId: string): Promise<Refs | undefined>;
   getRefs(runId: string, repo: string): Promise<RepoRefs | undefined>;
@@ -245,6 +250,10 @@ class LimnosEngine implements Engine {
   public async readTranscript(runId: string, step: StepPath): Promise<TranscriptEntry[] | undefined> {
     const node = await this.findNode(runId, step);
     return node === undefined ? undefined : this.store.readTranscript(runId, node.path);
+  }
+
+  public readExtraContext(runId: string): Promise<ExtraContextItem[] | undefined> {
+    return this.store.readExtraContext(runId);
   }
 
   public getRefs(runId: string): Promise<Refs | undefined>;

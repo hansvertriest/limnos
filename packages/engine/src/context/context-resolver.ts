@@ -1,17 +1,18 @@
 /**
  * @mechanic context-resolver
  * @responsibility Turn a step's context sources into a context bundle of paths, writing the files that don't exist yet into the node's context folder.
- * @hides A service with one strategy per source kind (Strategy). Hides where each source lives (inputs copy, earlier node outputs, the pipeline snapshot for `file:`, repo globs expanded inside the worktree, the current slice written as `context/slice.json`, the slicer's `slices.json` for `slices: all`, the same sub-step's output in every earlier slice for `slice: previous`), text inputs written as files, and the deterministic ordering and labels.
+ * @hides A service with one strategy per source kind (Strategy). Hides where each source lives (inputs copy, earlier node outputs, the pipeline snapshot for `file:`, repo globs expanded inside the worktree, the current slice written as `context/slice.json`, the slicer's `slices.json` for `slices: all`, the same sub-step's output in every earlier slice for `slice: previous`), text inputs written as files, and the deterministic ordering and labels. An implicit source no YAML declares is appended after the declared ones: the run's extra context when the scope carries it (only nodes that run again), each entry a path in the run's `extra-context/` folder labelled "Additional context from the user for rerun <id>".
  * @interface Context sources + execution-scope + node → context bundle (ordered label + path).
- * @dependsOn context-source, execution-scope, run-store, step-invocation, repo-binding, step-path, step-path-codec, pipeline
+ * @dependsOn context-source, execution-scope, run-store, step-invocation, repo-binding, step-path, step-path-codec, pipeline, extra-context
  * @rejected Inlining content into the prompt: rejected by the scope (context is always paths). Also rejected: each executor resolving its own context, which copies source knowledge into agent and command code.
  * @invariant Never inlines content; every entry is a path the agent can read.
  */
 import { glob } from 'node:fs/promises';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import type { ExecutionScope } from '../execution/execution-scope.js';
 import type { ContextEntry } from '../execution/step-invocation.js';
 import type { DeepReadonly } from '../pipeline/pipeline.js';
+import type { ExtraContextEntry } from '../run/extra-context.js';
 import type { ContextSource } from '../schema/pipeline-schema.js';
 import type { RunStore } from '../store/run-store.js';
 import { stepPathCodec } from '../step-path/step-path-codec.js';
@@ -47,15 +48,34 @@ export class ContextResolver {
     };
   }
 
-  /** The bundle in source order; within a source, paths are sorted. */
+  /**
+   * The bundle in source order; within a source, paths are sorted. The extra context in the scope
+   * comes last, in its own order (inherited entries first).
+   */
   public async resolve(sources: readonly DeepReadonly<ContextSource>[], target: ResolveTarget): Promise<ContextEntry[]> {
     const bundle: ContextEntry[] = [];
     for (const source of sources) {
       const strategy = this.strategies[source.source] as SourceStrategy;
       bundle.push(...await strategy.resolve(source as ContextSource, target));
     }
+    bundle.push(...extraContextEntries(target.scope.extraContext ?? []));
     return bundle;
   }
+}
+
+/** The user's extra context as labelled paths; a run's texts share one `note.md`, so it is listed once. */
+function extraContextEntries(entries: readonly ExtraContextEntry[]): ContextEntry[] {
+  const seen = new Set<string>();
+  const bundle: ContextEntry[] = [];
+  for (const entry of entries) {
+    if (seen.has(entry.path)) {
+      continue;
+    }
+    seen.add(entry.path);
+    const label = `Additional context from the user for rerun ${entry.addedBy}`;
+    bundle.push({ label: entry.kind === 'text' ? label : `${label}: ${basename(entry.path)}`, path: entry.path, extra: true });
+  }
+  return bundle;
 }
 
 class InputSource implements SourceStrategy<SourceOf<'input'>> {

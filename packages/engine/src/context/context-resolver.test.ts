@@ -70,6 +70,24 @@ describe('ContextResolver', () => {
     expect(written).toEqual({ '/runs/r1/steps/impl/context/input-note.txt': 'hi' });
   });
 
+  it('appends the scope\'s extra context after the declared sources, a run\'s note once, and nothing without it', async () => {
+    const extraContext = [
+      { kind: 'text' as const, addedBy: 'r0', note: 'a', path: '/runs/r1/extra-context/r0/note.md' },
+      { kind: 'file' as const, addedBy: 'r1', source: '/p/notes.md', path: '/runs/r1/extra-context/r1/notes.md' },
+      { kind: 'text' as const, addedBy: 'r1', note: 'b', path: '/runs/r1/extra-context/r1/note.md' },
+      { kind: 'text' as const, addedBy: 'r1', note: 'c', path: '/runs/r1/extra-context/r1/note.md' },
+    ];
+    const sources: ContextSource[] = [{ source: 'input', input: 'scope' }];
+    const bundle = await resolver.resolve(sources, { scope: { ...scope, extraContext }, node: 'impl' });
+    expect(bundle).toEqual([
+      { label: 'input scope', path: '/runs/r1/inputs/scope.md' },
+      { label: 'Additional context from the user for rerun r0', path: '/runs/r1/extra-context/r0/note.md', extra: true },
+      { label: 'Additional context from the user for rerun r1: notes.md', path: '/runs/r1/extra-context/r1/notes.md', extra: true },
+      { label: 'Additional context from the user for rerun r1', path: '/runs/r1/extra-context/r1/note.md', extra: true },
+    ]);
+    expect(await resolver.resolve(sources, { scope, node: 'impl' })).toHaveLength(1);
+  });
+
   it('rejects slice sources outside a stack', async () => {
     await expect(resolver.resolve([{ source: 'slice', slice: 'current' }], { scope, node: 'impl' })).rejects.toThrow(/inside a stack/);
     await expect(resolver.resolve([{ source: 'slices', slices: 'all' }], { scope, node: 'impl' })).rejects.toThrow(/inside a stack/);

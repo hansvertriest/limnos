@@ -1,7 +1,7 @@
 /**
  * @mechanic pipeline-runner
  * @responsibility Own a run from creation to its final status: walk the steps in order, stop on failure, stop after `to`, stop when cancelled, and skip reused nodes.
- * @hides A service. Hides run creation (store, snapshot, workspace, journal), dispatching each top-level step to step-runner or stack-runner, applying a rerun plan (record parent and from, snapshot from the right root, restore branches, reuse the nodes before the point and collect their warnings), the growing execution scope, run status transitions, skipped nodes and totals (reused nodes cost nothing).
+ * @hides A service. Hides run creation (store, snapshot, workspace, journal), dispatching each top-level step to step-runner or stack-runner, applying a rerun plan (record parent, from, mode and extra context, snapshot from the right root, restore branches, reuse the nodes before the point and collect their warnings), putting the extra context into the execution scope only for nodes that run again, the growing execution scope, run status transitions, skipped nodes and totals (reused nodes cost nothing).
  * @interface create(pipeline, bound request, { to, rerun? }) → a prepared run (run id) whose execute(abort signal?) walks it and resolves to the final run; an aborted signal stops the current step and fails the run as cancelled. Creation and execution are split so a client can subscribe before the first event.
  * @dependsOn step-runner, stack-runner, run-workspace, run-store, event-bus, event-journal, execution-scope, run, input-binder, step-path-codec, rerun-plan, pipeline, repo-binding, step-run
  * @rejected Making reruns a separate runner: two walkers that drift. A rerun is a normal run with a plan of reused nodes.
@@ -81,6 +81,7 @@ export class PipelineRunner {
     try {
       const rerun = options.rerun;
       const inputs = await this.store.snapshot(runId, pipeline, rerun?.pipelineRoot ?? this.projectRoot, bound.inputs);
+      const extraContext = await this.store.snapshotExtraContext(runId, rerun?.plan.extraContext ?? []);
       run = {
         formatVersion: RUN_FORMAT_VERSION,
         id: runId,
@@ -88,13 +89,13 @@ export class PipelineRunner {
         pipelineFile: rerun?.pipelineFile ?? pipeline.sourceFile,
         inputs,
         repos: Object.fromEntries(workspace.bindings.map(binding => [binding.name, binding])),
-        ...rerun !== undefined ? { parent: rerun.plan.parent.id, from: rerun.plan.from } : {},
+        ...rerun !== undefined ? { parent: rerun.plan.parent.id, from: rerun.plan.from, mode: rerun.plan.mode } : {},
         ...options.to !== undefined ? { to: options.to } : {},
         status: 'running',
         startedAt: this.now().toISOString(),
         costUsd: 0,
         tokens: { input: 0, output: 0 },
-        extraContext: [],
+        extraContext,
         warnings: [],
       };
       await this.store.writeRun(run);
@@ -129,6 +130,8 @@ export class PipelineRunner {
         failure = { error: `could not prepare the workspace: ${message(error)}` };
       }
       let scope: ExecutionScope = { runId, workspace: workspace.path, repos: run.repos, inputs: run.inputs, outputs: {}, outputDir: '' };
+      // Only nodes that run again see the extra context; reused nodes get the scope without it.
+      const again = (base: ExecutionScope): ExecutionScope => run.extraContext.length > 0 ? { ...base, extraContext: run.extraContext } : base;
       let next = 0;
       for (; failure === undefined && next < pipeline.steps.length; next++) {
         const step = pipeline.steps[next];
@@ -143,12 +146,12 @@ export class PipelineRunner {
         const parentNode = reused?.nodes.get(step.id);
         let result: { stepRun: StepRun; outputs: NodeOutputs; warnings: readonly string[] };
         if (step.kind === 'stack') {
-          result = await this.stacks.run({ stack: step, scope, workspace, pipeline, order: next, ...reused !== undefined ? { reused } : {}, ...cancel });
+          result = await this.stacks.run({ stack: step, scope: again(scope), workspace, pipeline, order: next, ...reused !== undefined ? { reused } : {}, ...cancel });
         } else if (reused !== undefined && parentNode !== undefined) {
           const { stepRun, warning } = await this.steps.reuse({ step, node: { step: step.id }, scope, workspace, pipeline, order: next }, parentNode, reused.parent);
           result = { stepRun, outputs: stepRun.outputs, warnings: warning !== undefined ? [warning] : [] };
         } else {
-          const stepRun = await this.steps.run({ step, node: { step: step.id }, scope, workspace, pipeline, order: next, ...cancel });
+          const stepRun = await this.steps.run({ step, node: { step: step.id }, scope: again(scope), workspace, pipeline, order: next, ...cancel });
           result = { stepRun, outputs: stepRun.outputs, warnings: [] };
         }
         const { stepRun, outputs } = result;

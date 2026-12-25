@@ -1,7 +1,7 @@
 /**
  * @mechanic fingerprinter
  * @responsibility Compute a node's fingerprint and compare two fingerprints.
- * @hides A service. Hides canonical serialisation of a step definition, which files and inputs count, that the run's own id inside run files doesn't count (a slice's branch name in `slice.json`), and the hash.
+ * @hides A service. Hides canonical serialisation of a step definition, which files and inputs count, that the run's own id inside run files doesn't count (a slice's branch name in `slice.json`), that the extra context entries of the bundle count as their own component `extraContext` (empty for a node that got none), and the hash.
  * @interface fingerprint({ step, invocation, inputs, runId, runDir }) → fingerprint; diff(a, b) → changed components.
  * @dependsOn fingerprint, step-definition, step-invocation, template-engine, run, pipeline
  * @rejected Comparing raw YAML text: whitespace edits warn, and context file edits are missed.
@@ -9,7 +9,7 @@
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { isAbsolute, relative, sep } from 'node:path';
-import type { StepInvocation } from '../execution/step-invocation.js';
+import type { ContextEntry, StepInvocation } from '../execution/step-invocation.js';
 import type { DeepReadonly } from '../pipeline/pipeline.js';
 import type { InputValue } from '../run/run.js';
 import type { AgentStep, CommandStep } from '../schema/pipeline-schema.js';
@@ -32,24 +32,29 @@ export interface FingerprintRequest {
 
 const INPUT_VARIABLE = /^inputs\.([A-Za-z0-9_-]+)$/;
 
+/** What a component missing from an older fingerprint (layout v1) stands for: no extra context. */
+const ABSENT: Partial<Record<FingerprintComponent, string>> = { extraContext: sha256(canonical([])) };
+
 export class Fingerprinter {
   constructor(private readonly templates: Pick<TemplateEngine, 'parse'>) {}
 
   public async fingerprint(request: FingerprintRequest): Promise<Fingerprint> {
     const { step, invocation, runDir } = request;
     const digest = (path: string) => fileDigest(path, isInside(path, runDir) ? request.runId : undefined);
+    const entries = (bundle: readonly ContextEntry[]) => Promise.all(bundle.map(async entry => ({
+      label: entry.label,
+      path: portable(entry.path, runDir),
+      content: await digest(entry.path),
+    })));
     const parts: Record<FingerprintComponent, unknown> = {
       definition: step,
       settings: settingsOf(invocation, runDir),
       instructions: invocation.kind === 'agent' && invocation.instructionsPath !== undefined
         ? await digest(invocation.instructionsPath)
         : null,
-      context: await Promise.all(invocation.context.map(async entry => ({
-        label: entry.label,
-        path: portable(entry.path, runDir),
-        content: await digest(entry.path),
-      }))),
+      context: await entries(invocation.context.filter(entry => entry.extra !== true)),
       inputs: await this.inputsRead(request, digest),
+      extraContext: await entries(invocation.context.filter(entry => entry.extra === true)),
     };
     const components = Object.fromEntries(FINGERPRINT_COMPONENTS.map(name => [name, sha256(canonical(parts[name]))])) as Record<FingerprintComponent, string>;
     return { hash: sha256(FINGERPRINT_COMPONENTS.map(name => `${name}:${components[name]}`).join('\n')), components };
@@ -60,7 +65,7 @@ export class Fingerprinter {
     if (a === undefined || b === undefined) {
       return [...FINGERPRINT_COMPONENTS];
     }
-    return FINGERPRINT_COMPONENTS.filter(name => a.components[name] !== b.components[name]);
+    return FINGERPRINT_COMPONENTS.filter(name => (a.components[name] ?? ABSENT[name]) !== (b.components[name] ?? ABSENT[name]));
   }
 
   /** Inputs named by an `input:` context source or an `{{inputs.x}}` template, by name. */

@@ -119,6 +119,26 @@ describe('Fingerprinter', () => {
     const dir = await runFolder('run');
     const fp = await fingerprinter.fingerprint(request(dir, { invocation: { instructionsPath: join(dir, 'nope.md') } }));
     expect(fp.hash).toMatch(/^[0-9a-f]{64}$/);
-    expect(fingerprinter.diff(undefined, fp)).toEqual(['definition', 'settings', 'instructions', 'context', 'inputs']);
+    expect(fingerprinter.diff(undefined, fp)).toEqual(['definition', 'settings', 'instructions', 'context', 'inputs', 'extraContext']);
+  });
+
+  it('counts the extra context as its own component, empty for a node that got none', async () => {
+    const dir = await runFolder('20261223-1412-a3f');
+    await mkdir(join(dir, 'extra-context/r1'), { recursive: true });
+    await writeFile(join(dir, 'extra-context/r1/note.md'), 'use JWT');
+    const plain = request(dir);
+    const extra = { label: 'Additional context from the user for rerun r1', path: join(dir, 'extra-context/r1/note.md'), extra: true as const };
+    const none = await fingerprinter.fingerprint(plain);
+    const some = await fingerprinter.fingerprint(request(dir, { invocation: { context: [...plain.invocation.context, extra] } }));
+    expect(fingerprinter.diff(none, some)).toEqual(['extraContext']);
+    await writeFile(join(dir, 'extra-context/r1/note.md'), 'use sessions');
+    const edited = await fingerprinter.fingerprint(request(dir, { invocation: { context: [...plain.invocation.context, extra] } }));
+    expect(fingerprinter.diff(some, edited)).toEqual(['extraContext']);
+  });
+
+  it('reads a v1 fingerprint without the extraContext component as one without extra context', async () => {
+    const fp = await fingerprinter.fingerprint(request(await runFolder('20261223-1412-a3f')));
+    const { extraContext: _gone, ...older } = fp.components;
+    expect(fingerprinter.diff({ hash: 'old', components: older as typeof fp.components }, fp)).toEqual([]);
   });
 });

@@ -175,7 +175,7 @@ key) and `branch` (the slice branch name).
 | `exitCode` | number? | Command |
 | `outputs` | object | Absolute output paths by output name (a stack's is empty) |
 | `commits` | object | The SHA each repo's branch ended at after this node, by repo name: the engine's commit, or the step's own commits it adopted |
-| `fingerprint` | `{ hash, components }`? | sha256 of what determined the result; `components` has one hash each for `definition`, `settings`, `instructions`, `context`, `inputs` |
+| `fingerprint` | `{ hash, components }`? | sha256 of what determined the result; `components` has one hash each for `definition`, `settings`, `instructions`, `context` (the declared context), `inputs` and `extraContext` (the extra context the node got; the hash of an empty list when it got none; v1 fingerprints lack it and compare as empty) |
 | `error` | string? | Why it failed |
 | `reusedFrom` | string? | Reused nodes: the run that executed it |
 

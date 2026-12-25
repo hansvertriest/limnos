@@ -27,6 +27,8 @@ let project: string;
 let a: string;
 let b: string;
 let sliced: number;
+/** The context bundle of every slicer call. */
+let contexts: { label: string; path: string }[][];
 let engine: Engine;
 
 beforeEach(async () => {
@@ -40,9 +42,11 @@ beforeEach(async () => {
   await writeFile(join(project, 'pipelines/stack-demo.yaml'), yaml.replace('    git: { commit: none }\n    outputs:\n      - { name: slices', '    git: { commit: none }\n    context:\n      - file: context/notes.md\n    outputs:\n      - { name: slices'));
   await writeFile(join(project, 'context/notes.md'), 'Slice small.\n');
   sliced = 0;
+  contexts = [];
   const slicer: StepExecutor = {
     async execute(invocation) {
       sliced++;
+      contexts.push(invocation.context.map(({ label, path }) => ({ label, path })));
       await writeFile(join(invocation.outputDir, 'slices.json'), JSON.stringify({ slices: SLICES }));
       return { ok: true, finalMessage: 'sliced', durationMs: 1, costUsd: 0.25 };
     },
@@ -229,5 +233,61 @@ describe('rerun from a point', () => {
     const result = await engine.rerun({ parent: parent.id, from: { step: 'build', slice: { index: 9 } } });
     expect(result.ok ? [] : result.errors.map(e => e.code)).toEqual(['unknown-slice']);
     expect((await engine.listRuns()).map(r => r.id)).toEqual([parent.id]);
+  });
+});
+
+describe('rerun with extra context', () => {
+  const extraLabels = (bundle: readonly { label: string }[]) => bundle.map(entry => entry.label).filter(label => label.startsWith('Additional context'));
+
+  it('gives the extra context to the agent steps that run again, after the declared context', async () => {
+    const parent = await parentRun();
+    await writeFile(join(project, 'notes-extra.md'), 'Keep slices tiny.\n');
+    const { run } = await rerun(parent.id, { step: 'slice' }, { extraContext: { texts: ['Split the API slice.'], files: ['notes-extra.md'] } });
+    expect(run).toMatchObject({ status: 'succeeded', mode: 'reforge', warnings: [] });
+    expect(run.extraContext.map(entry => `${entry.kind} ${entry.addedBy}`)).toEqual([`text ${run.id}`, `file ${run.id}`]);
+    const bundle = contexts.at(-1) ?? [];
+    expect(bundle.map(entry => entry.label)).toEqual([
+      'file context/notes.md',
+      `Additional context from the user for rerun ${run.id}`,
+      `Additional context from the user for rerun ${run.id}: notes-extra.md`,
+    ]);
+    expect(await readFile(bundle[1]?.path ?? '', 'utf8')).toBe('Split the API slice.\n');
+    expect(await readFile(bundle[2]?.path ?? '', 'utf8')).toBe('Keep slices tiny.\n');
+    expect(bundle[1]?.path.startsWith(join(root.dir, 'runs', run.id, 'extra-context'))).toBe(true);
+    expect((await engine.readExtraContext(run.id))?.map(item => item.text)).toEqual(['Split the API slice.', 'Keep slices tiny.\n']);
+  });
+
+  it('never gives it to reused nodes: from build the slicer is reused and not called', async () => {
+    const parent = await parentRun();
+    const { run } = await rerun(parent.id, { step: 'build' }, { extraContext: { texts: ['Only for later steps.'] } });
+    expect(run).toMatchObject({ status: 'succeeded', warnings: [] });
+    expect(sliced).toBe(1);
+    expect(contexts.flatMap(extraLabels)).toEqual([]);
+    expect(run.extraContext).toHaveLength(1);
+  });
+
+  it('inherits the parent\'s entries across two reruns, each labelled with the run that added it', async () => {
+    const parent = await parentRun();
+    const { run: first } = await rerun(parent.id, { step: 'slice' }, { extraContext: { texts: ['first'] } });
+    const { run: second } = await rerun(first.id, { step: 'slice' }, { extraContext: { texts: ['second'] } });
+    expect(second.extraContext.map(entry => `${entry.addedBy} ${entry.kind === 'text' ? entry.note : ''}`)).toEqual([`${first.id} first`, `${second.id} second`]);
+    expect(extraLabels(contexts.at(-1) ?? [])).toEqual([
+      `Additional context from the user for rerun ${first.id}`,
+      `Additional context from the user for rerun ${second.id}`,
+    ]);
+    // The inherited note is a copy inside the new run.
+    expect((contexts.at(-1) ?? [])[1]?.path).toBe(join(root.dir, 'runs', second.id, 'extra-context', first.id, 'note.md'));
+    // The slicer ran with extra context in `second`; reusing it later is no fingerprint change.
+    const { run: third } = await rerun(second.id, { step: 'build' });
+    expect(third).toMatchObject({ status: 'succeeded', warnings: [] });
+    expect(third.extraContext).toHaveLength(2);
+    expect((await engine.listRuns()).find(summary => summary.id === third.id)).toMatchObject({ mode: 'reforge', hasExtraContext: true });
+  });
+
+  it('refuses a file outside the project before creating a run', async () => {
+    const parent = await parentRun();
+    const result = await engine.rerun({ parent: parent.id, from: { step: 'slice' }, extraContext: { files: ['../outside.md'] } });
+    expect(result.ok ? [] : result.errors.map(e => e.code)).toEqual(['file-outside-project']);
+    expect(await engine.listRuns()).toHaveLength(1);
   });
 });

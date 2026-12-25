@@ -1,10 +1,11 @@
 /**
  * @entity execution-scope
- * @holds Internal. What a node can see at run time: run id, workspace path, repo bindings, input values, the output paths of every finished node, and inside a stack the current slice, its position, branch and the earlier slices' nodes; plus the node's output dir.
+ * @holds Internal. What a node can see at run time: run id, workspace path, repo bindings, input values, the output paths of every finished node, and inside a stack the current slice, its position, branch and the earlier slices' nodes; plus the node's output dir; and the run's extra context, present only for nodes that run again.
  * @invariant Built only by the runners (pipeline-runner, stack-runner); grows as nodes finish and is never rewritten.
  * @invariant The single source both template-engine and context-resolver read from, so templates and context always agree.
- * @dependsOn repo-binding, slice, step-path, run
+ * @dependsOn repo-binding, slice, step-path, run, extra-context
  */
+import type { ExtraContextEntry } from '../run/extra-context.js';
 import type { InputValue } from '../run/run.js';
 import type { RepoBinding } from '../run/repo-binding.js';
 import type { Slice } from '../schema/pipeline-schema.js';
@@ -21,6 +22,8 @@ export interface ExecutionScope {
   readonly slice?: SliceScope;
   /** The current node's output dir. */
   readonly outputDir: string;
+  /** The run's extra context; only in the scope of nodes that run again (never a reused node's). */
+  readonly extraContext?: readonly ExtraContextEntry[];
 }
 
 /** @entity execution-scope */
@@ -40,6 +43,12 @@ export type NodeOutputs = Readonly<Record<string, string | readonly string[]>>;
 /** A scope that also sees a finished node's outputs. Returns a new scope; the old one is never changed. */
 export function withOutputs(scope: ExecutionScope, stepId: string, outputs: NodeOutputs): ExecutionScope {
   return { ...scope, outputs: { ...scope.outputs, [stepId]: outputs } };
+}
+
+/** The scope without the extra context, as a reused node sees it. */
+export function withoutExtraContext(scope: ExecutionScope): ExecutionScope {
+  const { extraContext: _omitted, ...rest } = scope;
+  return rest;
 }
 
 /** The scope as one node sees it, with its own output dir. */

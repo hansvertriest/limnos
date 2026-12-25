@@ -9,7 +9,7 @@
  */
 import type { ContextResolver } from '../context/context-resolver.js';
 import type { EventPublisher } from '../events/event-bus.js';
-import { forNode } from '../execution/execution-scope.js';
+import { forNode, withoutExtraContext } from '../execution/execution-scope.js';
 import type { ExecutionScope } from '../execution/execution-scope.js';
 import type { Fingerprint, FingerprintComponent } from '../fingerprint/fingerprint.js';
 import type { Fingerprinter } from '../fingerprint/fingerprinter.js';
@@ -129,7 +129,9 @@ export class StepRunner {
    * fingerprint is kept, since that is what produced the outputs.
    */
   public async reuse(request: NodeRequest, parent: StepRun, parentRunId: string): Promise<ReuseResult> {
-    const { node, scope, order } = request;
+    const { node, order } = request;
+    // A reused node never gets the extra context, so it resolves as it did in the parent.
+    const scope = withoutExtraContext(request.scope);
     const runId = scope.runId;
     const path = stepPathCodec.format(node, 'storage');
     const copied = await this.store.copyNode(parentRunId, runId, path) ?? parent;
@@ -140,9 +142,10 @@ export class StepRunner {
     try {
       const dirs = await this.store.nodeDirs(runId, path);
       const now = await this.fingerprints.fingerprint({
-        step: request.step, invocation: await this.invocation(request, path, dirs), inputs: scope.inputs, runId, runDir: this.store.runDir(runId),
+        step: request.step, invocation: await this.invocation({ ...request, scope }, path, dirs), inputs: scope.inputs, runId, runDir: this.store.runDir(runId),
       });
-      changed = parent.fingerprint === undefined ? [] : this.fingerprints.diff(parent.fingerprint, now);
+      // The extra context a node got in an earlier run is history, not a change: it never reaches a reused node.
+      changed = parent.fingerprint === undefined ? [] : this.fingerprints.diff(parent.fingerprint, now).filter(name => name !== 'extraContext');
     } catch (error) {
       problem = error instanceof Error ? error.message : String(error);
     }
