@@ -32,6 +32,7 @@ export type {
   Run,
   RunStatus,
   RunSummary,
+  Slice,
   StepRun,
   TranscriptEntry,
   ValidationError,

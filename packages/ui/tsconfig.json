@@ -9,5 +9,7 @@
       "@limnos/engine": ["../engine/src/index.ts"]
     }
   },
-  "include": ["src/**/*.ts"]
+  "include": ["src/**/*.ts"],
+  // The browser app has its own project (src/browser/tsconfig.json): DOM, JSX, bundled by esbuild.
+  "exclude": ["src/browser/**"]
 }

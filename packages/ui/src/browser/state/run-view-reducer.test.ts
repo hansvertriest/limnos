@@ -1,0 +1,140 @@
+import { describe, expect, it } from 'vitest';
+import type { EngineEvent, NodeView, Run, RunView } from '../../contract/ui-api-contract';
+import { RunViewReducer, defaultNode } from './run-view-reducer';
+import type { RunViewState } from './run-view-state';
+
+const T = '2026-12-25T08:00:00.000Z';
+
+function run(overrides: Partial<Run> = {}): Run {
+  return {
+    formatVersion: 2, id: '20261225-0800-abc', pipeline: 'demo', pipelineFile: '/p/demo.yaml', inputs: {}, repos: {},
+    extraContext: [], status: 'running', startedAt: T, costUsd: 0, tokens: { input: 0, output: 0 }, warnings: [],
+    ...overrides,
+  };
+}
+
+function node(path: string, order: number, overrides: Partial<NodeView> = {}): NodeView {
+  return { path, label: path, kind: 'agent', status: 'pending', order, outputs: {}, commits: {}, ...overrides };
+}
+
+function view(nodes: NodeView[], overrides: Partial<RunView> = {}): RunView {
+  return { run: run(), nodes, refs: null, owned: true, ...overrides };
+}
+
+let seq = 0;
+function ev(body: Record<string, unknown>): { type: 'event'; event: EngineEvent } {
+  seq += 1;
+  return { type: 'event', event: { runId: '20261225-0800-abc', seq, time: `2026-12-25T08:00:${String(seq).padStart(2, '0')}.000Z`, ...body } as EngineEvent };
+}
+
+const reducer = new RunViewReducer();
+
+function fold(state: RunViewState, ...actions: Parameters<RunViewReducer['reduce']>[1][]): RunViewState {
+  return actions.reduce((s, a) => reducer.reduce(s, a), state);
+}
+
+describe('run-view-store reducer', () => {
+  it('opens on the running node and follows the next one until the user picks another', () => {
+    seq = 10;
+    const start = reducer.initial(view([
+      node('scope', 0, { status: 'succeeded' }),
+      node('slice', 1, { status: 'running' }),
+      node('report', 2),
+    ]), 10);
+    expect(start.selected).toBe('slice');
+    expect(start.follow).toBe(true);
+
+    const moved = fold(start,
+      ev({ type: 'StepFinished', path: 'slice', durationMs: 5000, outputs: { summary: '/o/summary.md' }, costUsd: 0.5, turns: 4 }),
+      ev({ type: 'StepStarted', path: 'report', kind: 'agent' }));
+    expect(moved.selected).toBe('report');
+    expect(moved.nodes.find(n => n.path === 'slice')).toMatchObject({ status: 'succeeded', costUsd: 0.5, turns: 4, durationMs: 5000 });
+    expect(moved.run.costUsd).toBe(0.5);
+
+    const picked = reducer.reduce(moved, { type: 'select', path: 'scope', tab: 'tx' });
+    expect(picked).toMatchObject({ selected: 'scope', tab: 'tx', follow: false });
+    const after = fold(picked, ev({ type: 'StepFinished', path: 'report', durationMs: 1, outputs: {} }), ev({ type: 'StepStarted', path: 'other', kind: 'command' }));
+    expect(after.selected).toBe('scope');
+  });
+
+  it('keeps a selection from the URL and does not follow then', () => {
+    const state = reducer.initial(view([node('a', 0, { status: 'succeeded' }), node('b', 1, { status: 'running' })]), 0, { node: 'a', tab: 'ctx' });
+    expect(state).toMatchObject({ selected: 'a', tab: 'ctx', follow: false });
+  });
+
+  it('ignores events at or below the last applied sequence number', () => {
+    const state = reducer.initial(view([node('a', 0, { status: 'running' })]), 20);
+    const old = reducer.reduce(state, { type: 'event', event: { runId: 'r', seq: 20, time: T, type: 'StepFailed', path: 'a', error: 'x', durationMs: 1 } });
+    expect(old).toBe(state);
+    const fresh = reducer.reduce(state, { type: 'event', event: { runId: 'r', seq: 21, time: T, type: 'StepFailed', path: 'a', error: 'x', durationMs: 1 } });
+    expect(fresh.nodes[0]?.status).toBe('failed');
+    expect(fresh.lastSeq).toBe(21);
+  });
+
+  it('counts live messages and keeps transcript and log lines per node', () => {
+    seq = 0;
+    const state = fold(reducer.initial(view([node('a', 0, { status: 'running' })]), 0),
+      ev({ type: 'Message', path: 'a', role: 'assistant', text: 'Reading.' }),
+      ev({ type: 'Message', path: 'a', role: 'tool', text: 'Read src/x.ts' }),
+      ev({ type: 'Log', path: 'a', stream: 'stdout', text: 'ok\n' }));
+    expect(state.nodes[0]?.messageCount).toBe(2);
+    expect(state.live['a']?.map(e => e.entry.type)).toEqual(['message', 'message', 'log']);
+    expect(state.nodes[0]?.lastEventAt).toBe('2026-12-25T08:00:03.000Z');
+  });
+
+  it('adds a sub-node the snapshot lacks after its stack, then fills in its label and order', () => {
+    seq = 0;
+    const state = fold(reducer.initial(view([node('build', 1, { kind: 'stack', status: 'running' }), node('report', 2)]), 0),
+      ev({ type: 'StepStarted', path: 'build/01-api/implement', kind: 'agent' }));
+    expect(state.nodes.map(n => n.path)).toEqual(['build', 'build/01-api/implement', 'report']);
+    expect(state.needsRefresh).toBe(true);
+    expect(state.selected).toBe('build/01-api/implement');
+
+    const filled = reducer.reduce(state, {
+      type: 'fill',
+      view: view([node('build', 1, { kind: 'stack' }), node('build/01-api/implement', 1.33, { label: 'build:01/implement' }), node('build/01-api/test', 1.66), node('report', 2)]),
+    });
+    expect(filled.nodes.map(n => n.path)).toEqual(['build', 'build/01-api/implement', 'build/01-api/test', 'report']);
+    expect(filled.nodes[1]).toMatchObject({ label: 'build:01/implement', status: 'running' });
+    expect(filled.needsRefresh).toBe(false);
+  });
+
+  it('marks a patched node, a reused node, and moves branch refs on commits', () => {
+    seq = 0;
+    const refs = { backend: { branch: 'limnos/r/run', sha: 'a1', slices: { '01-api': { branch: 'limnos/r/01-api', sha: 'b1' } } } };
+    const state = fold(reducer.initial(view([node('scope', 0), node('build/01-api/implement', 1)], { run: run({ parent: 'p1', mode: 'patch' }), refs }), 0),
+      ev({ type: 'StepReused', path: 'scope', from: 'p1' }),
+      ev({ type: 'StepStarted', path: 'build/01-api/implement', kind: 'agent', patch: true }),
+      ev({ type: 'Committed', path: 'build/01-api/implement', repo: 'backend', branch: 'limnos/r/01-api', sha: 'c2', message: 'm' }),
+      ev({ type: 'BranchCreated', repo: 'backend', branch: 'limnos/r/02-ui', sha: 'c2', path: 'build/02-ui' }));
+    expect(state.nodes[0]).toMatchObject({ status: 'reused', reusedFrom: 'p1' });
+    expect(state.nodes[1]).toMatchObject({ status: 'running', patchedFrom: 'p1', commits: { backend: 'c2' } });
+    expect(state.refs?.['backend']?.slices).toEqual({ '01-api': { branch: 'limnos/r/01-api', sha: 'c2' }, '02-ui': { branch: 'limnos/r/02-ui', sha: 'c2' } });
+  });
+
+  it('ends the run on RunFailed and keeps event warnings with their node across a snapshot', () => {
+    seq = 0;
+    const start = reducer.initial(view([node('a', 0, { status: 'running' })]), 0);
+    const failed = fold(start,
+      ev({ type: 'Warning', message: 'scope changed', path: 'a', changed: ['inputs'] }),
+      ev({ type: 'RunFailed', error: 'the run was cancelled', durationMs: 9000 }));
+    expect(failed.run).toMatchObject({ status: 'failed', error: 'the run was cancelled', durationMs: 9000 });
+    const snap = reducer.reduce(failed, { type: 'snapshot', seq: 0, view: view([node('a', 0, { status: 'failed', error: 'cancelled' })], { run: run({ status: 'failed', warnings: ['scope changed'] }) }) });
+    expect(snap.warnings).toEqual([{ message: 'scope changed', path: 'a', changed: ['inputs'] }]);
+    expect(snap.lastSeq).toBe(2);
+    expect(snap.nodes[0]?.status).toBe('failed');
+  });
+
+  it('opens a finished run on its failed node, else the last one that succeeded', () => {
+    expect(defaultNode([node('a', 0, { status: 'succeeded' }), node('b', 1, { status: 'failed' }), node('c', 2, { status: 'skipped' })])).toBe('b');
+    expect(defaultNode([node('a', 0, { status: 'succeeded' }), node('b', 1, { status: 'succeeded' }), node('c', 2)])).toBe('b');
+    expect(defaultNode([])).toBeNull();
+  });
+
+  it('falls back to the default node when the selected one is gone, but keeps a slice path', () => {
+    const state = reducer.initial(view([node('build', 0, { kind: 'stack' }), node('build/01-api/implement', 0.5, { status: 'succeeded' })]), 0, { node: 'build/01-api' });
+    expect(state.selected).toBe('build/01-api');
+    const gone = reducer.initial(view([node('a', 0, { status: 'succeeded' })]), 0, { node: 'nope' });
+    expect(gone.selected).toBe('a');
+  });
+});

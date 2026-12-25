@@ -1,0 +1,93 @@
+import { describe, expect, it } from 'vitest';
+import type { Run, StepRun } from '../../contract/ui-api-contract';
+import {
+  cancelAction, displayNode, displayRun, formatDuration, formatTokens, formatUsd, sliceDisplay, slicesOf, STALE_AFTER_MS,
+  tabsFor, timelineRows, transcriptLine,
+} from './node-presentation';
+
+const T = '2026-12-25T08:00:00.000Z';
+
+function node(path: string, overrides: Partial<StepRun> = {}): StepRun {
+  return { path, kind: 'agent', status: 'succeeded', order: 0, outputs: {}, commits: {}, ...overrides };
+}
+
+function run(overrides: Partial<Run> = {}): Run {
+  return {
+    formatVersion: 2, id: 'r', pipeline: 'demo', pipelineFile: '/p.yaml', inputs: {}, repos: {}, extraContext: [],
+    status: 'running', startedAt: T, costUsd: 0, tokens: { input: 0, output: 0 }, warnings: [], ...overrides,
+  };
+}
+
+describe('node-presentation', () => {
+  it('maps each status to its metal: bronze, steel, ember, red, ash', () => {
+    expect(displayNode(node('a'))).toMatchObject({ status: 'succeeded', tone: 'S', patched: false });
+    expect(displayNode(node('a', { status: 'reused' }))).toMatchObject({ tone: 'U', aside: 'tempered' });
+    expect(displayNode(node('a', { status: 'running' }))).toMatchObject({ tone: 'L', aside: 'forging' });
+    expect(displayNode(node('a', { status: 'failed', error: 'boom' }))).toMatchObject({ status: 'failed', tone: 'F' });
+    expect(displayNode(node('a', { status: 'pending' })).tone).toBe('P');
+    expect(displayNode(node('a', { status: 'skipped' })).tone).toBe('K');
+  });
+
+  it('derives cancelled from the cancel error, for nodes and runs', () => {
+    expect(displayNode(node('a', { status: 'failed', error: 'cancelled' }))).toMatchObject({ status: 'cancelled', tone: 'C' });
+    expect(displayRun(run({ status: 'failed', error: 'the run was cancelled' }))).toMatchObject({ status: 'cancelled', tone: 'C' });
+    expect(displayRun(run({ status: 'failed', error: 'step x failed' })).status).toBe('failed');
+  });
+
+  it('puts the patch hammer on a patched node and on a slice with one', () => {
+    const patched = node('build/02-x/implement', { patchedFrom: 'p1', resolvedConflicts: [{ repo: 'backend', files: ['a.ts'] }] });
+    expect(displayNode(patched)).toMatchObject({ patched: true, aside: 'patched' });
+    expect(sliceDisplay([patched, node('build/02-x/test', { kind: 'command' })])).toMatchObject({ status: 'succeeded', patched: true });
+  });
+
+  it('shows a foreign running run as stale after 20 quiet minutes, never an owned one', () => {
+    const now = Date.parse(T) + STALE_AFTER_MS + 1000;
+    expect(displayRun(run(), { owned: false, lastEventAt: T, now })).toMatchObject({ status: 'stale', tone: 'K' });
+    expect(displayRun(run(), { owned: true, lastEventAt: T, now }).status).toBe('running');
+    expect(displayRun(run(), { owned: false, lastEventAt: T, now: Date.parse(T) + 60_000 }).status).toBe('running');
+    expect(displayRun(run({ status: 'succeeded' }), { owned: false, lastEventAt: T, now }).status).toBe('succeeded');
+  });
+
+  it('summarises a slice from its sub-nodes', () => {
+    expect(sliceDisplay([node('a', { status: 'succeeded' }), node('b', { status: 'running' })]).status).toBe('running');
+    expect(sliceDisplay([node('a', { status: 'succeeded' }), node('b', { status: 'failed' })]).status).toBe('failed');
+    expect(sliceDisplay([node('a', { status: 'reused' }), node('b', { status: 'reused' })]).status).toBe('reused');
+    expect(sliceDisplay([node('a', { status: 'reused' }), node('b', { status: 'succeeded' })]).status).toBe('succeeded');
+    expect(sliceDisplay([node('a', { status: 'pending' })]).status).toBe('pending');
+    expect(sliceDisplay([]).status).toBe('pending');
+  });
+
+  it('offers Cancel only for running runs this server owns (r23)', () => {
+    expect(cancelAction(run(), true)).toEqual({ shown: true, enabled: true });
+    expect(cancelAction(run(), false)).toMatchObject({ shown: true, enabled: false, hint: expect.stringContaining('Ctrl-C') as unknown });
+    expect(cancelAction(run({ status: 'succeeded' }), true).shown).toBe(false);
+  });
+
+  it('puts a slice heading before the first sub-node of each slice', () => {
+    const nodes = [node('scope'), node('build', { kind: 'stack' }), node('build/01-api/implement'), node('build/01-api/test'), node('build/02-ui/implement'), node('report')];
+    const rows = timelineRows(nodes).map(r => r.kind === 'slice' ? `slice ${r.key} (${r.nodes.length})` : r.node.path);
+    expect(rows).toEqual(['scope', 'build', 'slice 01-api (2)', 'build/01-api/implement', 'build/01-api/test', 'slice 02-ui (1)', 'build/02-ui/implement', 'report']);
+    expect([...slicesOf(nodes, 'build').keys()]).toEqual(['01-api', '02-ui']);
+  });
+
+  it('gives each kind its tabs', () => {
+    expect(tabsFor({ kind: 'agent' }).map(t => t.id)).toEqual(['out', 'tx', 'ctx', 'commits', 'fp']);
+    expect(tabsFor({ kind: 'command' })[0]?.id).toBe('logs');
+    expect(tabsFor({ kind: 'stack' }).map(t => t.id)).toEqual(['br', 'sl']);
+  });
+
+  it('shows one line per tool call and tool errors apart', () => {
+    expect(transcriptLine({ type: 'message', role: 'tool', text: 'Read src/auth/routes.ts' })).toEqual({ kind: 'tool', tool: 'Read', input: 'src/auth/routes.ts' });
+    expect(transcriptLine({ type: 'message', role: 'tool', text: 'tool error: exit 1' })).toEqual({ kind: 'error', text: 'tool error: exit 1' });
+    expect(transcriptLine({ type: 'message', role: 'assistant', text: 'Done.' })).toEqual({ kind: 'text', text: 'Done.' });
+  });
+
+  it('formats durations, cost and tokens', () => {
+    expect(formatDuration(42_000)).toBe('42s');
+    expect(formatDuration(247_000)).toBe('4m 07s');
+    expect(formatDuration(3_780_000)).toBe('1h 03m');
+    expect(formatDuration(undefined)).toBe('');
+    expect(formatUsd(1.5)).toBe('$1.50');
+    expect(formatTokens({ input: 262_000, output: 1_200_000 })).toBe('262k in · 1.2M out');
+  });
+});

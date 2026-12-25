@@ -1,0 +1,28 @@
+import { describe, expect, it } from 'vitest';
+import { HashCodec } from './ui-router';
+import type { Route } from './ui-router';
+
+const codec = new HashCodec();
+
+describe('ui-router hash codec', () => {
+  it('round-trips every screen, node paths and tabs included', () => {
+    const routes: Route[] = [
+      { screen: 'runs' },
+      { screen: 'runs', pipeline: 'feature-from-scope' },
+      { screen: 'run', runId: '20261225-0812-4b8' },
+      { screen: 'run', runId: '20261225-0812-4b8', node: 'build/02-auth-api/implement', tab: 'tx' },
+      { screen: 'rerun', runId: '20261225-0812-4b8', from: 'build:02', mode: 'patch' },
+      { screen: 'new' },
+      { screen: 'validate', path: 'pipelines/a.yaml' },
+    ];
+    for (const route of routes) {
+      expect(codec.parse(codec.format(route))).toEqual(route);
+    }
+  });
+
+  it('reads an empty or unknown hash as the runs list', () => {
+    expect(codec.parse('')).toEqual({ screen: 'runs' });
+    expect(codec.parse('#/nonsense')).toEqual({ screen: 'runs' });
+    expect(codec.parse('#/run/x/rerun?mode=bogus')).toEqual({ screen: 'rerun', runId: 'x' });
+  });
+});

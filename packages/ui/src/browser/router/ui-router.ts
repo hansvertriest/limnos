@@ -1,0 +1,121 @@
+/**
+ * @mechanic ui-router
+ * @responsibility Map the browser's URL to a screen and its selection.
+ * @hides Hash routes: runs, run/:id with node path and tab, new, validate, run/:id/rerun with from and mode. Hides parsing and writing them, so a node, tab or rerun form can be linked and survives a reload.
+ * @interface the `route` signal { screen, … }; navigate(route, { replace? }); href(route).
+ * @rejected A router library: five routes don't need one; and no URL state at all, which loses the selection on reload.
+ */
+import { signal } from '@preact/signals';
+import type { ReadonlySignal, Signal } from '@preact/signals';
+
+/** A screen and what it shows. Node paths are storage step-paths (`build/02-auth-api/implement`). */
+export type Route =
+  | { readonly screen: 'runs'; readonly pipeline?: string }
+  | { readonly screen: 'run'; readonly runId: string; readonly node?: string; readonly tab?: string }
+  | { readonly screen: 'rerun'; readonly runId: string; readonly from?: string; readonly mode?: 'reforge' | 'patch' }
+  | { readonly screen: 'new' }
+  | { readonly screen: 'validate'; readonly path?: string };
+
+/**
+ * Parses and writes `#/…` URLs:
+ * `#/runs?pipeline=`, `#/run/<id>?node=&tab=`, `#/run/<id>/rerun?from=&mode=`, `#/new`, `#/validate?path=`.
+ */
+export class HashCodec {
+  public parse(hash: string): Route {
+    const raw = hash.replace(/^#\/?/, '');
+    const [pathPart = '', queryPart = ''] = raw.split('?', 2);
+    const query = new URLSearchParams(queryPart);
+    const segments = pathPart.split('/').filter(s => s !== '').map(s => safeDecode(s));
+    const [first, runId, rest] = segments;
+    if (first === 'run' && runId !== undefined) {
+      if (rest === 'rerun') {
+        const mode = query.get('mode');
+        return {
+          screen: 'rerun',
+          runId,
+          ...optional('from', query.get('from')),
+          ...mode === 'patch' || mode === 'reforge' ? { mode } : {},
+        };
+      }
+      return { screen: 'run', runId, ...optional('node', query.get('node')), ...optional('tab', query.get('tab')) };
+    }
+    if (first === 'new') {
+      return { screen: 'new' };
+    }
+    if (first === 'validate') {
+      return { screen: 'validate', ...optional('path', query.get('path')) };
+    }
+    return { screen: 'runs', ...optional('pipeline', query.get('pipeline')) };
+  }
+
+  public format(route: Route): string {
+    switch (route.screen) {
+      case 'runs':
+        return `#/runs${queryOf({ pipeline: route.pipeline })}`;
+      case 'run':
+        return `#/run/${encodeURIComponent(route.runId)}${queryOf({ node: route.node, tab: route.tab })}`;
+      case 'rerun':
+        return `#/run/${encodeURIComponent(route.runId)}/rerun${queryOf({ from: route.from, mode: route.mode })}`;
+      case 'new':
+        return '#/new';
+      case 'validate':
+        return `#/validate${queryOf({ path: route.path })}`;
+    }
+  }
+}
+
+/** The current route as a signal, kept in step with `location.hash`. */
+export class UiRouter {
+  private readonly current: Signal<Route>;
+
+  constructor(private readonly codec: HashCodec = new HashCodec()) {
+    this.current = signal<Route>(codec.parse(location.hash));
+    window.addEventListener('hashchange', () => {
+      this.current.value = this.codec.parse(location.hash);
+    });
+  }
+
+  public get route(): ReadonlySignal<Route> {
+    return this.current;
+  }
+
+  public href(route: Route): string {
+    return this.codec.format(route);
+  }
+
+  /** Goes to a route; `replace` rewrites the history entry (e.g. while following a running node). */
+  public navigate(route: Route, options: { readonly replace?: boolean } = {}): void {
+    const hash = this.codec.format(route);
+    if (hash === location.hash) {
+      return;
+    }
+    if (options.replace === true) {
+      history.replaceState(null, '', hash);
+    } else {
+      history.pushState(null, '', hash);
+    }
+    this.current.value = this.codec.parse(hash);
+  }
+}
+
+function optional<K extends string>(key: K, value: string | null): Partial<Record<K, string>> {
+  return value === null || value === '' ? {} : { [key]: value } as Record<K, string>;
+}
+
+function queryOf(params: Readonly<Record<string, string | undefined>>): string {
+  const query = new URLSearchParams();
+  for (const [key, value] of Object.entries(params)) {
+    if (value !== undefined && value !== '') {
+      query.set(key, value);
+    }
+  }
+  return query.size > 0 ? `?${query.toString()}` : '';
+}
+
+function safeDecode(segment: string): string {
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    return segment;
+  }
+}

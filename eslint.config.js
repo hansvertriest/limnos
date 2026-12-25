@@ -7,7 +7,7 @@ import tseslint from 'typescript-eslint';
 
 export default tseslint.config(
   {
-    ignores: ['**/node_modules/**', '**/dist/**', 'runs/**', '.dyffle/**', '**/coverage/**'],
+    ignores: ['**/node_modules/**', '**/dist/**', 'packages/ui/static/assets/**', 'runs/**', '.dyffle/**', '**/coverage/**'],
   },
 
   js.configs.recommended,
@@ -113,6 +113,9 @@ export default tseslint.config(
     // Boundary (design rule r21): browser code never imports the engine, not even its types, nor
     // the server or Node built-ins; its types come from the contract.
     files: ['packages/ui/src/browser/**'],
+    languageOptions: {
+      globals: globals.browser,
+    },
     rules: {
       'no-restricted-imports': ['error', {
         patterns: [

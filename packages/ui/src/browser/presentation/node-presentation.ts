@@ -1,0 +1,308 @@
+/**
+ * @mechanic node-presentation
+ * @responsibility Decide how a run or node is shown: its display status, metal, marks and labels.
+ * @hides Pure functions. Hides the mapping from stored state to what the user sees: cancelled derived from a failed status with the cancel error, reused shown as tempered (steel), succeeded as bronze, running as ember, skipped and pending as ash, the patch hammer, a running run not owned by this server with no event for 20 minutes shown as stale, durations, cost and the node label (the `step[:slice]` user form arrives with the run view, since the browser can't use step-path-codec).
+ * @interface displayNode(node) / displayRun(run, liveness) → { status, tone, word, patched }; sliceDisplay(sub-nodes); timelineRows(nodes); transcriptLine(entry); cancelAction(run, owned); formatDuration, formatUsd, formatTokens, shortSha.
+ * @dependsOn ui-api-contract
+ * @rejected Status rules inside each screen's markup: the derived states (cancelled, tempered, stale) are exactly the ones that drift when written twice.
+ */
+import type { Run, StepRun, TranscriptEntry } from '../../contract/ui-api-contract';
+
+/** What the user sees as a status. `cancelled` and `stale` are derived; the engine stores neither. */
+export type DisplayStatus = 'succeeded' | 'reused' | 'running' | 'failed' | 'cancelled' | 'pending' | 'skipped' | 'stale';
+
+/**
+ * The metal of a status, as the stylesheet's class letter: S bronze, U steel (tempered), L ember,
+ * F cracked red, C struck-through red, P unlit ash, K dashed ash.
+ */
+export type Tone = 'S' | 'U' | 'L' | 'F' | 'C' | 'P' | 'K';
+
+export interface Display {
+  readonly status: DisplayStatus;
+  readonly tone: Tone;
+  /** The status word shown in a pill. */
+  readonly word: string;
+  /** A suffix after the word (`forging`, `tempered`, `no events for 20 min`). */
+  readonly aside?: string;
+  /** The patch hammer: the node changed its parent's result instead of starting over. */
+  readonly patched: boolean;
+}
+
+/** The node error of a step stopped by a cancel, and the run error of a cancelled run. */
+const NODE_CANCELLED_ERROR = 'cancelled';
+const RUN_CANCELLED_ERROR = 'the run was cancelled';
+
+/** A running run this server doesn't own, with no sign of life for this long, is shown as stale. */
+export const STALE_AFTER_MS = 20 * 60 * 1000;
+
+const TONES: Readonly<Record<DisplayStatus, Tone>> = {
+  succeeded: 'S', reused: 'U', running: 'L', failed: 'F', cancelled: 'C', pending: 'P', skipped: 'K', stale: 'K',
+};
+
+function display(status: DisplayStatus, patched = false, aside?: string): Display {
+  const asides: Partial<Record<DisplayStatus, string>> = { running: 'forging', reused: 'tempered' };
+  const text = [aside ?? asides[status], patched ? 'patched' : undefined].filter(Boolean).join(' · ');
+  return { status, tone: TONES[status], word: status, patched, ...text !== '' ? { aside: text } : {} };
+}
+
+/** How a node looks. */
+export function displayNode(node: StepRun): Display {
+  const patched = node.patchedFrom !== undefined;
+  if (node.status === 'failed' && node.error === NODE_CANCELLED_ERROR) {
+    return display('cancelled', patched);
+  }
+  return display(node.status, patched);
+}
+
+/** What tells whether a running run is still alive. */
+export interface Liveness {
+  readonly owned: boolean;
+  /** ISO time the run was last seen to change. */
+  readonly lastEventAt: string;
+  readonly now: number;
+}
+
+/** How a run looks: cancelled from its error, stale when a foreign running run has gone quiet. */
+export function displayRun(run: Run, liveness?: Liveness): Display {
+  const patched = run.mode === 'patch';
+  if (run.status === 'failed' && run.error === RUN_CANCELLED_ERROR) {
+    return display('cancelled', patched);
+  }
+  if (run.status === 'running' && liveness !== undefined && isStale(liveness)) {
+    return display('stale', patched, 'no events for 20 min');
+  }
+  return display(run.status, patched);
+}
+
+/** How a run summary looks in the list (it carries no error, so a cancelled run reads as failed). */
+export function displaySummaryStatus(status: Run['status'], mode?: Run['mode']): Display {
+  return display(status, mode === 'patch');
+}
+
+function isStale(liveness: Liveness): boolean {
+  if (liveness.owned) {
+    return false;
+  }
+  const last = Date.parse(liveness.lastEventAt);
+  return Number.isFinite(last) && liveness.now - last > STALE_AFTER_MS;
+}
+
+/** The latest time a run's record or nodes say something happened. */
+export function lastActivity(run: Run, nodes: readonly StepRun[]): string {
+  let latest = run.startedAt;
+  for (const node of nodes) {
+    for (const time of [node.startedAt, node.finishedAt]) {
+      if (time !== undefined && time > latest) {
+        latest = time;
+      }
+    }
+  }
+  return latest;
+}
+
+/** A slice's look, from its sub-nodes: live wins, then failed, cancelled; all reused is tempered. */
+export function sliceDisplay(subNodes: readonly StepRun[]): Display {
+  const statuses = subNodes.map(node => displayNode(node).status);
+  const patched = subNodes.some(node => node.patchedFrom !== undefined);
+  const all = (status: DisplayStatus): boolean => statuses.length > 0 && statuses.every(s => s === status);
+  if (statuses.length === 0) {
+    return display('pending');
+  }
+  for (const status of ['running', 'failed', 'cancelled'] as const) {
+    if (statuses.includes(status)) {
+      return display(status, patched);
+    }
+  }
+  for (const status of ['reused', 'skipped', 'pending'] as const) {
+    if (all(status)) {
+      return display(status, patched);
+    }
+  }
+  if (statuses.every(s => s === 'succeeded' || s === 'reused')) {
+    return display('succeeded', patched);
+  }
+  if (statuses.some(s => s === 'succeeded' || s === 'reused') && statuses.some(s => s === 'pending')) {
+    return display('running', patched);
+  }
+  return display('skipped', patched);
+}
+
+/** A storage step-path split into its parts: `build/02-auth-api/implement`. */
+export interface PathParts {
+  readonly step: string;
+  /** The slice key (`02-auth-api`). */
+  readonly slice?: string;
+  readonly sub?: string;
+}
+
+export function pathParts(path: string): PathParts {
+  const [step = path, slice, sub] = path.split('/');
+  return { step, ...slice !== undefined ? { slice } : {}, ...sub !== undefined ? { sub } : {} };
+}
+
+/** `build/02-auth-api/implement` → `build/02-auth-api`; undefined for a top-level node. */
+export function slicePathOf(path: string): string | undefined {
+  const parts = pathParts(path);
+  return parts.slice !== undefined ? `${parts.step}/${parts.slice}` : undefined;
+}
+
+/** `02-auth-api` → 2 (1-based); undefined if the key carries no position. */
+export function sliceIndex(key: string): number | undefined {
+  const match = /^(\d+)-/.exec(key);
+  return match?.[1] !== undefined ? Number(match[1]) : undefined;
+}
+
+/** `02-auth-api` → `auth-api`. */
+export function sliceId(key: string): string {
+  return key.replace(/^\d+-/, '');
+}
+
+/** A row of the run timeline: a top-level node, a stack's slice heading, or a slice's sub-node. */
+export type TimelineRow =
+  | { readonly kind: 'node'; readonly node: StepRun; readonly inSlice: boolean }
+  | { readonly kind: 'slice'; readonly path: string; readonly key: string; readonly stack: string; readonly nodes: readonly StepRun[] };
+
+/** The timeline's rows in run order: a slice heading before the first sub-node of each slice. */
+export function timelineRows<N extends StepRun>(nodes: readonly N[]): TimelineRow[] {
+  const rows: TimelineRow[] = [];
+  const seen = new Set<string>();
+  for (const node of nodes) {
+    const slicePath = slicePathOf(node.path);
+    if (slicePath !== undefined && !seen.has(slicePath)) {
+      seen.add(slicePath);
+      const parts = pathParts(node.path);
+      rows.push({
+        kind: 'slice', path: slicePath, key: parts.slice ?? '', stack: parts.step,
+        nodes: nodes.filter(n => slicePathOf(n.path) === slicePath),
+      });
+    }
+    rows.push({ kind: 'node', node, inSlice: slicePath !== undefined });
+  }
+  return rows;
+}
+
+/** The sub-nodes of each slice of a stack, by slice key in run order. */
+export function slicesOf<N extends StepRun>(nodes: readonly N[], stack: string): Map<string, N[]> {
+  const slices = new Map<string, N[]>();
+  for (const node of nodes) {
+    const parts = pathParts(node.path);
+    if (parts.step === stack && parts.slice !== undefined) {
+      const list = slices.get(parts.slice) ?? [];
+      list.push(node);
+      slices.set(parts.slice, list);
+    }
+  }
+  return slices;
+}
+
+/** The detail tabs a node offers, first one the default. */
+export function tabsFor(node: Pick<StepRun, 'kind'> | 'slice'): readonly { readonly id: string; readonly label: string }[] {
+  if (node === 'slice') {
+    return [{ id: 'slice', label: 'Slice' }];
+  }
+  switch (node.kind) {
+    case 'stack':
+      return [{ id: 'br', label: 'Branches' }, { id: 'sl', label: 'Slices' }];
+    case 'command':
+      return [{ id: 'logs', label: 'Logs' }, { id: 'out', label: 'Outputs' }, { id: 'commits', label: 'Commits' }, { id: 'fp', label: 'Fingerprint' }];
+    case 'agent':
+      return [{ id: 'out', label: 'Outputs' }, { id: 'tx', label: 'Transcript' }, { id: 'ctx', label: 'Context' }, { id: 'commits', label: 'Commits' }, { id: 'fp', label: 'Fingerprint' }];
+  }
+}
+
+/** One transcript line as shown: assistant text, a one-line tool call, a tool error, or a log chunk. */
+export type TranscriptLine =
+  | { readonly kind: 'text'; readonly text: string }
+  | { readonly kind: 'tool'; readonly tool: string; readonly input: string }
+  | { readonly kind: 'error'; readonly text: string }
+  | { readonly kind: 'log'; readonly stream: 'stdout' | 'stderr'; readonly text: string };
+
+export function transcriptLine(entry: TranscriptEntry): TranscriptLine {
+  if (entry.type === 'log') {
+    return { kind: 'log', stream: entry.stream, text: entry.text };
+  }
+  if (entry.role === 'assistant') {
+    return { kind: 'text', text: entry.text };
+  }
+  if (entry.text.startsWith('tool error:')) {
+    return { kind: 'error', text: entry.text };
+  }
+  const space = entry.text.indexOf(' ');
+  return space < 0
+    ? { kind: 'tool', tool: entry.text, input: '' }
+    : { kind: 'tool', tool: entry.text.slice(0, space), input: entry.text.slice(space + 1) };
+}
+
+/** Whether Cancel is shown, and whether it works (rule r23: only for runs this server owns). */
+export interface CancelAction {
+  readonly shown: boolean;
+  readonly enabled: boolean;
+  readonly hint?: string;
+}
+
+export function cancelAction(run: Run, owned: boolean): CancelAction {
+  if (run.status !== 'running') {
+    return { shown: false, enabled: false };
+  }
+  return owned
+    ? { shown: true, enabled: true }
+    : { shown: true, enabled: false, hint: 'Started from a terminal: cancel it with Ctrl-C there.' };
+}
+
+/** `42s`, `4m 07s`, `1h 03m`; empty for undefined. */
+export function formatDuration(ms: number | undefined): string {
+  if (ms === undefined || !Number.isFinite(ms)) {
+    return '';
+  }
+  const seconds = Math.max(0, Math.round(ms / 1000));
+  if (seconds < 60) {
+    return `${seconds}s`;
+  }
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) {
+    return `${minutes}m ${pad(seconds % 60)}s`;
+  }
+  return `${Math.floor(minutes / 60)}h ${pad(minutes % 60)}m`;
+}
+
+export function formatUsd(usd: number | undefined): string {
+  return usd === undefined ? '' : `$${usd.toFixed(2)}`;
+}
+
+/** `262k in · 12k out`. */
+export function formatTokens(tokens: { readonly input: number; readonly output: number } | undefined): string {
+  if (tokens === undefined) {
+    return '';
+  }
+  return `${compact(tokens.input)} in · ${compact(tokens.output)} out`;
+}
+
+export function shortSha(sha: string | undefined): string {
+  return sha === undefined ? '' : sha.slice(0, 7);
+}
+
+/** `2026-12-25T08:12:03Z` → `Dec 25, 08:12` in the browser's time zone. */
+export function formatTime(iso: string | undefined): string {
+  if (iso === undefined) {
+    return '';
+  }
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) {
+    return iso;
+  }
+  return date.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false });
+}
+
+function compact(value: number): string {
+  if (value >= 1e6) {
+    return `${(value / 1e6).toFixed(1)}M`;
+  }
+  if (value >= 1000) {
+    return `${Math.round(value / 1000)}k`;
+  }
+  return String(value);
+}
+
+function pad(value: number): string {
+  return String(value).padStart(2, '0');
+}
