@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 import { realpath, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -147,6 +148,32 @@ describe('GitCli', () => {
 
       await client.resetHard(head);
       expect(await client.headSha()).toBe(head);
+    });
+
+    it('leaves modify/delete and rename/delete conflicts of a range unmerged, with no pick in progress', async () => {
+      const client = new GitCli(repo);
+      await writeFile(join(repo, 'm.txt'), 'm\n');
+      await writeFile(join(repo, 'r.txt'), 'r\n');
+      const base = await client.commitAll('base');
+      git(repo, 'checkout', '--quiet', '-b', 'side');
+      await writeFile(join(repo, 'm.txt'), 'm changed\n');
+      git(repo, 'mv', 'r.txt', 'renamed.txt');
+      await writeFile(join(repo, 'new.txt'), 'new\n');
+      const tip = await client.commitAll('side');
+      git(repo, 'checkout', '--quiet', 'main');
+      git(repo, 'rm', '--quiet', 'm.txt', 'r.txt');
+      const head = await client.commitAll('main deletes');
+
+      const conflicted = await client.applyRange(base, tip);
+      expect(conflicted).toEqual(['m.txt', 'renamed.txt']);
+      expect(await client.headSha()).toBe(head);
+      expect(git(repo, 'status', '--porcelain')).toContain('A  new.txt');
+      // The pick is not left in progress, so a plain commit concludes it once resolved.
+      expect(existsSync(join(repo, '.git', 'CHERRY_PICK_HEAD'))).toBe(false);
+      await client.stage(['m.txt', 'renamed.txt']);
+      await client.commitAll('resolved');
+      expect(git(repo, 'show', 'HEAD:m.txt')).toBe('m changed');
+      expect(git(repo, 'rev-list', '--count', `${head}..HEAD`)).toBe('1');
     });
 
     it('applies a range cleanly without committing', async () => {

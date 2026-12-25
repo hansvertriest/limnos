@@ -6,8 +6,7 @@
  * @rejected A JS git library: weaker worktree support than the real CLI. Also rejected: shelling out to git wherever needed, which leaves git output parsing in five places.
  */
 import { execFile } from 'node:child_process';
-import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { readFile, realpath } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 
 /** Git operations on one repository or worktree. */
@@ -50,7 +49,8 @@ export interface GitClient {
   abortCherryPick(): Promise<void>;
   /**
    * Applies the whole change `from..to` to the worktree and index as one uncommitted three-way
-   * apply; returns the paths left with conflict markers (empty when it applied cleanly).
+   * merge (a squash of the range, cherry-picked without committing); returns the paths left
+   * unmerged, modify/delete and binary conflicts included (empty when it applied cleanly).
    */
   applyRange(from: string, to: string): Promise<string[]>;
   /**
@@ -175,27 +175,24 @@ export class GitCli implements GitClient {
   }
 
   public async applyRange(from: string, to: string): Promise<string[]> {
-    const dir = await mkdtemp(join(tmpdir(), 'limnos-apply-'));
-    try {
-      const diff = await this.git(['diff', '--binary', '--full-index', from, to]);
-      if (diff === '') {
-        return [];
-      }
-      const patch = join(dir, 'range.patch');
-      await writeFile(patch, diff);
-      try {
-        await this.git(['apply', '--3way', '--whitespace=nowarn', patch]);
-      } catch (error) {
-        const conflicted = await this.unmergedPaths();
-        if (conflicted.length === 0) {
-          throw error;
-        }
-        return conflicted;
-      }
+    // One squash commit of the range on its old base, picked without committing: ort's 3-way merge
+    // leaves every conflict (content, binary, modify/delete, rename/delete) as an unmerged path,
+    // where `git apply --3way` aborts the whole patch on the last two.
+    const [fromTree, toTree] = await Promise.all([this.resolveTree(from), this.resolveTree(to)]);
+    if (fromTree === toTree) {
       return [];
-    } finally {
-      await rm(dir, { recursive: true, force: true });
     }
+    const squash = (await this.git([...await this.identity(), 'commit-tree', `${to}^{tree}`, '-p', from, '-m', 'limnos: squashed replay'])).trim();
+    try {
+      await this.git([...await this.identity(), 'cherry-pick', '--no-commit', squash]);
+    } catch (error) {
+      const conflicted = await this.unmergedPaths();
+      if (conflicted.length === 0) {
+        throw error;
+      }
+      return conflicted;
+    }
+    return [];
   }
 
   public async unresolvedPaths(candidates: readonly string[] = []): Promise<string[]> {
@@ -227,6 +224,10 @@ export class GitCli implements GitClient {
 
   public async fastForward(sha: string): Promise<void> {
     await this.git(['merge', '--ff-only', '--quiet', sha]);
+  }
+
+  private async resolveTree(rev: string): Promise<string> {
+    return (await this.git(['rev-parse', `${rev}^{tree}`])).trim();
   }
 
   private async unmergedPaths(): Promise<string[]> {
