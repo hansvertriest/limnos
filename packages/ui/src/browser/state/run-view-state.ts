@@ -9,8 +9,12 @@ import type { NodeView, Refs, Run, TranscriptEntry } from '../../contract/ui-api
 
 /** A node with what the live stream adds to it. */
 export interface LiveNode extends NodeView {
-  /** Agent messages (assistant text and tool calls) seen live since the view opened. */
-  readonly messageCount: number;
+  /**
+   * Agent messages (assistant text and tool calls) of the node's current attempt, counted from the
+   * live events. Undefined when the node was already running when the view opened: the messages
+   * before that are not in the stream, so a count would be short.
+   */
+  readonly messageCount: number | undefined;
   /** Time of the node's last event, if one arrived while the view was open. */
   readonly lastEventAt?: string;
 }

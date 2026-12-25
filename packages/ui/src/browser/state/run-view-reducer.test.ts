@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { EngineEvent, NodeView, Run, RunView } from '../../contract/ui-api-contract';
-import { RunViewReducer, defaultNode } from './run-view-reducer';
+import { RunViewReducer, defaultNode, runCost } from './run-view-reducer';
 import type { RunViewState } from './run-view-state';
 
 const T = '2026-12-25T08:00:00.000Z';
@@ -73,13 +73,50 @@ describe('run-view-store reducer', () => {
 
   it('counts live messages and keeps transcript and log lines per node', () => {
     seq = 0;
-    const state = fold(reducer.initial(view([node('a', 0, { status: 'running' })]), 0),
+    const state = fold(reducer.initial(view([node('a', 0)]), 0),
+      ev({ type: 'StepStarted', path: 'a', kind: 'agent' }),
       ev({ type: 'Message', path: 'a', role: 'assistant', text: 'Reading.' }),
       ev({ type: 'Message', path: 'a', role: 'tool', text: 'Read src/x.ts' }),
       ev({ type: 'Log', path: 'a', stream: 'stdout', text: 'ok\n' }));
     expect(state.nodes[0]?.messageCount).toBe(2);
     expect(state.live['a']?.map(e => e.entry.type)).toEqual(['message', 'message', 'log']);
-    expect(state.nodes[0]?.lastEventAt).toBe('2026-12-25T08:00:03.000Z');
+    expect(state.nodes[0]?.lastEventAt).toBe('2026-12-25T08:00:04.000Z');
+  });
+
+  it('has no message count for a node that was already running when the view opened (E2)', () => {
+    seq = 0;
+    const state = fold(reducer.initial(view([node('a', 0, { status: 'running' }), node('b', 1)]), 0),
+      ev({ type: 'Message', path: 'a', role: 'assistant', text: 'Late.' }),
+      ev({ type: 'StepFinished', path: 'a', durationMs: 1, outputs: {} }),
+      ev({ type: 'StepStarted', path: 'b', kind: 'agent' }),
+      ev({ type: 'Message', path: 'b', role: 'assistant', text: 'From the start.' }));
+    expect(state.nodes.map(n => n.messageCount)).toEqual([undefined, 1]);
+  });
+
+  it('counts a step\'s cost once when an event the snapshot already holds arrives again (P5)', () => {
+    seq = 30;
+    // The snapshot was read after `a` finished, but says it covers only up to seq 30, so the
+    // StepFinished of `a` (seq 31) arrives as an event as well.
+    const snapshot = view([
+      node('a', 0, { status: 'succeeded', costUsd: 0.4 }),
+      node('old', 1, { status: 'reused', costUsd: 9 }),
+      node('b', 2, { status: 'pending' }),
+    ], { run: run({ costUsd: 0.4 }) });
+    const state = fold(reducer.initial(snapshot, 30),
+      ev({ type: 'StepFinished', path: 'a', durationMs: 1, outputs: {}, costUsd: 0.4 }),
+      ev({ type: 'StepStarted', path: 'b', kind: 'agent' }),
+      ev({ type: 'StepFinished', path: 'b', durationMs: 1, outputs: {}, costUsd: 0.1 }));
+    expect(state.run.costUsd).toBeCloseTo(0.5);
+    const again = reducer.reduce(state, { type: 'event', event: { runId: 'r', seq: 31, time: T, type: 'StepFinished', path: 'a', durationMs: 1, outputs: {}, costUsd: 0.4 } });
+    expect(again).toBe(state);
+  });
+
+  it('leaves stacks and reused nodes out of the run cost', () => {
+    expect(runCost([
+      { ...node('build', 1, { kind: 'stack', status: 'succeeded', costUsd: 0.3 }) },
+      { ...node('build/01-a/implement', 1.5, { status: 'succeeded', costUsd: 0.3 }) },
+      { ...node('scope', 0, { status: 'reused', costUsd: 2 }) },
+    ])).toBeCloseTo(0.3);
   });
 
   it('adds a sub-node the snapshot lacks after its stack, then fills in its label and order', () => {

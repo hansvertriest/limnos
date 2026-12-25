@@ -61,7 +61,7 @@ export class RunViewReducer {
     const previous = new Map(state.nodes.map(node => [node.path, node]));
     const nodes = sortNodes(view.nodes.map((node): LiveNode => {
       const known = previous.get(node.path);
-      return { ...node, messageCount: known?.messageCount ?? 0, ...known?.lastEventAt !== undefined ? { lastEventAt: known.lastEventAt } : {} };
+      return { ...node, messageCount: known !== undefined ? known.messageCount : node.status === 'running' ? undefined : 0, ...known?.lastEventAt !== undefined ? { lastEventAt: known.lastEventAt } : {} };
     }));
     const rich = new Map(state.warnings.map(w => [w.message, w]));
     const warnings = view.run.warnings.map((message): WarningView => rich.get(message) ?? { message });
@@ -88,7 +88,7 @@ export class RunViewReducer {
     });
     for (const node of view.nodes) {
       if (!known.has(node.path)) {
-        nodes.push({ ...node, messageCount: 0 });
+        nodes.push({ ...node, messageCount: node.status === 'running' ? undefined : 0 });
       }
     }
     return this.withSelection({ ...state, nodes: sortNodes(nodes), refs: state.refs ?? view.refs, needsRefresh: false });
@@ -115,7 +115,7 @@ export class RunViewReducer {
             startedAt: event.time,
             ...event.patch === true && next.run.parent !== undefined ? { patchedFrom: next.run.parent } : {},
           };
-        }, event.time);
+        }, event.time, 0);
         return this.withSelection(started);
       }
       case 'StepFinished': {
@@ -128,7 +128,8 @@ export class RunViewReducer {
           ...event.costUsd !== undefined ? { costUsd: event.costUsd } : {},
           ...event.turns !== undefined ? { turns: event.turns } : {},
         }), event.time);
-        return { ...finished, run: { ...finished.run, costUsd: finished.run.costUsd + (event.costUsd ?? 0) } };
+        // Absolute, never `+=`: the events published while the snapshot was read are already in it.
+        return { ...finished, run: { ...finished.run, costUsd: Math.max(finished.run.costUsd, runCost(finished.nodes)) } };
       }
       case 'StepFailed':
         return this.updateNode(next, event.path, undefined, node => ({
@@ -168,16 +169,18 @@ export class RunViewReducer {
    * Changes one node. A node the state doesn't know yet (a stack's sub-node created after the
    * snapshot) is added after its siblings, labelled by its path, and the state asks for a refill.
    */
-  private updateNode(state: RunViewState, path: string, kind: StepRun['kind'] | undefined, change: (node: StepRun) => StepRun, time: string): RunViewState {
+  private updateNode(
+    state: RunViewState, path: string, kind: StepRun['kind'] | undefined, change: (node: StepRun) => StepRun, time: string, messageCount?: number,
+  ): RunViewState {
     const index = state.nodes.findIndex(node => node.path === path);
     if (index >= 0) {
       const current = state.nodes[index] as LiveNode;
       const nodes = [...state.nodes];
-      nodes[index] = { ...change(current), label: current.label, messageCount: current.messageCount, lastEventAt: time };
+      nodes[index] = { ...change(current), label: current.label, messageCount: messageCount ?? current.messageCount, lastEventAt: time };
       return { ...state, nodes };
     }
     const created: StepRun = { path, kind: kind ?? 'agent', status: 'pending', order: provisionalOrder(state.nodes, path), outputs: {}, commits: {} };
-    const node: LiveNode = { ...change(created), label: path, messageCount: 0, lastEventAt: time };
+    const node: LiveNode = { ...change(created), label: path, messageCount: messageCount ?? 0, lastEventAt: time };
     return { ...state, nodes: sortNodes([...state.nodes, node]), needsRefresh: true };
   }
 
@@ -189,7 +192,8 @@ export class RunViewReducer {
     }
     const nodes = [...withEntry.nodes];
     const node = nodes[index] as LiveNode;
-    nodes[index] = { ...node, messageCount: node.messageCount + (message ? 1 : 0), lastEventAt: time };
+    const messageCount = node.messageCount === undefined ? undefined : node.messageCount + (message ? 1 : 0);
+    nodes[index] = { ...node, messageCount, lastEventAt: time };
     return { ...withEntry, nodes };
   }
 
@@ -270,4 +274,13 @@ function moveBranch(state: RunViewState, repo: string, branch: string, sha: stri
   }
   const slices = Object.fromEntries(Object.entries(current.slices).map(([key, ref]) => [key, ref.branch === branch ? { branch, sha } : ref]));
   return { ...refs, [repo]: { ...current, slices } };
+}
+
+/**
+ * What the run has cost so far, from its nodes: every agent or command node that ran in this run.
+ * Stacks are left out (their cost is their sub-nodes'), and so are reused nodes, which cost their
+ * parent run. A pure function of the nodes, so applying an event twice cannot count it twice.
+ */
+export function runCost(nodes: readonly StepRun[]): number {
+  return nodes.reduce((sum, node) => sum + (node.kind === 'stack' || node.status === 'reused' ? 0 : node.costUsd ?? 0), 0);
 }

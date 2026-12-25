@@ -73,7 +73,7 @@ function nodeFacts(node: LiveNode): ComponentChildren[] {
   if (display.status === 'running' && node.startedAt !== undefined) {
     facts.push(<>running <b>{formatDuration(now.value - Date.parse(node.startedAt))}</b></>);
     if (node.kind === 'agent') {
-      facts.push(<>{node.messageCount} messages · cost and turns arrive when it finishes</>);
+      facts.push(<>{node.messageCount !== undefined && <>{node.messageCount} messages · </>}cost and turns arrive when it finishes</>);
     }
   }
   if (node.durationMs !== undefined && display.status !== 'running') {
