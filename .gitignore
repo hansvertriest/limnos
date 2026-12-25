@@ -4,3 +4,4 @@ runs/
 *.tsbuildinfo
 .DS_Store
 .limnos/
+check-output/
