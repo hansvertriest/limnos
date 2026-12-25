@@ -38,8 +38,10 @@ beforeEach(async () => {
   await mkdir(join(project, 'pipelines'), { recursive: true });
   await mkdir(join(project, 'context'), { recursive: true });
   const yaml = await readFile(join(fixtures, 'pipelines/stack-demo.yaml'), 'utf8');
-  await writeFile(join(project, 'pipelines/stack-demo.yaml'), yaml.replace('    git: { commit: none }\n    outputs:\n      - { name: slices', '    git: { commit: none }\n    context:\n      - file: context/notes.md\n    outputs:\n      - { name: slices'));
+  const withInstructions = yaml.replace('    prompt: Slice the work.\n', '    instructions: context/slicer.md\n    prompt: Slice the work.\n');
+  await writeFile(join(project, 'pipelines/stack-demo.yaml'), withInstructions.replace('    git: { commit: none }\n    outputs:\n      - { name: slices', '    git: { commit: none }\n    context:\n      - file: context/notes.md\n    outputs:\n      - { name: slices'));
   await writeFile(join(project, 'context/notes.md'), 'Slice small.\n');
+  await writeFile(join(project, 'context/slicer.md'), 'Cut the work in slices.\n');
   sliced = 0;
   const slicer: StepExecutor = {
     async execute(invocation) {
@@ -150,6 +152,20 @@ describe('planRerun', () => {
     expect((await preview({ ...request, snapshot: true })).warnings).toEqual([]);
   });
 
+  it('warns for a reused node whose instructions changed, with the same warnings as the real rerun', async () => {
+    const parent = await parentRun();
+    await writeFile(join(project, 'context/slicer.md'), 'Cut the work in fewer slices.\n');
+    const request: RerunRequest = { parent: parent.id, from: { step: 'report' } };
+    const p = await preview(request);
+    const message = `reused step \`slice\` changed since run ${parent.id}: instructions`;
+    expect(p.nodes.find(node => node.path === 'slice')?.warning).toEqual({ message, changed: ['instructions'] });
+    expect(p.nodes.filter(node => node.warning !== undefined).map(node => node.path)).toEqual(['slice']);
+
+    const { run, events } = await finish(await engine.rerun(request));
+    expect(events.flatMap(e => e.type === 'Warning' ? [e.message] : [])).toEqual(p.warnings);
+    expect(run.warnings).toEqual(p.warnings);
+  });
+
   it('carries the inherited and the new extra context', async () => {
     const parent = await parentRun();
     const { run: first } = await finish(await engine.rerun({ parent: parent.id, from: { step: 'report' }, extraContext: { texts: ['first'] } }));
@@ -174,8 +190,9 @@ describe('planRerun', () => {
     expect(await engine.listRuns()).toHaveLength(1);
   });
 
-  it('returns the same validation errors as rerun', async () => {
+  it('returns the same validation errors as rerun, and a failed preview leaves nothing behind', async () => {
     const parent = await parentRun();
+    const before = await outside();
     const requests: RerunRequest[] = [
       { parent: parent.id, from: { step: 'build', slice: { index: 9 } } },
       { parent: parent.id, from: { step: 'nope' } },
@@ -184,6 +201,7 @@ describe('planRerun', () => {
     ];
     for (const request of requests) {
       const planned = await engine.planRerun(request);
+      expect(await outside()).toEqual(before);
       const started = await engine.rerun(request);
       expect(planned.ok).toBe(false);
       expect(planned.ok ? [] : planned.errors).toEqual(started.ok ? ['started'] : started.errors);
