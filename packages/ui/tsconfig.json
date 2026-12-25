@@ -1,0 +1,13 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "types": ["node"],
+    "noEmit": true,
+    // Like the CLI: typecheck, lint and tests read the engine's source; the build resolves the
+    // built package through its `exports`, so only the public entry is reachable (rule r20).
+    "paths": {
+      "@limnos/engine": ["../engine/src/index.ts"]
+    }
+  },
+  "include": ["src/**/*.ts"]
+}

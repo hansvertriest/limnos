@@ -1,0 +1,435 @@
+/**
+ * @mechanic ui-http-api
+ * @responsibility Translate HTTP/JSON requests into engine-api calls and engine results into the wire contract.
+ * @hides A thin router (a route table over Node `http`). Hides the URL scheme, JSON (de)serialisation, multipart rerun bodies, step-paths in URLs in their storage form via step-path-codec, mapping validation-error[] to 422 and unknown runs or nodes to 404, staging uploaded extra-context files inside the project root before calling rerun or planRerun (deleted once the engine has copied them), and the localhost guard: requests whose Host or Origin is not the server's own are refused, so no web page can start a paid run.
+ * @interface handle(request, response, url) → whether it was an API route. Routes (all JSON, under `/api`): GET pipelines; POST validate {path}; POST runs {run request} → {runId}; GET runs?pipeline&limit; GET runs/:id → run view; GET runs/:id/pipeline; GET runs/:id/extra-context; GET runs/:id/nodes/:path/(output/:name | transcript | logs/:stream | context); POST runs/:id/rerun/preview and POST runs/:id/rerun (JSON, or multipart: request + files) → preview | {runId}; POST runs/:id/cancel.
+ * @dependsOn engine-api, step-path-codec, live-run-registry, ui-api-contract, validation-error, run-request, rerun-preview-result
+ * @rejected Letting the server read `runs/` files directly for what engine-api lacks: it would be a second reader of the run-store layout (r20).
+ * @invariant Holds no state and makes no decisions: one engine call (or registry call) per route.
+ */
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import { stepPathCodec } from '@limnos/engine';
+import type { Engine, LoadResult, PipelineFile, RerunRequest, StepPath, ValidationError } from '@limnos/engine';
+import { API_PREFIX, RERUN_FILES_FIELD, RERUN_REQUEST_FIELD } from '../contract/ui-api-contract.js';
+import type {
+  ApiError,
+  CancelResult,
+  NodeLog,
+  NodeOutput,
+  PipelineEntry,
+  RunPipeline,
+  StartedRun,
+} from '../contract/ui-api-contract.js';
+import type { LiveRunRegistry } from './live-run-registry.js';
+import type { RunViewReader } from './run-view-reader.js';
+import type { StagedUploads, Upload, UploadStager } from './upload-stager.js';
+
+/** Largest request body accepted (uploads included). */
+const MAX_BODY_BYTES = 32 * 1024 * 1024;
+
+/** What a route answers. */
+interface Reply {
+  readonly status: number;
+  readonly body: unknown;
+}
+
+interface RouteRequest {
+  readonly params: readonly string[];
+  readonly url: URL;
+  readonly request: IncomingMessage;
+}
+
+interface Route {
+  readonly method: 'GET' | 'POST';
+  readonly pattern: RegExp;
+  readonly handle: (route: RouteRequest) => Promise<Reply>;
+}
+
+/** A request the server can't use (bad JSON, a missing field); answered with 400 and its message. */
+class BadRequest extends Error {}
+
+const SEGMENT = '([^/]+)';
+
+/** The JSON API over engine-api (Adapter): one engine or registry call per route. */
+export class UiHttpApi {
+  private readonly routes: readonly Route[];
+
+  constructor(
+    private readonly engine: Engine,
+    private readonly registry: LiveRunRegistry,
+    private readonly views: RunViewReader,
+    private readonly uploads: UploadStager,
+  ) {
+    const run = `^${API_PREFIX}/runs/${SEGMENT}`;
+    const node = `${run}/nodes/${SEGMENT}`;
+    this.routes = [
+      { method: 'GET', pattern: new RegExp(`^${API_PREFIX}/pipelines$`), handle: () => this.pipelines() },
+      { method: 'POST', pattern: new RegExp(`^${API_PREFIX}/validate$`), handle: r => this.validate(r) },
+      { method: 'GET', pattern: new RegExp(`^${API_PREFIX}/runs$`), handle: r => this.listRuns(r) },
+      { method: 'POST', pattern: new RegExp(`^${API_PREFIX}/runs$`), handle: r => this.startRun(r) },
+      { method: 'GET', pattern: new RegExp(`${run}$`), handle: r => this.getRun(r) },
+      { method: 'GET', pattern: new RegExp(`${run}/pipeline$`), handle: r => this.runPipeline(r) },
+      { method: 'GET', pattern: new RegExp(`${run}/extra-context$`), handle: r => this.extraContext(r) },
+      { method: 'POST', pattern: new RegExp(`${run}/cancel$`), handle: r => Promise.resolve(this.cancel(r)) },
+      { method: 'POST', pattern: new RegExp(`${run}/rerun/preview$`), handle: r => this.rerun(r, 'preview') },
+      { method: 'POST', pattern: new RegExp(`${run}/rerun$`), handle: r => this.rerun(r, 'start') },
+      { method: 'GET', pattern: new RegExp(`${node}/output/${SEGMENT}$`), handle: r => this.output(r) },
+      { method: 'GET', pattern: new RegExp(`${node}/transcript$`), handle: r => this.transcript(r) },
+      { method: 'GET', pattern: new RegExp(`${node}/logs/(stdout|stderr)$`), handle: r => this.logs(r) },
+      { method: 'GET', pattern: new RegExp(`${node}/context$`), handle: r => this.context(r) },
+    ];
+  }
+
+  /** Answers an API request; false when `url` is not under the API prefix. */
+  public async handle(request: IncomingMessage, response: ServerResponse, url: URL): Promise<boolean> {
+    if (url.pathname !== API_PREFIX && !url.pathname.startsWith(`${API_PREFIX}/`)) {
+      return false;
+    }
+    let reply: Reply;
+    const matching = this.routes.filter(route => route.pattern.test(url.pathname));
+    const route = matching.find(candidate => candidate.method === request.method);
+    if (route === undefined) {
+      reply = matching.length > 0 ? message(405, `${request.method ?? '?'} is not allowed on ${url.pathname}`) : message(404, `no route ${url.pathname}`);
+    } else {
+      try {
+        const params = (route.pattern.exec(url.pathname) ?? []).slice(1).map(param => decodeURIComponent(param));
+        reply = await route.handle({ params, url, request });
+      } catch (error) {
+        reply = error instanceof BadRequest ? message(400, error.message) : message(500, error instanceof Error ? error.message : String(error));
+      }
+    }
+    sendJson(response, reply.status, reply.body);
+    return true;
+  }
+
+  // ---- pipelines ----------------------------------------------------------------------------
+
+  private async pipelines(): Promise<Reply> {
+    return ok((await this.engine.listPipelines()).map(entry));
+  }
+
+  private async validate({ request }: RouteRequest): Promise<Reply> {
+    const body = await readJson(request);
+    const path = stringField(body, 'path', true);
+    const result = await this.engine.loadPipeline(path);
+    return result.ok ? ok(entry({ path, ...result })) : invalid(result.errors);
+  }
+
+  // ---- runs ---------------------------------------------------------------------------------
+
+  private async listRuns({ url }: RouteRequest): Promise<Reply> {
+    const pipeline = url.searchParams.get('pipeline');
+    const limitText = url.searchParams.get('limit');
+    const limit = limitText === null ? undefined : Number(limitText);
+    if (limit !== undefined && (!Number.isInteger(limit) || limit < 1)) {
+      throw new BadRequest('`limit` must be a positive whole number');
+    }
+    return ok(await this.engine.listRuns({ ...pipeline !== null ? { pipeline } : {}, ...limit !== undefined ? { limit } : {} }));
+  }
+
+  private async startRun({ request }: RouteRequest): Promise<Reply> {
+    const body = await readJson(request);
+    const to = stringField(body, 'to', false);
+    const inputs = recordField(body, 'inputs');
+    const repos = recordField(body, 'repos');
+    const started = await this.engine.startRun({
+      pipeline: stringField(body, 'pipeline', true),
+      ...inputs !== undefined ? { inputs } : {},
+      ...repos !== undefined ? { repos } : {},
+      ...to !== undefined ? { to } : {},
+    });
+    if (!started.ok) {
+      return invalid(started.errors);
+    }
+    this.registry.track(started.handle);
+    return { status: 201, body: { runId: started.handle.runId } satisfies StartedRun };
+  }
+
+  private async getRun({ params }: RouteRequest): Promise<Reply> {
+    const [runId = ''] = params;
+    return found(await this.views.read(runId), `run ${runId}`);
+  }
+
+  private async runPipeline({ params }: RouteRequest): Promise<Reply> {
+    const [runId = ''] = params;
+    const loaded = await this.engine.getRunPipeline(runId);
+    if (loaded === undefined) {
+      return notFound(`run ${runId}`);
+    }
+    return ok((loaded.ok ? { valid: true, pipeline: loaded.pipeline } : { valid: false, errors: loaded.errors }) satisfies RunPipeline);
+  }
+
+  private async extraContext({ params }: RouteRequest): Promise<Reply> {
+    const [runId = ''] = params;
+    return found(await this.engine.readExtraContext(runId), `run ${runId}`);
+  }
+
+  private cancel({ params }: RouteRequest): Reply {
+    const [runId = ''] = params;
+    if (!this.registry.cancel(runId)) {
+      return message(409, `run ${runId} was not started by this UI (or has ended): cancel it where it runs, with Ctrl-C`);
+    }
+    return { status: 202, body: { runId, cancelled: true } satisfies CancelResult };
+  }
+
+  private async rerun({ params, request }: RouteRequest, action: 'preview' | 'start'): Promise<Reply> {
+    const [parent = ''] = params;
+    const { body, uploads } = await readRerunBody(request);
+    const from = stepPathCodec.parse(stringField(body, 'from', true));
+    if (!from.ok) {
+      return invalid(from.errors.map(error => ({ ...error, path: 'from' })));
+    }
+    const staged: StagedUploads = await this.uploads.stage(uploads);
+    try {
+      const rerun = rerunRequest(parent, from.value, body, staged.paths);
+      if (action === 'preview') {
+        const previewed = await this.engine.planRerun(rerun);
+        return previewed.ok ? ok(previewed.preview) : invalid(previewed.errors);
+      }
+      const started = await this.engine.rerun(rerun);
+      if (!started.ok) {
+        return invalid(started.errors);
+      }
+      this.registry.track(started.handle);
+      return { status: 201, body: { runId: started.handle.runId } satisfies StartedRun };
+    } finally {
+      // The engine has copied the files into the run (or the scratch preview) by now.
+      await staged.dispose();
+    }
+  }
+
+  // ---- nodes --------------------------------------------------------------------------------
+
+  private async output({ params }: RouteRequest): Promise<Reply> {
+    const [runId = '', path = '', name = ''] = params;
+    const text = await this.engine.readOutput(runId, nodePath(path), name);
+    return text === undefined ? notFound(`output ${name} of ${path} in run ${runId}`) : ok({ name, text } satisfies NodeOutput);
+  }
+
+  private async transcript({ params }: RouteRequest): Promise<Reply> {
+    const [runId = '', path = ''] = params;
+    return found(await this.engine.readTranscript(runId, nodePath(path)), `node ${path} in run ${runId}`);
+  }
+
+  private async logs({ params }: RouteRequest): Promise<Reply> {
+    const [runId = '', path = '', stream] = params;
+    const which = stream === 'stderr' ? 'stderr' : 'stdout';
+    const text = await this.engine.readLog(runId, nodePath(path), which);
+    return ok({ stream: which, text: text ?? null } satisfies NodeLog);
+  }
+
+  private async context({ params }: RouteRequest): Promise<Reply> {
+    const [runId = '', path = ''] = params;
+    return found(await this.engine.readContext(runId, nodePath(path)), `node ${path} in run ${runId}`);
+  }
+}
+
+/**
+ * The localhost guard: a request is the server's own only when its Host is the server's address
+ * and its Origin (sent by browsers on cross-site and on every POST) is absent or the server's own.
+ * That stops another web page from starting runs, and DNS rebinding from reaching the API.
+ * @mechanic ui-http-api
+ */
+export class LocalhostGuard {
+  private hosts: ReadonlySet<string> = new Set();
+
+  /** The port the server listens on; nothing is allowed before it is known. */
+  public listenOn(port: number): void {
+    this.hosts = new Set([`127.0.0.1:${port}`, `localhost:${port}`]);
+  }
+
+  public allows(request: IncomingMessage): boolean {
+    const host = request.headers.host;
+    if (host === undefined || !this.hosts.has(host.toLowerCase())) {
+      return false;
+    }
+    const origin = request.headers.origin;
+    if (origin === undefined) {
+      return true;
+    }
+    try {
+      const parsed = new URL(origin);
+      return parsed.protocol === 'http:' && this.hosts.has(parsed.host.toLowerCase());
+    } catch {
+      return false;
+    }
+  }
+}
+
+// ---- wire mapping ---------------------------------------------------------------------------
+
+function entry(file: PipelineFile): PipelineEntry {
+  const result: LoadResult = file;
+  if (!result.ok) {
+    return { path: file.path, valid: false, inputs: [], errors: result.errors };
+  }
+  const { pipeline } = result;
+  return {
+    path: file.path,
+    valid: true,
+    name: pipeline.name,
+    ...pipeline.description !== undefined ? { description: pipeline.description } : {},
+    inputs: Object.values(pipeline.inputs),
+    errors: [],
+  };
+}
+
+/** A storage step-path from a URL (`build/02-auth-api/implement`) as the engine's step-path. */
+function nodePath(path: string): StepPath {
+  const parsed = stepPathCodec.parseStorage(path);
+  if (!parsed.ok) {
+    throw new BadRequest(parsed.errors.map(error => error.message).join('; '));
+  }
+  const { step, slice, subStep } = parsed.value;
+  return { step, ...slice !== undefined ? { slice: { index: slice.index } } : {}, ...subStep !== undefined ? { subStep } : {} };
+}
+
+/** The engine's rerun request from a body shaped like the contract's `RerunBody` plus the staged uploads. */
+function rerunRequest(parent: string, from: StepPath, body: Record<string, unknown>, uploaded: readonly string[]): RerunRequest {
+  const mode = stringField(body, 'mode', false);
+  if (mode !== undefined && mode !== 'reforge' && mode !== 'patch') {
+    throw new BadRequest('`mode` is `reforge` or `patch`');
+  }
+  const snapshot = body['snapshot'];
+  if (snapshot !== undefined && typeof snapshot !== 'boolean') {
+    throw new BadRequest('`snapshot` must be true or false');
+  }
+  const pipeline = stringField(body, 'pipeline', false);
+  const to = stringField(body, 'to', false);
+  const inputs = recordField(body, 'inputs');
+  const texts = stringList(body, 'contextTexts');
+  const files = [...stringList(body, 'contextFiles'), ...uploaded];
+  return {
+    parent,
+    from,
+    ...mode !== undefined ? { mode } : {},
+    ...snapshot !== undefined ? { snapshot } : {},
+    ...pipeline !== undefined ? { pipeline } : {},
+    ...to !== undefined ? { to } : {},
+    ...inputs !== undefined ? { inputs } : {},
+    ...texts.length > 0 || files.length > 0 ? { extraContext: { ...texts.length > 0 ? { texts } : {}, ...files.length > 0 ? { files } : {} } } : {},
+  };
+}
+
+// ---- replies --------------------------------------------------------------------------------
+
+function ok(body: unknown): Reply {
+  return { status: 200, body };
+}
+
+function invalid(errors: readonly ValidationError[]): Reply {
+  return { status: 422, body: { errors } satisfies ApiError };
+}
+
+function message(status: number, text: string): Reply {
+  return { status, body: { message: text } satisfies ApiError };
+}
+
+function notFound(what: string): Reply {
+  return message(404, `no ${what}`);
+}
+
+function found(value: unknown, what: string): Reply {
+  return value === undefined ? notFound(what) : ok(value);
+}
+
+export function sendJson(response: ServerResponse, status: number, body: unknown): void {
+  const text = JSON.stringify(body);
+  response.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'content-length': Buffer.byteLength(text) });
+  response.end(text);
+}
+
+// ---- bodies ---------------------------------------------------------------------------------
+
+async function readBody(request: IncomingMessage): Promise<Buffer> {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of request) {
+    const buffer = chunk as Buffer;
+    size += buffer.length;
+    if (size > MAX_BODY_BYTES) {
+      throw new BadRequest(`the request body is larger than ${MAX_BODY_BYTES / 1024 / 1024} MB`);
+    }
+    chunks.push(buffer);
+  }
+  return Buffer.concat(chunks);
+}
+
+async function readJson(request: IncomingMessage): Promise<Record<string, unknown>> {
+  return parseObject((await readBody(request)).toString('utf8'));
+}
+
+function parseObject(text: string): Record<string, unknown> {
+  let value: unknown;
+  try {
+    value = JSON.parse(text === '' ? '{}' : text);
+  } catch {
+    throw new BadRequest('the request body is not valid JSON');
+  }
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    throw new BadRequest('the request body must be a JSON object');
+  }
+  return value as Record<string, unknown>;
+}
+
+/** A rerun body: JSON, or multipart with the JSON in `request` and uploads in `files`. */
+async function readRerunBody(request: IncomingMessage): Promise<{ body: Record<string, unknown>; uploads: Upload[] }> {
+  const type = request.headers['content-type'] ?? '';
+  if (!type.startsWith('multipart/form-data')) {
+    return { body: await readJson(request), uploads: [] };
+  }
+  const bytes = await readBody(request);
+  let form: FormData;
+  try {
+    // The web Request in Node parses multipart bodies; no parser dependency needed.
+    form = await new Request('http://localhost/', { method: 'POST', headers: { 'content-type': type }, body: bytes }).formData();
+  } catch {
+    throw new BadRequest('the multipart body could not be parsed');
+  }
+  const json = form.get(RERUN_REQUEST_FIELD);
+  if (typeof json !== 'string') {
+    throw new BadRequest(`a multipart rerun needs its JSON in the \`${RERUN_REQUEST_FIELD}\` field`);
+  }
+  const uploads: Upload[] = [];
+  for (const file of form.getAll(RERUN_FILES_FIELD)) {
+    if (typeof file !== 'string') {
+      uploads.push({ name: file.name, bytes: new Uint8Array(await file.arrayBuffer()) });
+    }
+  }
+  return { body: parseObject(json), uploads };
+}
+
+function stringField(body: Record<string, unknown>, name: string, required: true): string;
+function stringField(body: Record<string, unknown>, name: string, required: false): string | undefined;
+function stringField(body: Record<string, unknown>, name: string, required: boolean): string | undefined {
+  const value = body[name];
+  if (value === undefined && !required) {
+    return undefined;
+  }
+  if (typeof value !== 'string' || value === '') {
+    throw new BadRequest(`\`${name}\` must be a non-empty string`);
+  }
+  return value;
+}
+
+function recordField(body: Record<string, unknown>, name: string): Record<string, string> | undefined {
+  const value = body[name];
+  if (value === undefined) {
+    return undefined;
+  }
+  if (typeof value !== 'object' || value === null || Array.isArray(value) || !Object.values(value).every(item => typeof item === 'string')) {
+    throw new BadRequest(`\`${name}\` must be an object of strings`);
+  }
+  return value as Record<string, string>;
+}
+
+function stringList(body: Record<string, unknown>, name: string): string[] {
+  const value = body[name];
+  if (value === undefined) {
+    return [];
+  }
+  if (!Array.isArray(value) || !value.every(item => typeof item === 'string')) {
+    throw new BadRequest(`\`${name}\` must be a list of strings`);
+  }
+  return value;
+}

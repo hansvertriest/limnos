@@ -1,0 +1,133 @@
+/**
+ * @mechanic ui-server
+ * @responsibility Start and stop the local UI: build one engine, serve the browser bundle and mount the API and event stream on one localhost port.
+ * @hides A composition root (Node `http`, no framework). Hides building the engine from the config the CLI hands over, binding to 127.0.0.1 only, port choice and fallback to the next free port, opening the browser, serving the prebuilt static bundle with no CDN, the localhost guard in front of every request, and shutdown: close() cancels the runs this server owns through live-run-registry, waits for them to end, then closes the streams and the server.
+ * @interface startUiServer({ config, port?, open?, staticDir?, pollMs?, heartbeatMs? }) → { url, port, close() }. Called by the CLI's `ui` command.
+ * @dependsOn engine-api, ui-http-api, run-event-stream, live-run-registry
+ * @rejected A dev server (Vite) or Express in production: a second toolchain and dependency tree for a single-user localhost tool that serves one bundle and a dozen routes.
+ */
+import { spawn } from 'node:child_process';
+import { createServer } from 'node:http';
+import type { IncomingMessage, Server, ServerResponse } from 'node:http';
+import { fileURLToPath } from 'node:url';
+import { createEngine } from '@limnos/engine';
+import type { EngineConfig } from '@limnos/engine';
+import { LiveRunRegistry } from './live-run-registry.js';
+import { RunEventStream } from './run-event-stream.js';
+import { RunViewReader } from './run-view-reader.js';
+import { LocalhostGuard, sendJson, UiHttpApi } from './ui-http-api.js';
+import { StaticFiles } from './static-files.js';
+import { UploadStager } from './upload-stager.js';
+
+/** The UI's default port; taken ports fall back to the next ones. */
+export const DEFAULT_PORT = 4317;
+const PORT_ATTEMPTS = 10;
+const HOST = '127.0.0.1';
+
+export interface UiServerOptions {
+  /** The engine config, exactly as the CLI builds it (runs folder and project root). */
+  readonly config: EngineConfig;
+  /** 0 picks any free port; a taken port falls back to the next ones. Defaults to {@link DEFAULT_PORT}. */
+  readonly port?: number;
+  /** Open the UI in the default browser once it listens. */
+  readonly open?: boolean;
+  /** The browser bundle folder; defaults to the package's `static/`. */
+  readonly staticDir?: string;
+  readonly pollMs?: number;
+  readonly heartbeatMs?: number;
+}
+
+export interface UiServer {
+  readonly url: string;
+  readonly port: number;
+  /** Cancels the runs this server started and waits for them, then closes the streams and the server. */
+  close(): Promise<void>;
+}
+
+export async function startUiServer(options: UiServerOptions): Promise<UiServer> {
+  const engine = createEngine(options.config);
+  const registry = new LiveRunRegistry();
+  const views = new RunViewReader(engine, registry);
+  const api = new UiHttpApi(engine, registry, views, new UploadStager(options.config.projectRoot));
+  const streams = new RunEventStream(engine, registry, views, { pollMs: options.pollMs ?? 2000, heartbeatMs: options.heartbeatMs ?? 15000 });
+  const files = new StaticFiles(options.staticDir ?? fileURLToPath(new URL('../../static', import.meta.url)));
+
+  const guard = new LocalhostGuard();
+  const server = createServer((request, response) => {
+    void dispatch(request, response).catch((error: unknown) => {
+      if (!response.headersSent) {
+        sendJson(response, 500, { message: error instanceof Error ? error.message : String(error) });
+      } else {
+        response.end();
+      }
+    });
+  });
+  const dispatch = async (request: IncomingMessage, response: ServerResponse): Promise<void> => {
+    if (!guard.allows(request)) {
+      sendJson(response, 403, { message: 'requests must come from the Limnos UI itself' });
+      return;
+    }
+    const url = new URL(request.url ?? '/', `http://${HOST}`);
+    if (await streams.handle(request, response, url) || await api.handle(request, response, url)) {
+      return;
+    }
+    await files.serve(url.pathname, response);
+  };
+
+  const port = await listen(server, options.port ?? DEFAULT_PORT);
+  guard.listenOn(port);
+  const url = `http://${HOST}:${port}/`;
+  if (options.open === true) {
+    openBrowser(url);
+  }
+  let closing: Promise<void> | undefined;
+  return {
+    url,
+    port,
+    close: () => {
+      closing ??= (async () => {
+        await registry.cancelAll();
+        streams.closeAll();
+        await new Promise<void>(resolve => {
+          server.close(() => resolve());
+          server.closeAllConnections();
+        });
+      })();
+      return closing;
+    },
+  };
+}
+
+/** Listens on 127.0.0.1, trying the next ports when one is taken; resolves to the port it got. */
+async function listen(server: Server, first: number): Promise<number> {
+  for (let attempt = 0; ; attempt++) {
+    const port = first === 0 ? 0 : first + attempt;
+    try {
+      await new Promise<void>((resolve, reject) => {
+        server.once('error', reject);
+        server.listen(port, HOST, () => {
+          server.off('error', reject);
+          resolve();
+        });
+      });
+      const address = server.address();
+      return typeof address === 'object' && address !== null ? address.port : port;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EADDRINUSE' || first === 0 || attempt + 1 >= PORT_ATTEMPTS) {
+        throw error;
+      }
+    }
+  }
+}
+
+function openBrowser(url: string): void {
+  const command = process.platform === 'darwin' ? 'open' : process.platform === 'win32' ? 'cmd' : 'xdg-open';
+  const args = process.platform === 'win32' ? ['/c', 'start', '', url] : [url];
+  try {
+    const child = spawn(command, args, { stdio: 'ignore', detached: true });
+    child.on('error', () => undefined);
+    child.unref();
+  } catch {
+    // No browser to open: the URL is printed anyway.
+  }
+}

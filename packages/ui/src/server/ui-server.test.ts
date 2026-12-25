@@ -1,0 +1,285 @@
+// The UI server against the real engine on a throwaway project, over real HTTP on an ephemeral
+// port. Steps run through a gated stub executor: no shell commands, no Agent SDK.
+import { request as httpRequest } from 'node:http';
+import { existsSync } from 'node:fs';
+import { readdir, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { createEngine } from '@limnos/engine';
+import type { EngineConfig } from '@limnos/engine';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { routes } from '../contract/ui-api-contract.js';
+import type { ApiError, NodeLog, PipelineEntry, RunListFrame, RunStreamFrame, RunView, StartedRun } from '../contract/ui-api-contract.js';
+import { GatedExecutor, SseReader, testProject } from '../testing/ui-test-kit.js';
+import type { TestProject } from '../testing/ui-test-kit.js';
+import { startUiServer } from './ui-server.js';
+import type { UiServer } from './ui-server.js';
+import { UPLOADS_DIR } from './upload-stager.js';
+
+let project: TestProject;
+let executor: GatedExecutor;
+let config: EngineConfig;
+let server: UiServer;
+let base: string;
+
+beforeEach(async () => {
+  project = await testProject();
+  executor = new GatedExecutor();
+  config = { projectRoot: project.root, runsDir: join(project.root, 'runs'), overrides: { executors: { command: executor, agent: executor } } };
+  server = await startUiServer({ config, port: 0, pollMs: 50, heartbeatMs: 1000 });
+  base = server.url.replace(/\/$/, '');
+});
+
+afterEach(async () => {
+  executor.open();
+  await server.close();
+  await project.remove();
+});
+
+async function call<T>(method: string, path: string, body?: unknown, headers: Record<string, string> = {}): Promise<{ status: number; body: T }> {
+  const response = await fetch(`${base}${path}`, {
+    method,
+    headers: body !== undefined && !(body instanceof FormData) ? { 'content-type': 'application/json', ...headers } : headers,
+    ...body instanceof FormData ? { body } : body !== undefined ? { body: JSON.stringify(body) } : {},
+  });
+  return { status: response.status, body: await response.json() as T };
+}
+
+async function startDemo(): Promise<string> {
+  const started = await call<StartedRun>('POST', routes.runs(), { pipeline: 'pipelines/ui-demo.yaml', repos: { a: 'a' }, inputs: { note: 'hey' } });
+  expect(started.status).toBe(201);
+  return started.body.runId;
+}
+
+async function settle(runId: string): Promise<RunView> {
+  for (;;) {
+    const view = await call<RunView>('GET', routes.run(runId));
+    if (view.body.run.status !== 'running') {
+      return view.body;
+    }
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
+}
+
+/** A raw request, so Host and Origin can be anything. */
+function raw(path: string, headers: Record<string, string>): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const request = httpRequest({ host: '127.0.0.1', port: server.port, path, headers }, response => {
+      response.resume();
+      resolve(response.statusCode ?? 0);
+    });
+    request.on('error', reject);
+    request.end();
+  });
+}
+
+describe('the UI server', () => {
+  it('serves the static bundle on 127.0.0.1, index.html for unknown paths, never files outside it', async () => {
+    expect(server.url).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/$/);
+    const page = await fetch(base);
+    expect(page.headers.get('content-type')).toContain('text/html');
+    expect(await page.text()).toContain('Limnos');
+    expect(await (await fetch(`${base}/runs/whatever`)).text()).toContain('Limnos');
+    expect(await (await fetch(`${base}/..%2F..%2Fpackage.json`)).text()).toContain('<!doctype html>');
+  });
+
+  it('refuses requests whose Host or Origin is not its own', async () => {
+    const host = `127.0.0.1:${server.port}`;
+    expect(await raw('/api/runs', { host })).toBe(200);
+    expect(await raw('/api/runs', { host: `localhost:${server.port}`, origin: `http://localhost:${server.port}` })).toBe(200);
+    expect(await raw('/api/runs', { host, origin: 'http://evil.example' })).toBe(403);
+    expect(await raw('/api/runs', { host: `evil.example:${server.port}` })).toBe(403);
+    expect(await raw('/', { host: 'attacker.test' })).toBe(403);
+    const post = await call<ApiError>('POST', routes.runs(), { pipeline: 'pipelines/ui-demo.yaml' }, { origin: 'http://evil.example' });
+    expect(post.status).toBe(403);
+    expect(await readdir(project.root)).not.toContain('runs');
+  });
+
+  it('lists and validates pipelines, with 422 and line numbers for a broken one', async () => {
+    const pipelines = await call<PipelineEntry[]>('GET', routes.pipelines());
+    expect(pipelines.body.map(entry => [entry.path, entry.valid, entry.name])).toEqual([
+      ['pipelines/broken.yaml', false, undefined],
+      ['pipelines/ui-demo.yaml', true, 'ui-demo'],
+    ]);
+    expect(pipelines.body[1]?.inputs.map(input => input.name)).toEqual(['note', 'a']);
+    const valid = await call<PipelineEntry>('POST', routes.validate(), { path: 'pipelines/ui-demo.yaml' });
+    expect(valid).toMatchObject({ status: 200, body: { valid: true, name: 'ui-demo' } });
+    const broken = await call<{ errors: { line?: number }[] }>('POST', routes.validate(), { path: 'pipelines/broken.yaml' });
+    expect(broken.status).toBe(422);
+    expect(broken.body.errors[0]?.line).toEqual(expect.any(Number));
+    expect((await call('POST', routes.validate(), {})).status).toBe(400);
+    expect((await call('GET', '/api/nope')).status).toBe(404);
+    expect((await call('DELETE', routes.runs())).status).toBe(405);
+  });
+
+  it('starts a run, answers 422 for a bad request, and reads the run, its nodes and pipeline back', async () => {
+    const bad = await call<{ errors: { code: string }[] }>('POST', routes.runs(), { pipeline: 'pipelines/ui-demo.yaml' });
+    expect(bad.status).toBe(422);
+    expect(bad.body.errors.map(error => error.code)).toContain('missing-repo');
+    expect((await call('POST', routes.runs(), { pipeline: 7 })).status).toBe(400);
+
+    const runId = await startDemo();
+    const view = await settle(runId);
+    expect(view.run.status).toBe('succeeded');
+    expect(view.nodes.map(node => [node.label, node.status])).toEqual([['first', 'succeeded'], ['wait', 'succeeded']]);
+    expect(view.owned).toBe(false);
+    expect(view.refs).toEqual(expect.objectContaining({ a: expect.any(Object) as unknown }));
+    expect((await call<{ id: string }[]>('GET', `${routes.runs()}?limit=5`)).body.map(run => run.id)).toEqual([runId]);
+    expect((await call('GET', `${routes.runs()}?limit=0`)).status).toBe(400);
+    expect((await call('GET', routes.run('20261224-0000-abc'))).status).toBe(404);
+
+    expect((await call<NodeLog>('GET', routes.logs(runId, 'first', 'stdout'))).body).toEqual({ stream: 'stdout', text: 'ran echo first hey\n' });
+    expect((await call<NodeLog>('GET', routes.logs(runId, 'first', 'stderr'))).body).toEqual({ stream: 'stderr', text: null });
+    expect((await call('GET', routes.transcript(runId, 'first'))).body).toEqual([{ type: 'log', stream: 'stdout', text: 'ran echo first hey\n' }]);
+    expect((await call('GET', routes.context(runId, 'first'))).body).toEqual([]);
+    expect((await call('GET', routes.context(runId, 'nope'))).status).toBe(404);
+    expect((await call('GET', routes.context(runId, 'Bad Path!'))).status).toBe(400);
+    expect((await call('GET', routes.output(runId, 'first', 'nope'))).status).toBe(404);
+    expect((await call('GET', routes.extraContext(runId))).body).toEqual([]);
+    expect((await call<{ valid: boolean; pipeline: { name: string } }>('GET', routes.runPipeline(runId))).body).toMatchObject({ valid: true, pipeline: { name: 'ui-demo' } });
+  });
+
+  it('previews and starts a rerun with extra context from JSON and uploaded files, then removes the staged uploads', async () => {
+    const parent = await startDemo();
+    await settle(parent);
+    const badFrom = await call<{ errors: { path: string }[] }>('POST', routes.rerunPreview(parent), { from: 'a:b:c' });
+    expect(badFrom.status).toBe(422);
+    expect(badFrom.body.errors[0]?.path).toBe('from');
+    expect((await call<{ errors: { code: string }[] }>('POST', routes.rerun(parent), { from: 'nope' })).status).toBe(422);
+
+    await writeFile(join(project.root, 'notes.md'), 'use JWT');
+    const form = new FormData();
+    form.set('request', JSON.stringify({ from: 'wait', contextTexts: ['be brief'], contextFiles: ['notes.md'] }));
+    form.append('files', new Blob(['uploaded text']), 'upload.md');
+    const preview = await call<{ nodes: { path: string; action: string }[]; extraContext: unknown[] }>('POST', routes.rerunPreview(parent), form);
+    expect(preview.status).toBe(200);
+    expect(preview.body.nodes.map(node => [node.path, node.action])).toEqual([['first', 'reuse'], ['wait', 'run']]);
+    expect(preview.body.extraContext).toHaveLength(3);
+
+    const again = new FormData();
+    again.set('request', JSON.stringify({ from: 'wait', mode: 'reforge', contextTexts: ['be brief'] }));
+    again.append('files', new Blob(['uploaded text']), 'upload.md');
+    const started = await call<StartedRun>('POST', routes.rerun(parent), again);
+    expect(started.status).toBe(201);
+    const child = await settle(started.body.runId);
+    expect(child.run).toMatchObject({ parent, from: 'wait', mode: 'reforge' });
+    const items = (await call<{ entry: { kind: string }; text?: string }[]>('GET', routes.extraContext(child.run.id))).body;
+    expect(items.map(item => [item.entry.kind, item.text])).toEqual([['text', 'be brief'], ['file', 'uploaded text']]);
+    expect(existsSync(join(project.root, UPLOADS_DIR)) ? await readdir(join(project.root, UPLOADS_DIR)) : []).toEqual([]);
+  });
+
+  it('cancels a run it owns, and refuses to cancel one started elsewhere', async () => {
+    executor.close();
+    const runId = await startDemo();
+    await waitFor(async () => (await call<RunView>('GET', routes.run(runId))).body.nodes.some(node => node.path === 'wait' && node.status === 'running'));
+    expect((await call<RunView>('GET', routes.run(runId))).body.owned).toBe(true);
+
+    const terminal = createEngine(config);
+    const elsewhere = await terminal.startRun({ pipeline: 'pipelines/ui-demo.yaml', repos: { a: 'a' } });
+    if (!elsewhere.ok) {
+      throw new Error(JSON.stringify(elsewhere.errors));
+    }
+    const foreign = elsewhere.handle.runId;
+    await waitFor(async () => (await call<RunView>('GET', routes.run(foreign))).status === 200);
+    expect((await call<RunView>('GET', routes.run(foreign))).body.owned).toBe(false);
+    const refused = await call<ApiError>('POST', routes.cancel(foreign));
+    expect(refused.status).toBe(409);
+
+    const cancelled = await call('POST', routes.cancel(runId));
+    expect(cancelled).toEqual({ status: 202, body: { runId, cancelled: true } });
+    const view = await settle(runId);
+    expect(view.run).toMatchObject({ status: 'failed', error: 'the run was cancelled' });
+    expect((await call('POST', routes.cancel(runId))).status).toBe(409);
+
+    elsewhere.handle.cancel();
+    await elsewhere.handle.done;
+  });
+
+  it('streams an owned run: a snapshot, then every later event with its seq as the SSE id, then end; resumes after Last-Event-ID', async () => {
+    executor.close();
+    const runId = await startDemo();
+    const { status, reader } = await SseReader.open(`${base}${routes.runEvents(runId)}`);
+    expect(status).toBe(200);
+    const first = await reader.next();
+    expect(first?.event).toBe('snapshot');
+    const snapshot = first?.data as Extract<RunStreamFrame, { type: 'snapshot' }>;
+    expect(snapshot.view.run.id).toBe(runId);
+    expect(snapshot.view.owned).toBe(true);
+    expect(first?.id).toBe(String(snapshot.seq));
+    executor.open();
+    const rest = await reader.rest();
+    const events = rest.filter(frame => frame.event === 'event');
+    const seqs = events.map(frame => (frame.data as Extract<RunStreamFrame, { type: 'event' }>).event.seq);
+    expect(seqs[0]).toBe(snapshot.seq + 1);
+    expect(seqs).toEqual(seqs.map((_, i) => snapshot.seq + 1 + i));
+    expect(events.map(frame => frame.id)).toEqual(seqs.map(String));
+    expect(rest.at(-1)).toEqual({ event: 'end', data: { type: 'end', status: 'succeeded' } });
+  });
+
+  it('resumes a live stream after Last-Event-ID without a snapshot', async () => {
+    executor.close();
+    const runId = await startDemo();
+    await waitFor(async () => (await call<RunView>('GET', routes.run(runId))).body.nodes.some(node => node.path === 'wait' && node.status === 'running'));
+    const { reader } = await SseReader.open(`${base}${routes.runEvents(runId)}`, { 'last-event-id': '2' });
+    const first = await reader.next();
+    expect(first?.event).toBe('event');
+    expect((first?.data as Extract<RunStreamFrame, { type: 'event' }>).event.seq).toBe(3);
+    expect(first?.id).toBe('3');
+    executor.open();
+    expect((await reader.rest()).at(-1)?.event).toBe('end');
+  });
+
+  it('polls a run it does not own and sends a fresh snapshot when it changes, then end', async () => {
+    executor.close();
+    const terminal = createEngine(config);
+    const started = await terminal.startRun({ pipeline: 'pipelines/ui-demo.yaml', repos: { a: 'a' } });
+    if (!started.ok) {
+      throw new Error(JSON.stringify(started.errors));
+    }
+    const runId = started.handle.runId;
+    await waitFor(async () => (await call<RunView>('GET', routes.run(runId))).body.nodes.some(node => node.path === 'wait' && node.status === 'running'));
+    const { reader } = await SseReader.open(`${base}${routes.runEvents(runId)}`);
+    const first = await reader.next();
+    expect(first).toMatchObject({ event: 'snapshot', data: { view: { owned: false, run: { status: 'running' } } } });
+    expect(first?.id).toBeUndefined();
+    executor.open();
+    await started.handle.done;
+    const rest = await reader.rest();
+    expect(rest.at(-2)).toMatchObject({ event: 'snapshot', data: { view: { run: { status: 'succeeded' } } } });
+    expect(rest.at(-1)).toEqual({ event: 'end', data: { type: 'end', status: 'succeeded' } });
+    expect((await SseReader.open(`${base}${routes.runEvents('20261224-0000-abc')}`)).status).toBe(404);
+  });
+
+  it('streams the run list: first the list, then again when a run starts', async () => {
+    const { reader } = await SseReader.open(`${base}${routes.runListEvents()}`);
+    expect(await reader.next()).toEqual({ event: 'runs', data: { type: 'runs', runs: [] } satisfies RunListFrame });
+    const runId = await startDemo();
+    for (;;) {
+      const frame = await reader.next();
+      const runs = (frame?.data as RunListFrame).runs;
+      if (runs.some(run => run.id === runId)) {
+        break;
+      }
+    }
+    reader.close();
+  });
+
+  it('cancels the runs it owns when it closes', async () => {
+    executor.close();
+    const runId = await startDemo();
+    await waitFor(async () => (await call<RunView>('GET', routes.run(runId))).body.nodes.some(node => node.path === 'wait' && node.status === 'running'));
+    await server.close();
+    const details = await createEngine(config).getRun(runId);
+    expect(details?.run).toMatchObject({ status: 'failed', error: 'the run was cancelled' });
+  });
+});
+
+async function waitFor(condition: () => Promise<boolean>): Promise<void> {
+  for (let i = 0; i < 200; i++) {
+    if (await condition()) {
+      return;
+    }
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
+  throw new Error('timed out');
+}
+

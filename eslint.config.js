@@ -81,6 +81,50 @@ export default tseslint.config(
   },
 
   {
+    // Boundary (design rules r1, r20): the UI server uses the engine's public API only, like the CLI.
+    files: ['packages/ui/**'],
+    ignores: ['packages/ui/src/browser/**', 'packages/ui/src/contract/**'],
+    rules: {
+      'no-restricted-imports': ['error', {
+        patterns: [
+          { group: ['**/engine', '**/engine/**', '!@limnos/engine'], message: 'Import the engine through `@limnos/engine` only.' },
+          { group: ['@limnos/engine/*'], message: 'Import the engine through `@limnos/engine` only, not its subpaths.' },
+          { group: ['@limnos/cli', '@limnos/cli/*', '**/cli/**'], message: 'Clients never depend on each other.' },
+        ],
+      }],
+    },
+  },
+
+  {
+    // Boundary (design rule r21): the wire contract imports engine types only (`import type`), no runtime code.
+    files: ['packages/ui/src/contract/**'],
+    rules: {
+      'no-restricted-imports': 'off',
+      '@typescript-eslint/no-restricted-imports': ['error', {
+        patterns: [
+          { group: ['@limnos/engine'], allowTypeImports: true, message: 'The contract takes engine types with `import type` only: the browser imports it.' },
+          { group: ['@limnos/engine/*', '**/engine', '**/engine/**', '../server/**', '**/server/**', 'node:*'], message: 'The contract is shared with the browser: engine types and plain values only.' },
+        ],
+      }],
+    },
+  },
+
+  {
+    // Boundary (design rule r21): browser code never imports the engine, not even its types, nor
+    // the server or Node built-ins; its types come from the contract.
+    files: ['packages/ui/src/browser/**'],
+    rules: {
+      'no-restricted-imports': ['error', {
+        patterns: [
+          { group: ['@limnos/engine', '@limnos/engine/*', '**/engine', '**/engine/**'], message: 'Browser code never imports the engine: take types from `contract/ui-api-contract`.' },
+          { group: ['**/server', '**/server/**', '@limnos/cli', '@limnos/cli/*'], message: 'Browser code reaches the server only over HTTP, through ui-api-client.' },
+          { group: ['node:*'], message: 'Browser code runs in the browser: no Node built-ins.' },
+        ],
+      }],
+    },
+  },
+
+  {
     // Boundary (design rule r1): the engine is client-agnostic: no clients, no terminal libraries.
     files: ['packages/engine/**'],
     rules: {

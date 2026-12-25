@@ -11,11 +11,12 @@
     "node": ">=22"
   },
   "scripts": {
-    "build": "npm run build -w @limnos/engine && npm run build -w @limnos/cli",
-    "typecheck": "npm run typecheck -w @limnos/engine && npm run typecheck -w @limnos/cli",
+    "build": "npm run build -w @limnos/engine && npm run build -w @limnos/ui && npm run build -w @limnos/cli",
+    "typecheck": "npm run typecheck -w @limnos/engine && npm run typecheck -w @limnos/ui && npm run typecheck -w @limnos/cli",
     "test": "vitest run",
     "lint": "eslint .",
-    "lint:fix": "eslint . --fix"
+    "lint:fix": "eslint . --fix",
+    "ui": "node packages/cli/bin/limnos.js ui"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
