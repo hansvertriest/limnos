@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Run, StepRun } from '../../contract/ui-api-contract';
 import {
-  cancelAction, displayNode, displayRun, formatDuration, formatTokens, formatUsd, sliceDisplay, slicesOf, STALE_AFTER_MS,
+  cancelAction, displayNode, displayRun, formatDuration, formatTokens, formatUsd, previewActionDisplay, sliceDisplay, slicesOf, STALE_AFTER_MS,
   tabsFor, timelineRows, transcriptLine,
 } from './node-presentation';
 
@@ -89,5 +89,13 @@ describe('node-presentation', () => {
     expect(formatDuration(undefined)).toBe('');
     expect(formatUsd(1.5)).toBe('$1.50');
     expect(formatTokens({ input: 262_000, output: 1_200_000 })).toBe('262k in · 1.2M out');
+  });
+
+  it('shows a preview action in the metal of what it will become: reuse steel, patch with the hammer, skip dashed', () => {
+    expect(previewActionDisplay('reuse')).toMatchObject({ tone: 'U', patched: false });
+    expect(previewActionDisplay('patch')).toMatchObject({ tone: 'P', patched: true });
+    expect(previewActionDisplay('run').tone).toBe('P');
+    expect(previewActionDisplay('fresh').word).toBe('built fresh');
+    expect(previewActionDisplay('skip').tone).toBe('K');
   });
 });

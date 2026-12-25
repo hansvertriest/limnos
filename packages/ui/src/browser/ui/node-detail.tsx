@@ -7,6 +7,7 @@ import {
   transcriptLine,
 } from '../presentation/node-presentation';
 import { api, router, runView } from '../services';
+import { pointOf } from '../state/rerun-form';
 import type { LiveEntry, LiveNode, RunViewState } from '../state/run-view-state';
 import { now } from './clock';
 import { Empty, Glyph, Hammer, Pill, Skeleton } from './glyph';
@@ -31,7 +32,7 @@ export function Detail({ state }: { readonly state: RunViewState }) {
   const tabs = tabsFor(node);
   const tab = tabs.find(t => t.id === state.tab)?.id ?? tabs[0]?.id ?? 'out';
   const display = displayNode(node);
-  const point = node.kind === 'stack' ? node.path : node.label;
+  const point = pointOf(node.path);
   return (
     <div class="dt">
       <div class="dh">
@@ -40,7 +41,7 @@ export function Detail({ state }: { readonly state: RunViewState }) {
           <span class="dpath">{node.path}</span>
           <Pill display={display} />
           <span class="sp" />
-          <RerunButtons point={point} />
+          <RerunButtons runId={state.run.id} point={point} />
         </div>
         <div class="facts">{nodeFacts(node).map((fact, i) => <span key={i}>{fact}</span>)}</div>
       </div>
@@ -56,13 +57,12 @@ export function Detail({ state }: { readonly state: RunViewState }) {
   );
 }
 
-/** Where step 3's Reforge / Patch form will open, from this point. */
-function RerunButtons({ point }: { readonly point: string }) {
-  const later = 'The Reforge / Patch form comes with the forms (next build step)';
+/** Opens the Reforge / Patch form from this point, with the mode preselected. */
+function RerunButtons({ runId, point }: { readonly runId: string; readonly point: string }) {
   return (
     <span class="split">
-      <button class="sec" disabled title={later}>Reforge from <code>{point}</code></button>
-      <button class="sec" disabled title={later}><Hammer />Patch</button>
+      <a class="sec" style={{ textDecoration: 'none' }} href={router.href({ screen: 'rerun', runId, from: point, mode: 'reforge' })}>Reforge from <code>{point}</code></a>
+      <a class="sec" style={{ textDecoration: 'none' }} href={router.href({ screen: 'rerun', runId, from: point, mode: 'patch' })}><Hammer />Patch</a>
     </span>
   );
 }
@@ -530,7 +530,7 @@ function SliceDetail({ state, slicePath }: { readonly state: RunViewState; reado
   const display = sliceDisplay(nodes);
   const slice = sliceFor(slices, key);
   const position = [...groups.keys()].indexOf(key) + 1;
-  const point = `${parts.step}:${key.slice(0, 2)}`;
+  const point = pointOf(slicePath);
   return (
     <div class="dt">
       <div class="dh">
@@ -539,7 +539,7 @@ function SliceDetail({ state, slicePath }: { readonly state: RunViewState; reado
           <span class="dpath">{slicePath}</span>
           <Pill display={display} />
           <span class="sp" />
-          <RerunButtons point={point} />
+          <RerunButtons runId={state.run.id} point={point} />
         </div>
         <div class="facts">
           <span>slice <b>{position} of {groups.size}</b></span>

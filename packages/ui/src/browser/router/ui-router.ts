@@ -13,12 +13,12 @@ export type Route =
   | { readonly screen: 'runs'; readonly pipeline?: string }
   | { readonly screen: 'run'; readonly runId: string; readonly node?: string; readonly tab?: string }
   | { readonly screen: 'rerun'; readonly runId: string; readonly from?: string; readonly mode?: 'reforge' | 'patch' }
-  | { readonly screen: 'new' }
+  | { readonly screen: 'new'; readonly pipeline?: string }
   | { readonly screen: 'validate'; readonly path?: string };
 
 /**
  * Parses and writes `#/…` URLs:
- * `#/runs?pipeline=`, `#/run/<id>?node=&tab=`, `#/run/<id>/rerun?from=&mode=`, `#/new`, `#/validate?path=`.
+ * `#/runs?pipeline=`, `#/run/<id>?node=&tab=`, `#/run/<id>/rerun?from=&mode=`, `#/new?pipeline=`, `#/validate?path=`.
  */
 export class HashCodec {
   public parse(hash: string): Route {
@@ -40,7 +40,7 @@ export class HashCodec {
       return { screen: 'run', runId, ...optional('node', query.get('node')), ...optional('tab', query.get('tab')) };
     }
     if (first === 'new') {
-      return { screen: 'new' };
+      return { screen: 'new', ...optional('pipeline', query.get('pipeline')) };
     }
     if (first === 'validate') {
       return { screen: 'validate', ...optional('path', query.get('path')) };
@@ -57,7 +57,7 @@ export class HashCodec {
       case 'rerun':
         return `#/run/${encodeURIComponent(route.runId)}/rerun${queryOf({ from: route.from, mode: route.mode })}`;
       case 'new':
-        return '#/new';
+        return `#/new${queryOf({ pipeline: route.pipeline })}`;
       case 'validate':
         return `#/validate${queryOf({ path: route.path })}`;
     }

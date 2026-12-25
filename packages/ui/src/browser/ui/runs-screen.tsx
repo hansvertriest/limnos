@@ -21,7 +21,7 @@ export function RunsScreen({ pipeline }: { readonly pipeline?: string | undefine
       <div class="ttl">Runs</div>
       <span class="mut">{runs !== null && runs.length > 0 ? `${runs.length} runs in runs/` : ''}</span>
       <span class="sp" />
-      <button class="pri" disabled title="New run comes with the forms (next build step)">New run</button>
+      <a class="pri" style={{ textDecoration: 'none' }} href={router.href({ screen: 'new' })}>New run</a>
     </div>
   );
   if (runs === null) {

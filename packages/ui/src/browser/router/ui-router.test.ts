@@ -13,6 +13,7 @@ describe('ui-router hash codec', () => {
       { screen: 'run', runId: '20261225-0812-4b8', node: 'build/02-auth-api/implement', tab: 'tx' },
       { screen: 'rerun', runId: '20261225-0812-4b8', from: 'build:02', mode: 'patch' },
       { screen: 'new' },
+      { screen: 'new', pipeline: 'pipelines/a.yaml' },
       { screen: 'validate', path: 'pipelines/a.yaml' },
     ];
     for (const route of routes) {

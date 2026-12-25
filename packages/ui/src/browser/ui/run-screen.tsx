@@ -7,6 +7,7 @@ import {
 } from '../presentation/node-presentation';
 import type { TimelineRow } from '../presentation/node-presentation';
 import { api, router, runsList, runView } from '../services';
+import { pointOf } from '../state/rerun-form';
 import type { LiveNode, RunViewState } from '../state/run-view-state';
 import { OfflineBanner } from './app';
 import { now } from './clock';
@@ -121,7 +122,7 @@ function RunHeader({ state }: { readonly state: RunViewState }) {
           {cancel.shown && (
             <button class="dng" disabled={!cancel.enabled} title={cancel.hint} onClick={() => setConfirm(!confirm)}>Cancel run</button>
           )}
-          <button class="sec" disabled title="Reforge / Patch comes with the forms (next build step)">Reforge / Patch…</button>
+          <a class="sec" style={{ textDecoration: 'none' }} href={router.href({ screen: 'rerun', runId: run.id, from: pointOf(failedNode?.path ?? state.nodes[0]?.path ?? ''), mode: 'reforge' })} title="A new run on top of this one, from a point">Reforge / Patch…</a>
           {confirm && cancel.enabled && (
             <div class="pop">
               <div style={{ fontWeight: 600, marginBottom: '6px' }}>Cancel {run.id}?</div>

@@ -1,8 +1,12 @@
 import { useEffect } from 'preact/hooks';
+import type { Route } from '../router/ui-router';
 import { api, router, runsList, theme } from '../services';
 import { Logo } from './glyph';
+import { NewRunScreen } from './new-run-screen';
+import { RerunScreen } from './rerun-screen';
 import { RunScreen } from './run-screen';
 import { RunsScreen } from './runs-screen';
+import { ValidateScreen } from './validate-screen';
 
 /** The shell: top bar (nav, server state, theme) and the screen the route names. */
 export function App() {
@@ -25,8 +29,8 @@ export function App() {
         <Logo />
         <nav>
           <a class={`nv${nav === 'runs' ? ' on' : ''}`} href={router.href({ screen: 'runs' })} style={{ textDecoration: 'none' }}>Runs</a>
-          <button class="nv" disabled title="New run comes with the forms (next build step)">New run</button>
-          <button class="nv" disabled title="Validate comes with the forms (next build step)">Validate</button>
+          <a class={`nv${nav === 'new' ? ' on' : ''}`} href={router.href({ screen: 'new' })} style={{ textDecoration: 'none' }}>New run</a>
+          <a class={`nv${nav === 'validate' ? ' on' : ''}`} href={router.href({ screen: 'validate' })} style={{ textDecoration: 'none' }}>Validate</a>
           <span class="nv later" title="Metrics across pipeline versions come later">Metrics · later</span>
         </nav>
         <span class="sp" />
@@ -34,27 +38,26 @@ export function App() {
         <button class="mt" title="Basalt / ash" onClick={() => theme.toggle()}>{light ? '◐ ash' : '◑ basalt'}</button>
       </header>
       <div class="body">
-        <main>
-          {route.screen === 'run'
-            ? <RunScreen runId={route.runId} node={route.node} tab={route.tab} />
-            : route.screen === 'runs'
-              ? <RunsScreen pipeline={route.pipeline} />
-              : <Later screen={route.screen} />}
-        </main>
+        <main><Screen route={route} /></main>
       </div>
     </>
   );
 }
 
-function Later({ screen }: { readonly screen: string }) {
-  return (
-    <div class="empty" style={{ padding: '70px 0' }}>
-      <div class="big">Not here yet</div>
-      The {screen === 'rerun' ? 'Reforge / Patch' : screen === 'new' ? 'New run' : 'Validate'} form comes in the next build step.
-      Until then, use the CLI.
-      <div class="act" style={{ justifyContent: 'center' }}><a class="sec" href={router.href({ screen: 'runs' })}>Back to runs</a></div>
-    </div>
-  );
+/** The screen the route names. */
+function Screen({ route }: { readonly route: Route }) {
+  switch (route.screen) {
+    case 'run':
+      return <RunScreen runId={route.runId} node={route.node} tab={route.tab} />;
+    case 'rerun':
+      return <RerunScreen key={route.runId} runId={route.runId} from={route.from} mode={route.mode} />;
+    case 'new':
+      return <NewRunScreen pipeline={route.pipeline} />;
+    case 'validate':
+      return <ValidateScreen path={route.path} />;
+    case 'runs':
+      return <RunsScreen pipeline={route.pipeline} />;
+  }
 }
 
 /** The banner of the offline state, with Retry. */

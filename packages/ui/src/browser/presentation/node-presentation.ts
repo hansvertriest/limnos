@@ -2,11 +2,11 @@
  * @mechanic node-presentation
  * @responsibility Decide how a run or node is shown: its display status, metal, marks and labels.
  * @hides Pure functions. Hides the mapping from stored state to what the user sees: cancelled derived from a failed status with the cancel error, reused shown as tempered (steel), succeeded as bronze, running as ember, skipped and pending as ash, the patch hammer, a running run not owned by this server with no event for 20 minutes shown as stale, durations, cost and the node label (the `step[:slice]` user form arrives with the run view, since the browser can't use step-path-codec).
- * @interface displayNode(node) / displayRun(run, liveness) → { status, tone, word, patched }; sliceDisplay(sub-nodes); timelineRows(nodes); transcriptLine(entry); cancelAction(run, owned); formatDuration, formatUsd, formatTokens, shortSha.
+ * @interface displayNode(node) / displayRun(run, liveness) → { status, tone, word, patched }; sliceDisplay(sub-nodes); timelineRows(nodes); transcriptLine(entry); previewActionDisplay(action); cancelAction(run, owned); formatDuration, formatUsd, formatTokens, shortSha.
  * @dependsOn ui-api-contract
  * @rejected Status rules inside each screen's markup: the derived states (cancelled, tempered, stale) are exactly the ones that drift when written twice.
  */
-import type { Run, StepRun, TranscriptEntry } from '../../contract/ui-api-contract';
+import type { RerunPreview, Run, StepRun, TranscriptEntry } from '../../contract/ui-api-contract';
 
 /** What the user sees as a status. `cancelled` and `stale` are derived; the engine stores neither. */
 export type DisplayStatus = 'succeeded' | 'reused' | 'running' | 'failed' | 'cancelled' | 'pending' | 'skipped' | 'stale';
@@ -234,6 +234,22 @@ export function transcriptLine(entry: TranscriptEntry): TranscriptLine {
 }
 
 /** Whether Cancel is shown, and whether it works (rule r23: only for runs this server owns). */
+/** How a rerun preview's action on a node looks: reuse is tempered steel, patch carries the hammer. */
+export function previewActionDisplay(action: RerunPreview['nodes'][number]['action']): Display {
+  switch (action) {
+    case 'reuse':
+      return { status: 'reused', tone: 'U', word: 'reused', aside: 'tempered', patched: false };
+    case 'run':
+      return { status: 'pending', tone: 'P', word: 'runs again', patched: false };
+    case 'patch':
+      return { status: 'pending', tone: 'P', word: 'patched', patched: true };
+    case 'fresh':
+      return { status: 'pending', tone: 'P', word: 'built fresh', patched: false };
+    case 'skip':
+      return { status: 'skipped', tone: 'K', word: 'skipped', aside: 'after to', patched: false };
+  }
+}
+
 export interface CancelAction {
   readonly shown: boolean;
   readonly enabled: boolean;
