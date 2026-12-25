@@ -1,7 +1,7 @@
 /**
  * @mechanic agent-step-executor
  * @responsibility Run an agent step as one fresh Agent SDK session.
- * @hides A step-executor (Adapter over the Agent SDK `query()`). Hides the SDK: building the system prompt from the instructions file, composing the task message from the prompt, the context paths, the output dir and the repo folders, permissionMode acceptEdits with the tools allowlist, model and maxTurns, mapping SDK messages to sink entries, reading cost, tokens and the final message from the result, and aborting the session when the run is cancelled.
+ * @hides A step-executor (Adapter over the Agent SDK `query()`). Hides the SDK: building the system prompt from the instructions file, composing the task message from the prompt (opened, for a patched node, by the patch preamble and, when its replay conflicted, a conflict section before it: the only place that wording lives), the context paths, the output dir and the repo folders, permissionMode acceptEdits with the tools allowlist, model and maxTurns, mapping SDK messages to sink entries, reading cost, tokens and the final message from the result, and aborting the session when the run is cancelled.
  * @interface step-invocation + sink → step-result (final message becomes the summary).
  * @dependsOn step-executor, step-invocation, step-result, step-run, git-client
  * @rejected Calling the SDK from the step-runner: SDK types would leak into the lifecycle and tests would need a live model.
@@ -113,7 +113,7 @@ export class AgentStepExecutor implements StepExecutor {
 
 /** The prompt plus where things are. Context is listed as paths only (r7). */
 export function taskMessage(invocation: AgentInvocation): string {
-  const lines = [invocation.prompt.trim(), ''];
+  const lines = [...patchSections(invocation), invocation.prompt.trim(), ''];
   if (invocation.context.length > 0) {
     lines.push('## Context', 'Read these files yourself as you need them:');
     lines.push(...invocation.context.map(entry => `- ${entry.label}: ${entry.path}`), '');
@@ -135,6 +135,32 @@ export function taskMessage(invocation: AgentInvocation): string {
     'code or other files into the output dir. Your final message is saved as the step\'s summary.',
   );
   return lines.join('\n');
+}
+
+/**
+ * A patched node's opening: a conflict section first when its replay conflicted, then the patch
+ * preamble. The only place this wording lives (r15, r19); the invocation carries the facts.
+ */
+function patchSections(invocation: AgentInvocation): string[] {
+  const patch = invocation.patch;
+  if (patch === undefined) {
+    return [];
+  }
+  const lines: string[] = [];
+  if (patch.conflicts.length > 0) {
+    const where = patch.conflicts.map(conflict => `${conflict.repo}: ${conflict.files.join(', ')}`).join('; ');
+    lines.push(
+      '## Replay conflict',
+      `Replaying your previous commits onto the new base conflicted in ${where}. Resolve these conflicts first, keeping the intent of both sides, then apply the context. Don't commit or run git cherry-pick/merge yourself: limnos commits your work.`,
+      '',
+    );
+  }
+  lines.push(
+    '## Patch',
+    `You already ran this step in run ${patch.previousRun}. Its result is in the code on this branch and in your previous outputs, listed below and already in your output dir. The user added the context below. Change the existing work to take it into account instead of starting over.`,
+    '',
+  );
+  return lines;
 }
 
 /** Agent text and tool activity go to the sink; everything else stays inside the adapter. */

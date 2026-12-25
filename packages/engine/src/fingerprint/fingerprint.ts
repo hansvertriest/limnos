@@ -1,6 +1,6 @@
 /**
  * @entity fingerprint
- * @holds A hash of what determines a step's result: its definition, the contents of its instructions and resolved context files, the input values it reads, and the extra context it received; plus the per-component hashes (definition, settings, instructions, context, inputs, extraContext), so a warning can say what changed.
+ * @holds A hash of what determines a step's result: its definition, the contents of its instructions and resolved context files, the input values it reads, the extra context it received, and for a patched node the basis it patched (the parent node's fingerprint and SHAs); plus the per-component hashes (definition, settings, instructions, context, inputs, extraContext, basis), so a warning can say what changed.
  * @invariant Deterministic: the same definition, files and inputs give the same fingerprint on any machine.
  * @invariant Paths count relative to the run folder, so the same step in two runs (or on two machines) compares equal.
  */
@@ -14,10 +14,11 @@ export interface Fingerprint {
 /**
  * What a fingerprint is made of: the step as written, the settings it ends up with (pipeline
  * defaults and env applied), its instructions file, its context files, the inputs it reads and
- * the user's extra context it received (empty for a node that got none).
+ * the user's extra context it received (empty for a node that got none), and for a patched node
+ * the basis it patched (empty otherwise).
  * @entity fingerprint
  */
-export type FingerprintComponent = 'definition' | 'settings' | 'instructions' | 'context' | 'inputs' | 'extraContext';
+export type FingerprintComponent = 'definition' | 'settings' | 'instructions' | 'context' | 'inputs' | 'extraContext' | 'basis';
 
 /** @entity fingerprint */
-export const FINGERPRINT_COMPONENTS: readonly FingerprintComponent[] = ['definition', 'settings', 'instructions', 'context', 'inputs', 'extraContext'];
+export const FINGERPRINT_COMPONENTS: readonly FingerprintComponent[] = ['definition', 'settings', 'instructions', 'context', 'inputs', 'extraContext', 'basis'];

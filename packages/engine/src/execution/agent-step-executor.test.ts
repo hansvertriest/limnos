@@ -117,6 +117,25 @@ describe('taskMessage', () => {
     expect(text).not.toContain('CONTENT-THAT-MUST-NOT-APPEAR');
   });
 
+  it('opens a patched node with the patch preamble, and a conflict section before it', () => {
+    const patch = { previousRun: 'r0', previousOutputs: ['plan'], conflicts: [] };
+    const plain = taskMessage(invocation({ patch }));
+    expect(plain.startsWith([
+      '## Patch',
+      'You already ran this step in run r0. Its result is in the code on this branch and in your previous outputs, listed below and already in your output dir. The user added the context below. Change the existing work to take it into account instead of starting over.',
+      '',
+      'Write hello.txt in repo a.',
+    ].join('\n'))).toBe(true);
+    const conflicted = taskMessage(invocation({ patch: { ...patch, conflicts: [{ repo: 'a', files: ['x.ts', 'y.ts'], commits: ['c1'] }] } }));
+    expect(conflicted.startsWith([
+      '## Replay conflict',
+      'Replaying your previous commits onto the new base conflicted in a: x.ts, y.ts. Resolve these conflicts first, keeping the intent of both sides, then apply the context. Don\'t commit or run git cherry-pick/merge yourself: limnos commits your work.',
+      '',
+      '## Patch',
+    ].join('\n'))).toBe(true);
+    expect(taskMessage(invocation())).not.toContain('## Patch');
+  });
+
   it('tells a step without declared outputs to leave the output dir empty', () => {
     const text = taskMessage(invocation({ outputs: [] }));
     expect(text).toContain(`This step declares no output files: leave the output dir ${join(dir, 'out')} empty.`);

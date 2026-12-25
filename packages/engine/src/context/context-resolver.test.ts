@@ -88,6 +88,17 @@ describe('ContextResolver', () => {
     expect(await resolver.resolve(sources, { scope, node: 'impl' })).toHaveLength(1);
   });
 
+  it('appends a patched node\'s previous outputs last, by name', async () => {
+    const extraContext = [{ kind: 'text' as const, addedBy: 'r1', note: 'a', path: '/runs/r1/extra-context/r1/note.md' }];
+    const sources: ContextSource[] = [{ source: 'input', input: 'scope' }];
+    const bundle = await resolver.resolve(sources, { scope: { ...scope, extraContext }, node: 'impl', previousOutputs: { summary: '/o/summary.md', plan: '/o/plan.md' } });
+    expect(bundle.slice(1)).toEqual([
+      { label: 'Additional context from the user for rerun r1', path: '/runs/r1/extra-context/r1/note.md', extra: true },
+      { label: 'Your previous output plan', path: '/o/plan.md', previous: true },
+      { label: 'Your previous output summary', path: '/o/summary.md', previous: true },
+    ]);
+  });
+
   it('rejects slice sources outside a stack', async () => {
     await expect(resolver.resolve([{ source: 'slice', slice: 'current' }], { scope, node: 'impl' })).rejects.toThrow(/inside a stack/);
     await expect(resolver.resolve([{ source: 'slices', slices: 'all' }], { scope, node: 'impl' })).rejects.toThrow(/inside a stack/);

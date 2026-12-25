@@ -1,7 +1,7 @@
 /**
  * @mechanic context-resolver
  * @responsibility Turn a step's context sources into a context bundle of paths, writing the files that don't exist yet into the node's context folder.
- * @hides A service with one strategy per source kind (Strategy). Hides where each source lives (inputs copy, earlier node outputs, the pipeline snapshot for `file:`, repo globs expanded inside the worktree, the current slice written as `context/slice.json`, the slicer's `slices.json` for `slices: all`, the same sub-step's output in every earlier slice for `slice: previous`), text inputs written as files, and the deterministic ordering and labels. An implicit source no YAML declares is appended after the declared ones: the run's extra context when the scope carries it (only nodes that run again), each entry a path in the run's `extra-context/` folder labelled "Additional context from the user for rerun <id>".
+ * @hides A service with one strategy per source kind (Strategy). Hides where each source lives (inputs copy, earlier node outputs, the pipeline snapshot for `file:`, repo globs expanded inside the worktree, the current slice written as `context/slice.json`, the slicer's `slices.json` for `slices: all`, the same sub-step's output in every earlier slice for `slice: previous`), text inputs written as files, and the deterministic ordering and labels. An implicit source no YAML declares is appended after the declared ones: the run's extra context when the scope carries it (only nodes that run again), each entry a path in the run's `extra-context/` folder labelled "Additional context from the user for rerun <id>"; and in a patch the node's previous outputs (the copies seeded into its output dir), labelled "Your previous output <name>".
  * @interface Context sources + execution-scope + node → context bundle (ordered label + path).
  * @dependsOn context-source, execution-scope, run-store, step-invocation, repo-binding, step-path, step-path-codec, pipeline, extra-context
  * @rejected Inlining content into the prompt: rejected by the scope (context is always paths). Also rejected: each executor resolving its own context, which copies source knowledge into agent and command code.
@@ -24,6 +24,8 @@ export type ContextStore = Pick<RunStore, 'writeContextFile' | 'snapshotFile'>;
 export interface ResolveTarget {
   readonly scope: ExecutionScope;
   readonly node: string;
+  /** A patched node: its previous outputs (the copies in its output dir), by name. */
+  readonly previousOutputs?: Readonly<Record<string, string>>;
 }
 
 /** Resolves one kind of context source (Strategy). */
@@ -50,7 +52,8 @@ export class ContextResolver {
 
   /**
    * The bundle in source order; within a source, paths are sorted. The extra context in the scope
-   * comes last, in its own order (inherited entries first).
+   * comes after them, in its own order (inherited entries first), and a patched node's previous
+   * outputs last, by name.
    */
   public async resolve(sources: readonly DeepReadonly<ContextSource>[], target: ResolveTarget): Promise<ContextEntry[]> {
     const bundle: ContextEntry[] = [];
@@ -59,6 +62,7 @@ export class ContextResolver {
       bundle.push(...await strategy.resolve(source as ContextSource, target));
     }
     bundle.push(...extraContextEntries(target.scope.extraContext ?? []));
+    bundle.push(...Object.keys(target.previousOutputs ?? {}).sort().map((name): ContextEntry => ({ label: `Your previous output ${name}`, path: target.previousOutputs?.[name] ?? '', previous: true })));
     return bundle;
   }
 }

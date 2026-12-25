@@ -1,6 +1,6 @@
 /**
  * @entity step-invocation
- * @holds Internal. Everything an executor needs and nothing more: kind settings (model, tools, permissionMode, maxTurns, env), the rendered prompt or command, the instructions path, the context bundle (ordered list of label + path, extra context included), cwd, the output dir, the declared output files (agent) and the repo folders.
+ * @holds Internal. Everything an executor needs and nothing more: kind settings (model, tools, permissionMode, maxTurns, env), the rendered prompt or command, the instructions path, the context bundle (ordered list of label + path, extra context included), cwd, the output dir, the declared output files (agent), the repo folders, and for a patched agent node the patch facts (previous run id, previous output names, and per conflicted repo the replay conflict: its files and the replayed commits). Facts only, never wording.
  * @invariant Fully resolved: an executor never sees the pipeline, the run or git.
  * @invariant The context bundle only holds paths of files inside the run folder or the workspace.
  */
@@ -33,6 +33,28 @@ export interface AgentInvocation extends InvocationBase {
   readonly maxTurns?: number;
   /** The step's declared output files, relative to the output dir; the implicit summary is not one. */
   readonly outputs: readonly string[];
+  /** A patched node: what it patches. Facts only; agent-step-executor words them (r15). */
+  readonly patch?: PatchFacts;
+}
+
+/**
+ * What a patched agent node patches: the run it ran in before, the names of its previous outputs
+ * (seeded into the output dir and listed in the context), and per repo a replay conflict left in
+ * the worktree for it to resolve.
+ * @entity step-invocation
+ */
+export interface PatchFacts {
+  readonly previousRun: string;
+  readonly previousOutputs: readonly string[];
+  readonly conflicts: readonly ConflictFact[];
+}
+
+/** @entity step-invocation */
+export interface ConflictFact {
+  readonly repo: string;
+  readonly files: readonly string[];
+  /** The replayed commits, oldest first. */
+  readonly commits: readonly string[];
 }
 
 /**
@@ -44,4 +66,6 @@ export interface ContextEntry {
   readonly path: string;
   /** Set on the user's extra context, which no YAML declares. */
   readonly extra?: true;
+  /** Set on a patched node's previous outputs; they count as the fingerprint's `basis`, not its context. */
+  readonly previous?: true;
 }

@@ -144,8 +144,8 @@ export class StepRunner {
       const now = await this.fingerprints.fingerprint({
         step: request.step, invocation: await this.invocation({ ...request, scope }, path, dirs), inputs: scope.inputs, runId, runDir: this.store.runDir(runId),
       });
-      // The extra context a node got in an earlier run is history, not a change: it never reaches a reused node.
-      changed = parent.fingerprint === undefined ? [] : this.fingerprints.diff(parent.fingerprint, now).filter(name => name !== 'extraContext');
+      // The extra context a node got and what it patched in an earlier run are history, not a change: a reused node gets neither.
+      changed = parent.fingerprint === undefined ? [] : this.fingerprints.diff(parent.fingerprint, now).filter(name => name !== 'extraContext' && name !== 'basis');
     } catch (error) {
       problem = error instanceof Error ? error.message : String(error);
     }

@@ -119,7 +119,7 @@ describe('Fingerprinter', () => {
     const dir = await runFolder('run');
     const fp = await fingerprinter.fingerprint(request(dir, { invocation: { instructionsPath: join(dir, 'nope.md') } }));
     expect(fp.hash).toMatch(/^[0-9a-f]{64}$/);
-    expect(fingerprinter.diff(undefined, fp)).toEqual(['definition', 'settings', 'instructions', 'context', 'inputs', 'extraContext']);
+    expect(fingerprinter.diff(undefined, fp)).toEqual(['definition', 'settings', 'instructions', 'context', 'inputs', 'extraContext', 'basis']);
   });
 
   it('counts the extra context as its own component, empty for a node that got none', async () => {
@@ -138,7 +138,18 @@ describe('Fingerprinter', () => {
 
   it('reads a v1 fingerprint without the extraContext component as one without extra context', async () => {
     const fp = await fingerprinter.fingerprint(request(await runFolder('20261223-1412-a3f')));
-    const { extraContext: _gone, ...older } = fp.components;
+    const { extraContext: _gone, basis: _alsoGone, ...older } = fp.components;
     expect(fingerprinter.diff({ hash: 'old', components: older as typeof fp.components }, fp)).toEqual([]);
+  });
+
+  it('counts what a patched node patched as `basis`, and its previous outputs not as context', async () => {
+    const dir = await runFolder('20261223-1412-a3f');
+    await mkdir(join(dir, 'steps/impl/out'), { recursive: true });
+    await writeFile(join(dir, 'steps/impl/out/plan.md'), 'old plan');
+    const plain = request(dir);
+    const previous = { label: 'Your previous output plan', path: join(dir, 'steps/impl/out/plan.md'), previous: true as const };
+    const none = await fingerprinter.fingerprint(plain);
+    const patched = await fingerprinter.fingerprint({ ...request(dir, { invocation: { context: [...plain.invocation.context, previous] } }), basis: { fingerprint: 'abc', commits: { a: { from: 'a1', to: 'a2' } } } });
+    expect(fingerprinter.diff(none, patched)).toEqual(['basis']);
   });
 });
