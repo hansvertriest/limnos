@@ -87,4 +87,74 @@ describe('GitCli', () => {
     expect(git(repo, 'branch', '--show-current')).toBe('feature');
     await expect(client.checkout('missing')).rejects.toBeInstanceOf(GitError);
   });
+
+  describe('replay primitives', () => {
+    /** main gets `base`, a branch `side` from the initial commit gets two commits. */
+    async function diverged(sideContent: string): Promise<{ client: GitCli; base: string; side: string[] }> {
+      const client = new GitCli(repo);
+      const start = await client.headSha();
+      git(repo, 'checkout', '--quiet', '-b', 'side');
+      await writeFile(join(repo, 'a.txt'), sideContent);
+      const one = await client.commitAll('side one');
+      await writeFile(join(repo, 'b.txt'), 'b\n');
+      const two = await client.commitAll('side two');
+      git(repo, 'checkout', '--quiet', 'main');
+      await writeFile(join(repo, 'a.txt'), 'main\n');
+      await client.commitAll('main change');
+      expect(await client.commitsBetween(start, two)).toEqual([one, two]);
+      return { client, base: start, side: [one, two] };
+    }
+
+    it('cherry-picks keeping the message, and fast-forwards', async () => {
+      const client = new GitCli(repo);
+      const start = await client.headSha();
+      git(repo, 'checkout', '--quiet', '-b', 'side');
+      await writeFile(join(repo, 'b.txt'), 'b\n');
+      const one = await client.commitAll('side one');
+      git(repo, 'checkout', '--quiet', 'main');
+      await writeFile(join(repo, 'c.txt'), 'c\n');
+      await client.commitAll('main change');
+      const picked = await client.cherryPick(one);
+      expect(picked.ok).toBe(true);
+      expect(git(repo, 'log', '-1', '--format=%s')).toBe('side one');
+      git(repo, 'checkout', '--quiet', '-b', 'ff', start);
+      await client.fastForward(one);
+      expect(await client.headSha()).toBe(one);
+      await expect(client.fastForward(start)).resolves.toBeUndefined();
+    });
+
+    it('reports a conflicting pick, aborts it, and applies the range three-way with markers', async () => {
+      const { client, base, side } = await diverged('side\n');
+      const head = await client.headSha();
+      const picked = await client.cherryPick(side[0] ?? '');
+      expect(picked).toEqual({ ok: false, conflicted: ['a.txt'] });
+      await client.abortCherryPick();
+      expect(await client.headSha()).toBe(head);
+      expect(await client.changedFiles()).toEqual([]);
+
+      const conflicted = await client.applyRange(base, side[1] ?? '');
+      expect(conflicted).toEqual(['a.txt']);
+      expect(await client.headSha()).toBe(head);
+      expect(await client.unresolvedPaths(['a.txt', 'b.txt'])).toEqual(['a.txt']);
+      // Resolved in the file and staged, but a marker left behind still counts.
+      await writeFile(join(repo, 'a.txt'), 'main\n=======\nside\n');
+      git(repo, 'add', 'a.txt');
+      expect(await client.unresolvedPaths(['a.txt'])).toEqual(['a.txt']);
+      await writeFile(join(repo, 'a.txt'), 'main and side\n');
+      expect(await client.unresolvedPaths(['a.txt', 'gone.txt'])).toEqual([]);
+      await client.commitAll('squashed');
+      expect(git(repo, 'show', 'HEAD:b.txt')).toBe('b');
+
+      await client.resetHard(head);
+      expect(await client.headSha()).toBe(head);
+    });
+
+    it('applies a range cleanly without committing', async () => {
+      const { client, base, side } = await diverged('main\n');
+      const head = await client.headSha();
+      expect(await client.applyRange(base, side[1] ?? '')).toEqual([]);
+      expect(await client.headSha()).toBe(head);
+      expect(await client.changedFiles()).toEqual(['b.txt']);
+    });
+  });
 });

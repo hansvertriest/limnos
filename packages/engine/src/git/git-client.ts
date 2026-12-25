@@ -2,12 +2,13 @@
  * @mechanic git-client
  * @responsibility Run git operations on one repository.
  * @hides An Adapter over the git CLI (child_process). Hides commands, output parsing and git errors.
- * @interface topLevel, commonDir, resolveCommit, addWorktree (on a new branch, or detached), createBranch, checkout, changedFiles, commitAll(message) → sha, branchSha, headSha, currentBranch, isAncestor, removeWorktree, pruneWorktrees, deleteBranch.
+ * @interface topLevel, commonDir, resolveCommit, addWorktree (on a new branch, or detached), createBranch, checkout, changedFiles, commitAll(message) → sha, branchSha, headSha, currentBranch, isAncestor, removeWorktree, pruneWorktrees, deleteBranch, commitsBetween, cherryPick(sha) → new sha or the conflicted paths, abortCherryPick, applyRange (three-way, uncommitted) → the conflicted paths, unresolvedPaths, resetHard, fastForward.
  * @rejected A JS git library: weaker worktree support than the real CLI. Also rejected: shelling out to git wherever needed, which leaves git output parsing in five places.
  */
 import { execFile } from 'node:child_process';
-import { realpath } from 'node:fs/promises';
-import { resolve } from 'node:path';
+import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 
 /** Git operations on one repository or worktree. */
 export interface GitClient {
@@ -41,7 +42,35 @@ export interface GitClient {
   deleteBranch(name: string): Promise<void>;
   /** Whether `ancestor` is `descendant` or one of its ancestors. */
   isAncestor(ancestor: string, descendant: string): Promise<boolean>;
+  /** The commits in `from..to`, oldest first (merges left out). */
+  commitsBetween(from: string, to: string): Promise<string[]>;
+  /** Cherry-picks one commit onto HEAD, keeping its message; on a conflict the pick is left in progress. */
+  cherryPick(sha: string): Promise<CherryPickResult>;
+  /** Abandons a cherry-pick in progress, back to the HEAD before it. */
+  abortCherryPick(): Promise<void>;
+  /**
+   * Applies the whole change `from..to` to the worktree and index as one uncommitted three-way
+   * apply; returns the paths left with conflict markers (empty when it applied cleanly).
+   */
+  applyRange(from: string, to: string): Promise<string[]>;
+  /**
+   * The paths that are still unmerged in the index, plus those of `candidates` that still hold a
+   * conflict marker line.
+   */
+  unresolvedPaths(candidates?: readonly string[]): Promise<string[]>;
+  /** Moves HEAD (and its branch) to `sha`, discarding changes to tracked files. */
+  resetHard(sha: string): Promise<void>;
+  /** Moves HEAD (and its branch) forward to `sha`; fails unless it is a fast-forward. */
+  fastForward(sha: string): Promise<void>;
 }
+
+/** What a cherry-pick did: the new commit, or the paths that conflicted. */
+export type CherryPickResult =
+  | { readonly ok: true; readonly sha: string }
+  | { readonly ok: false; readonly conflicted: readonly string[] };
+
+/** A line git writes into a file with a conflict (`<<<<<<< `, `=======`, `>>>>>>> `). */
+const CONFLICT_MARKER = /^(<{7}|>{7})( |$)|^={7}$/m;
 
 /** Opens a git client on a folder (Factory). */
 export type GitClientFactory = (path: string) => GitClient;
@@ -115,10 +144,91 @@ export class GitCli implements GitClient {
 
   public async commitAll(message: string): Promise<string> {
     await this.git(['add', '--all']);
-    const identity = await this.tryGit(['config', 'user.email']) === undefined ? FALLBACK_IDENTITY : [];
     // Hooks are skipped: the engine commits leftover changes mechanically; checks are a later feature.
-    await this.git([...identity, 'commit', '--no-verify', '--quiet', '-m', message]);
+    await this.git([...await this.identity(), 'commit', '--no-verify', '--quiet', '-m', message]);
     return this.headSha();
+  }
+
+  public async commitsBetween(from: string, to: string): Promise<string[]> {
+    const out = await this.git(['rev-list', '--reverse', '--no-merges', `${from}..${to}`]);
+    return out.split('\n').map(line => line.trim()).filter(line => line !== '');
+  }
+
+  public async cherryPick(sha: string): Promise<CherryPickResult> {
+    try {
+      // A commit that is empty on the new base is kept, so every replayed commit has a counterpart.
+      await this.git([...await this.identity(), 'cherry-pick', '--allow-empty', '--keep-redundant-commits', sha]);
+    } catch (error) {
+      const conflicted = await this.unmergedPaths();
+      if (conflicted.length === 0) {
+        throw error;
+      }
+      return { ok: false, conflicted };
+    }
+    return { ok: true, sha: await this.headSha() };
+  }
+
+  public async abortCherryPick(): Promise<void> {
+    await this.git(['cherry-pick', '--abort']);
+  }
+
+  public async applyRange(from: string, to: string): Promise<string[]> {
+    const dir = await mkdtemp(join(tmpdir(), 'limnos-apply-'));
+    try {
+      const diff = await this.git(['diff', '--binary', '--full-index', from, to]);
+      if (diff === '') {
+        return [];
+      }
+      const patch = join(dir, 'range.patch');
+      await writeFile(patch, diff);
+      try {
+        await this.git(['apply', '--3way', '--whitespace=nowarn', patch]);
+      } catch (error) {
+        const conflicted = await this.unmergedPaths();
+        if (conflicted.length === 0) {
+          throw error;
+        }
+        return conflicted;
+      }
+      return [];
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  }
+
+  public async unresolvedPaths(candidates: readonly string[] = []): Promise<string[]> {
+    const unresolved = new Set(await this.unmergedPaths());
+    for (const path of candidates) {
+      if (unresolved.has(path)) {
+        continue;
+      }
+      try {
+        if (CONFLICT_MARKER.test(await readFile(join(this.cwd, path), 'utf8'))) {
+          unresolved.add(path);
+        }
+      } catch {
+        // A deleted file holds no markers.
+      }
+    }
+    return [...unresolved].sort();
+  }
+
+  public async resetHard(sha: string): Promise<void> {
+    await this.git(['reset', '--hard', '--quiet', sha]);
+  }
+
+  public async fastForward(sha: string): Promise<void> {
+    await this.git(['merge', '--ff-only', '--quiet', sha]);
+  }
+
+  private async unmergedPaths(): Promise<string[]> {
+    const out = await this.git(['diff', '--name-only', '--diff-filter=U', '-z']);
+    return [...new Set(out.split('\0').filter(path => path !== ''))].sort();
+  }
+
+  /** A fallback author when the repo has none configured. */
+  private async identity(): Promise<readonly string[]> {
+    return await this.tryGit(['config', 'user.email']) === undefined ? FALLBACK_IDENTITY : [];
   }
 
   public async branchSha(name: string): Promise<string | undefined> {
