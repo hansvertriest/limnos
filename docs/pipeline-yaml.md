@@ -207,8 +207,30 @@ the parent's nodes before the point and runs again from there.
   point keep their ids, kinds and order; reused slices have the same sub-steps; the parent reached
   the point (every reused node succeeded or was reused).
 - **Inputs**: the parent's values, with `--input` overrides; they only affect steps that run again.
-- **Mode**: a rerun is a `reforge`: the nodes from the point run again from scratch. (`patch`, which
-  changes the previous result instead, is planned; the engine refuses it for now.)
+- **Mode**: by default a rerun is a `reforge`: the nodes from the point run again from scratch.
+  With `--patch` it is a `patch`: each node from the point starts from its result in the parent
+  and changes it, instead of starting over.
+  - A patch **needs new extra context** (`--context-text` or `--context-file`): it says what to
+    change. Without it the rerun is refused (`invalid-value` on `extraContext`).
+  - A node with a succeeded result in the parent is **patched**: its own commits from the parent
+    are replayed onto the branch first (a fast-forward when nothing before it changed, else
+    cherry-picks that keep the original messages), its output folder starts with copies of its
+    previous outputs, and it runs with them as context (`Your previous output <name>`, after the
+    extra context). An agent's task message opens with a patch preamble naming the parent run and
+    its previous outputs (and a conflict section first, when its replay conflicted). Its node is marked `patchedFrom` and records
+    the commits it `replayed` ([runs layout](runs-layout.md)). A node the parent has no result for
+    runs **fresh**, as in a reforge.
+  - **Slices** are matched by id: when a patched slicer changes the list, a kept slice is
+    patched, a new one runs fresh and a dropped one is left out with a warning. Every later slice
+    is restacked on the patched slice before it, by replaying its own commits.
+  - **Conflicts**: when a replay conflicts in a repo, that repo's commits are applied as one
+    squashed, uncommitted three-way change instead, so there is one conflict and no commit is
+    lost. An agent step gets the conflict: its task message lists the repo, the conflicted files and the
+    replayed commits, and it must resolve the markers. Its commit concludes the replay (one commit
+    with the replayed range and its own work, the message naming the replayed commits) and is
+    refused, failing the node, while a file is still unmerged or holds conflict markers; the node
+    records the `resolvedConflicts`. A command step can't resolve a conflict: it fails, with the
+    repo's head restored. A pending replay is committed even under `git: { commit: none }`.
 - **Extra context**: `--context-text "<text>"` and `--context-file <path>` (both repeatable; a file
   is a relative path inside the project root that exists, else `file-outside-project` or
   `file-not-found`) add context no YAML declares. Every agent step that runs again gets each entry
@@ -217,13 +239,15 @@ the parent's nodes before the point and runs again from there.
   the entries add up over reruns, each labelled with the run that added it. They are copied into
   the run's `extra-context/` folder ([runs layout](runs-layout.md)) and `limnos show` lists them.
 - **Fingerprint warnings**: each node records a fingerprint of its definition, settings,
-  instructions, context files, inputs and extra context. When a reused node would fingerprint differently now, the
+  instructions, context files, inputs and extra context, and for a patched node the result it
+  patched (`basis`). When a reused node would fingerprint differently now, the
   rerun warns (`reused step \`<step>\` changed since run <id>: context, …`) and records it in
   `run.json` `warnings`. It still reuses the node; rerun from earlier to pick the change up. Extra
   context never makes a reused node warn: reused nodes don't get it.
 - **Dry run**: `--dry-run` (with the same flags as the rerun) shows what the rerun would do and
   starts nothing: no run in `runs/`, no branch and no worktree in your repos (`engine.planRerun`).
-  It lists every node in run order with its action (`reuse`, `run`, or `skip` after `--to`), the
+  It lists every node in run order with its action (`reuse`, `run`, `patch` or `fresh` in a patch,
+  or `skip` after `--to`), in a patch the parent commits each repo will replay, node by node, the
   fingerprint warning and changed components of each reused node (the same warnings the rerun
   would give), the branch tips restored per repo, the extra context the rerun would carry
   (inherited, then new), and marks a stack whose slice list is made again by a step that runs

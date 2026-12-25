@@ -10,7 +10,10 @@ know, and clients should do the same.
 
 The engine writes version 2 and still reads version 1. A v1 run reads as a v2 run without extra
 context (`extraContext: []`), and a v1 rerun reads as `mode: reforge`. What v2 added: the
-`extra-context/` folder and the `run.json` fields `mode` and `extraContext`.
+`extra-context/` folder and the `run.json` fields `mode` and `extraContext`. Patch mode added only
+optional fields (`patchedFrom`, `replayed` and `resolvedConflicts` in `status.json`, the fingerprint
+component `basis`, the `Replayed` event and `StepStarted.patch`), so it is still version 2: a reader
+that doesn't know them can ignore them.
 
 ## Run id
 
@@ -175,9 +178,12 @@ key) and `branch` (the slice branch name).
 | `exitCode` | number? | Command |
 | `outputs` | object | Absolute output paths by output name (a stack's is empty) |
 | `commits` | object | The SHA each repo's branch ended at after this node, by repo name: the engine's commit, or the step's own commits it adopted |
-| `fingerprint` | `{ hash, components }`? | sha256 of what determined the result; `components` has one hash each for `definition`, `settings`, `instructions`, `context` (the declared context), `inputs` and `extraContext` (the extra context the node got; the hash of an empty list when it got none; v1 fingerprints lack it and compare as empty) |
+| `fingerprint` | `{ hash, components }`? | sha256 of what determined the result; `components` has one hash each for `definition`, `settings`, `instructions`, `context` (the declared context), `inputs`, `extraContext` (the extra context the node got; the hash of an empty list when it got none; v1 fingerprints lack it and compare as empty) and `basis` (for a patched node the result it patched: the parent node's fingerprint and its commit range per repo; the hash of `null` for any other node, and fingerprints without it compare as that) |
 | `error` | string? | Why it failed |
 | `reusedFrom` | string? | Reused nodes: the run that executed it |
+| `patchedFrom` | string? | Patched nodes (patch mode): the run whose result this node patched |
+| `replayed` | object? | Patched nodes: the parent's commits it replayed onto the branch before it ran, by repo name, SHAs oldest first (the parent's SHAs; the new ones are on the branch) |
+| `resolvedConflicts` | `{ repo, files }[]`? | Patched agent nodes: the replay conflicts it resolved, per repo the files that conflicted |
 
 **`order`**: top-level steps get `0, 1, 2, …` (their index). A stack's sub-nodes get fractional
 orders between the stack and the next step: with `n` = slices × sub-steps, the `k`-th sub-node
@@ -191,6 +197,12 @@ A **reused** node (rerun) is a byte-for-byte copy of the parent's node folder (s
 logs, `out/`, `context/`) with `status: reused`, `reusedFrom`, its own `order`, and `outputs`
 pointing into the new run. It keeps the parent's `fingerprint`.
 
+A **patched** node (rerun in patch mode) runs again, starting from the parent's result: its own
+commits are replayed first, then it gets its previous outputs and the extra context. Its folder is
+a new node like any other, plus `patchedFrom`, `replayed` and, when the replay conflicted and the
+agent resolved it, `resolvedConflicts`. A node the parent has no result for runs fresh and has none
+of these fields.
+
 ## `events.jsonl`
 
 Every event the run published, in order. Each line is one object with the envelope `runId`, `seq`
@@ -198,10 +210,10 @@ Every event the run published, in order. Each line is one object with the envelo
 
 | `type` | Fields |
 |---|---|
-| `RunStarted` | `pipeline`, `repos` (names), `parent?`, `from?` |
+| `RunStarted` | `pipeline`, `repos` (names), `parent?`, `from?`, `mode?` (`reforge` \| `patch`, reruns), `extraContext` (how many entries, inherited included) |
 | `RunFinished` | `durationMs`, `costUsd` |
 | `RunFailed` | `error`, `durationMs`, `path?` (the failed node) |
-| `StepStarted` | `path`, `kind` |
+| `StepStarted` | `path`, `kind`, `patch?` (`true` for a patched node) |
 | `StepFinished` | `path`, `durationMs`, `outputs`, `costUsd?`, `turns?` |
 | `StepFailed` | `path`, `error`, `durationMs` |
 | `StepReused` | `path`, `from` (the run that executed it) |
@@ -210,6 +222,7 @@ Every event the run published, in order. Each line is one object with the envelo
 | `SliceFailed` | `path`, `error` |
 | `BranchCreated` | `repo`, `branch`, `sha`, `path?` (the slice) |
 | `Committed` | `repo`, `branch`, `sha`, `message`, `path` |
+| `Replayed` | `repo`, `branch`, `path`, `commits` (the parent's SHAs replayed), `tip?` (the new head, when it applied cleanly), `conflicted?` (the files, when the replay conflicted and was left in the worktree for the agent) |
 | `Log` | `path`, `stream` (`stdout` \| `stderr`), `text` |
 | `Message` | `path`, `role` (`assistant` \| `tool`), `text` |
 | `Warning` | `message`, `path?`, `changed?` (fingerprint components that changed) |
@@ -227,7 +240,7 @@ node's files and `events.jsonl`).
 | `RunStarted` | `run started: pipeline <name>, repos <a, b>` |
 | `RunFinished` | `run succeeded in <ms> ms` |
 | `RunFailed` | `run failed[ at <path>]: <error>` |
-| `StepStarted` | `<path> started (<kind>)` |
+| `StepStarted` | `<path> started (<kind>)`, or `(<kind>, patch)` for a patched node |
 | `StepFinished` | `<path> succeeded in <ms> ms` |
 | `StepFailed` | `<path> failed: <error>` |
 | `StepReused` | `<path> reused from <run-id>` |
@@ -236,4 +249,5 @@ node's files and `events.jsonl`).
 | `SliceFailed` | `<path> slice failed: <error>` |
 | `BranchCreated` | `<repo>: branch <branch> at <sha>` |
 | `Committed` | `<repo>: <path> committed <sha> on <branch>` |
+| `Replayed` | `<repo>: <path> replayed <n> commit(s) on <branch>, now at <sha>`, or `<repo>: <path> replay of <n> commit(s) conflicted in <files>; left for the agent` |
 | `Warning` | `warning[ <path>]: <message>` |
