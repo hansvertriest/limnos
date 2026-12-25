@@ -7,7 +7,8 @@ reads `runs/` itself. The TypeScript shapes are in
 where a route returns an engine type unchanged (`RunSummary`, `TranscriptEntry`, `RerunPreview`,
 `ExtraContextItem`, …) see the engine's exported types.
 
-It is a local, single-user API, not a public one: it may change together with the browser app.
+It is a local, single-user API, not a public one: it may change together with the browser app,
+which is described in [UI](ui.md).
 
 ## Access
 

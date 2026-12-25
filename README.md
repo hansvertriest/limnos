@@ -78,14 +78,33 @@ Runs you start from the UI can be cancelled there; runs started from a terminal 
 every few seconds) but are cancelled with Ctrl-C in their own terminal. **Ctrl-C** on `limnos ui`
 cancels the runs it started, then stops the server.
 
-The browser app is still being built; for now the server answers its JSON API (see
-[UI HTTP API](docs/ui-http-api.md)) and shows a placeholder page.
+The UI does what the CLI does, on these screens (hash routes, so every screen and selection can be
+linked and survives a reload):
+
+- **Runs** (`#/runs`): live cards for running runs, a filter per pipeline, every run newest first.
+- **Run view** (`#/run/<id>`): header (status, cost, repos, rerun lineage, extra context), the
+  timeline of steps and slices, and the selected node's tabs: outputs, transcript, logs, context,
+  commits and fingerprint. A running run updates live and the detail follows the running node until
+  you click another. **Cancel run** (with an optional **Force**) for runs started from the UI.
+- **New run** (`#/new`): pick a pipeline, fill its inputs (files and repos are paths relative to the
+  project root), optionally stop after a step, start; you land on the live run.
+- **Validate** (`#/validate`): any pipeline's errors with their YAML path and line:column, or its
+  steps and inputs when it is valid.
+- **Reforge / Patch** (`#/run/<id>/rerun`), from the run header or any node: the point, the mode,
+  extra context (a note and uploaded files; Patch needs at least one), snapshot or current files,
+  input overrides and `to`, with a live preview from the engine's `planRerun` (the same as
+  `rerun --dry-run`): what is reused, what runs again or is patched, the branch tips restored, the
+  commits replayed and any fingerprint warnings.
+
+The browser app is described in [UI](docs/ui.md), its server API in
+[UI HTTP API](docs/ui-http-api.md).
 
 ## Docs
 
 - [Pipeline YAML spec v1](docs/pipeline-yaml.md): every key, context, outputs, templates, branches
   and reruns.
 - [Run storage layout](docs/runs-layout.md): the `runs/<id>/` contract clients read.
+- [UI](docs/ui.md): the browser app: screens, how it is built and the rules it keeps.
 - [UI HTTP API](docs/ui-http-api.md): the routes and event stream the UI server offers its browser app.
 - [Pipeline library](pipelines/README.md): the pipelines in this repo and how to run them.
 - [AGENTS.md](AGENTS.md): architecture, code style and conventions for contributors and agents.

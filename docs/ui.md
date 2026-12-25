@@ -1,0 +1,102 @@
+# UI: the browser app
+
+`limnos ui` serves a single-page app from `packages/ui/static/`. It talks to the local server only
+through the [UI HTTP API](ui-http-api.md). This page describes the app: its screens, how it is
+built, and the rules its code keeps.
+
+## Building and developing
+
+```sh
+npm run build                          # engine, ui (server + browser bundle), cli
+npm run dev:browser -w @limnos/ui      # rebuild the bundle on change; reload the page
+npx limnos ui --no-open                # serve it on http://127.0.0.1:4317/
+```
+
+The bundle is Preact with `@preact/signals`, bundled by esbuild (`packages/ui/scripts/build-browser.mjs`)
+into `static/assets/main.js` and `main.css`. Nothing is loaded from a CDN.
+
+## Screens and routes
+
+Routes are hashes (`ui-router`), so a reload or a shared link opens the same screen and selection.
+
+| Route | Screen |
+|---|---|
+| `#/runs?pipeline=` | Runs: live cards, pipeline chips, every run newest first |
+| `#/run/<id>?node=&tab=` | Run view: header, timeline, detail of the selected node or slice |
+| `#/run/<id>/rerun?from=&mode=` | Reforge / Patch form from a point (`build:02`), mode `reforge` or `patch` |
+| `#/new?pipeline=` | New run |
+| `#/validate?path=` | Validate |
+
+### New run
+
+Pipeline cards come from `GET /api/pipelines`; invalid ones link to Validate. Each declared input
+gets a field by type: a file path or text value (`inputs.<name>`), or the path of a local clone for a
+`git` input (`repos.<name>`, with its base branch shown). An input is required when it has no
+default (a repo always, unless it has a default path). An optional **Stop after** sets `to`. The
+form shows the equivalent `limnos run` line. **Start run** posts `POST /api/runs`. On success the
+app opens the new run, which follows it live. A `422` puts each validation error under its field;
+errors no field holds show above the button.
+
+### Validate
+
+The project's pipelines with a ✓ or the number of errors, plus a free path field. The right pane
+validates the chosen path (`POST /api/validate`) and shows either every error (YAML path, code, file
+when it is another one, `line:column`, message) or the valid pipeline's steps and inputs with
+**Run this pipeline**. **Validate again** reloads both sides.
+
+### Reforge / Patch
+
+Opened from the run header (at the failed node, else the first step) or from a node's or slice's
+split button (at that node's step or slice, with the mode preselected). A sub-step reruns from its
+slice. The form has:
+
+1. **Point**: the parent's steps and slices. Sub-steps are shown, not pickable.
+2. **Mode**: Reforge (run again from scratch on restored branches) or Patch (start from the
+   parent's result and implement the extra context in it).
+3. **Extra context**: a note and attached files, uploaded as multipart. **Patch needs at least
+   one new entry.** The form checks this before it asks for a preview or launches, and the engine
+   enforces it too.
+4. **Pipeline**: the parent's snapshot (default, `snapshot: true`), the current files, or another
+   file (`pipeline`).
+5. **Inputs**: overrides of file and text inputs, with the parent's values as placeholders. Repos
+   always come from the parent.
+6. **Stop after** (`to`): the steps from the point on.
+7. **Preview**: `POST /api/runs/:id/rerun/preview` (the engine's `planRerun`) after every change,
+   debounced (350 ms). An answer to an older request is dropped. It shows the reused nodes and
+   the branch tips restored; the nodes forged again, or in a patch patched, run again, built fresh;
+   the skipped ones; per repo the commits a patch replays; stacks whose slice list is made again;
+   the extra context entries the rerun will carry (inherited and new); and the fingerprint warnings
+   of reused nodes. While a new preview loads, the last one stays visible, dimmed.
+
+The launch button posts `POST /api/runs/:id/rerun` and opens the new run. Validation errors from
+the preview or the launch land on their field (`from`, `to`, `pipeline`, `inputs.<name>`,
+`extraContext`).
+
+### Cancel
+
+The run header's **Cancel run** is enabled only for runs this server started. The popover has a
+**Force** box. Without it the current step is asked to stop. With it the step is killed at once,
+like a second Ctrl-C in the CLI.
+
+## Code layout (`packages/ui/src/browser/`)
+
+| Folder | What lives there |
+|---|---|
+| `api/` | `ui-api-client`: one method per route, SSE with reconnect, the `online` signal, `ApiFailure` (`byField`, `onFields`) |
+| `router/` | `ui-router`: hash codec and the `route` signal |
+| `state/` | `run-view-store` / `RunViewReducer` (snapshot + events → run view state), `rerun-form`, `new-run-form` |
+| `presentation/` | `node-presentation`: display status, metal, marks and labels, preview actions included |
+| `ui/` | the screens and their parts (Preact components) |
+
+## Rules the browser code keeps
+
+- **r21:** it never imports `@limnos/engine`. Types come from `src/contract/ui-api-contract.ts`
+  (type-only re-exports), and the server is reached only through `ui-api-client`.
+- **r22:** only the run-view store turns events into state, and only `node-presentation` decides
+  how a status (or a preview action) looks.
+- **r23:** Cancel only for runs this server owns.
+- **r17:** the rerun preview always comes from `planRerun`. The browser never works out reuse,
+  patches or warnings itself.
+
+Form logic (building requests, the patch rule, mapping 422s to fields, debouncing) is plain
+TypeScript in `state/` and has vitest tests next to it. The screens only render it.
