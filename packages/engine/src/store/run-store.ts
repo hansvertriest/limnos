@@ -1,8 +1,8 @@
 /**
  * @mechanic run-store
  * @responsibility Be the only reader and writer of the documented `runs/<id>/` layout.
- * @hides A repository (Repository pattern) over the file system. Hides the folder layout, file names, formatVersion, run-id generation, atomic writes (write-then-rename so a crash never leaves a half file), the pipeline/context/input snapshot, the `extra-context/` folder (per run that added entries, its texts as `note.md` and copies of its files), transcript appends, copying a reused node from a parent run, and scratch stores (a temporary folder for dry runs that reads existing runs from the real one). Layout version 2: it writes 2 and still reads 1, a v1 run reading as a reforge without extra context.
- * @interface createRun() → run id + folders; snapshot(pipeline files, inputs, root); snapshotExtraContext(bound entries) → stored entries; readExtraContext(id) → entries with their text; write/read run, step-run, refs; nodeDirs(step-path) → output and context dirs; appendTranscript / appendLog / appendEvent; copyNode(parent, run, step-path) → the node's state with its paths moved into the run; listRuns(filter) → summaries; readOutput, readTranscript; scratch() → a scratch store and its dispose().
+ * @hides A repository (Repository pattern) over the file system. Hides the folder layout, file names, formatVersion, run-id generation, atomic writes (write-then-rename so a crash never leaves a half file), the pipeline/context/input snapshot, the `extra-context/` folder (per run that added entries, its texts as `note.md` and copies of its files), transcript appends, copying a reused node from a parent run, seeding a patched node's output dir with copies of its previous outputs, and scratch stores (a temporary folder for dry runs that reads existing runs from the real one). Layout version 2: it writes 2 and still reads 1, a v1 run reading as a reforge without extra context.
+ * @interface createRun() → run id + folders; snapshot(pipeline files, inputs, root); snapshotExtraContext(bound entries) → stored entries; readExtraContext(id) → entries with their text; write/read run, step-run, refs; nodeDirs(step-path) → output and context dirs; appendTranscript / appendLog / appendEvent; copyNode(parent, run, step-path) → the node's state with its paths moved into the run; seedOutputs(previous result, run, step-path) → copies of a patched node's previous outputs in its output dir; listRuns(filter) → summaries; readOutput, readTranscript; scratch() → a scratch store and its dispose().
  * @dependsOn run, step-run, refs, step-path-codec, pipeline, engine-event, validation-error, extra-context
  * @rejected Each component writing its own files: the layout is a public contract, and scattered writers break it silently.
  * @invariant The layout it writes is exactly the documented one; a layout change bumps formatVersion.
@@ -369,6 +369,31 @@ export class RunStore {
       return rel.startsWith('..') || isAbsolute(rel) ? path : join(this.runDir(id), rel);
     };
     return { ...parent, outputs: Object.fromEntries(Object.entries(parent.outputs).map(([name, path]) => [name, move(path)])) };
+  }
+
+  /**
+   * Seeds a patched node's output dir with copies of its previous outputs from the parent run
+   * (the parent is never changed, r16). Returns the copies' paths by output name.
+   */
+  public async seedOutputs(previous: { readonly run: string; readonly path: string; readonly outputs: Readonly<Record<string, string>> }, id: string, node: string): Promise<Record<string, string>> {
+    const from = join(this.nodeDir(previous.run, previous.path), 'out');
+    const to = join(this.nodeDir(id, node), 'out');
+    await mkdir(to, { recursive: true });
+    try {
+      await cp(from, to, { recursive: true, errorOnExist: false, force: true });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+        throw error;
+      }
+    }
+    const seeded: Record<string, string> = {};
+    for (const [name, path] of Object.entries(previous.outputs)) {
+      const rel = relative(from, path);
+      if (rel !== '' && !rel.startsWith('..') && !isAbsolute(rel)) {
+        seeded[name] = join(to, rel);
+      }
+    }
+    return seeded;
   }
 
   /** Writes a file the engine makes for a node's context (`context/<name>`) and returns its path. */

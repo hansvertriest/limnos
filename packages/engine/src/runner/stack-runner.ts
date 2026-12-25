@@ -1,9 +1,9 @@
 /**
  * @mechanic stack-runner
  * @responsibility Run a stack node: expand `foreach` over the slice list and run its sub-steps once per slice, each slice on its own stacked branch.
- * @hides A service. Hides reading the validated slice list, slice keys, the sub-nodes' run order, which repos a slice applies to, opening the slice branch per repo, the slice's execution scope (slice, position, branch, the slice list and the earlier slices' outputs), restricting commits to the slice's repos, stopping at the first failed node (the rest are skipped), the stack's aggregated outputs (each output as the list across slices), and in a rerun reusing the slices before the point (their branches were restored, their nodes are copied through step-runner) or the whole stack when the point is after it; a dry mode for rerun previews that reuses the slices before the point and stops before the first slice that would run.
- * @interface run({ stack, scope, workspace, pipeline, order, reused?, dry? }) → the stack's step-run, its aggregated outputs and the reuse warnings; the sub-nodes are recorded through run-store.
- * @dependsOn step-runner, run-workspace, run-store, step-path-codec, event-bus, execution-scope, slice, step-run, step-path, pipeline, pipeline-schema, step-definition, validation-error
+ * @hides A service. Hides reading the validated slice list, slice keys, the sub-nodes' run order, which repos a slice applies to, opening the slice branch per repo, the slice's execution scope (slice, position, branch, the slice list and the earlier slices' outputs), restricting commits to the slice's repos, stopping at the first failed node (the rest are skipped), the stack's aggregated outputs (each output as the list across slices), and in a rerun reusing the slices before the point (their branches were restored, their nodes are copied through step-runner) or the whole stack when the point is after it; a dry mode for rerun previews that reuses the slices before the point and stops before the first slice that would run; and in a patch, matching the slice list as it is now against the parent's by slice id (a kept slice is patched, a new one runs fresh, a dropped one is left out with a warning), opening each slice branch on the patched head of the slice before it, so every later slice is restacked by its sub-nodes replaying their own commits.
+ * @interface run({ stack, scope, workspace, pipeline, order, reused?, treatments?, dry? }) → the stack's step-run, its aggregated outputs and the reuse and slice-list warnings; the sub-nodes are recorded through run-store.
+ * @dependsOn step-runner, run-workspace, run-store, step-path-codec, event-bus, execution-scope, slice, step-run, step-path, pipeline, pipeline-schema, step-definition, validation-error, rerun-plan
  * @rejected A generic `foreach` in the pipeline runner: stacking branches per repo is not generic iteration, and mixing it in makes the runner own git.
  * @invariant Every state change is written through run-store before its event is published (r8).
  */
@@ -18,7 +18,8 @@ import type { RunStore } from '../store/run-store.js';
 import { stepPathCodec } from '../step-path/step-path-codec.js';
 import type { NodePath, SlicePosition } from '../step-path/step-path.js';
 import type { RunWorkspace } from '../workspace/run-workspace.js';
-import type { StepRunner } from './step-runner.js';
+import type { NodeWorkspace, StepRunner } from './step-runner.js';
+import type { NodeTreatments } from '../rerun/rerun-plan.js';
 
 /** The part of run-store the stack runner uses. */
 export type StackStore = Pick<RunStore, 'writeStepRun' | 'readRunFile' | 'copyNode'>;
@@ -33,12 +34,14 @@ export interface StackRequest {
   readonly stack: DeepReadonly<StackStep>;
   /** The scope after the steps before the stack. */
   readonly scope: ExecutionScope;
-  readonly workspace: Pick<RunWorkspace, 'openSlice' | 'commitStep' | 'sliceBranch'>;
+  readonly workspace: Pick<RunWorkspace, 'openSlice' | 'commitStep' | 'sliceBranch' | 'replay' | 'abortReplay'>;
   readonly pipeline: Pick<Pipeline, 'defaults' | 'env'>;
   /** The stack's place among the top-level steps; its sub-nodes sort between it and the next step. */
   readonly order: number;
   /** In a rerun: the nodes to reuse. With the stack itself among them, the whole stack is reused. */
   readonly reused?: ReusedNodes;
+  /** In a rerun: the planner's treatment of each node from the point (r12). */
+  readonly treatments?: NodeTreatments;
   /** Aborts when the run is cancelled; handed to every sub-step. */
   readonly signal?: AbortSignal;
   /**
@@ -91,9 +94,11 @@ export class StackRunner {
       return this.dryRun(request, path);
     }
     const started = this.now();
-    const running: StepRun = { path, kind: 'stack', status: 'running', order, startedAt: started.toISOString(), outputs: {}, commits: {} };
+    const treatment = request.treatments?.of({ step: stack.id });
+    const patchedFrom = treatment?.treatment === 'patch' ? treatment.previous?.run : undefined;
+    const running: StepRun = { path, kind: 'stack', status: 'running', order, startedAt: started.toISOString(), outputs: {}, commits: {}, ...patchedFrom !== undefined ? { patchedFrom } : {} };
     await this.store.writeStepRun(runId, running);
-    this.events.publish({ runId, type: 'StepStarted', path, kind: 'stack' });
+    this.events.publish({ runId, type: 'StepStarted', path, kind: 'stack', ...patchedFrom !== undefined ? { patch: true as const } : {} });
 
     const list = await this.sliceList(request);
     if (!list.ok) {
@@ -102,7 +107,7 @@ export class StackRunner {
     const jobs = await this.plan(request, list.slices);
     const previous: SliceOutcome['outputs'][] = [];
     const runs: StepRun[] = [];
-    const warnings: string[] = [];
+    const warnings: string[] = this.dropped(request, list.slices);
     let error: string | undefined;
     for (const job of jobs) {
       if (error !== undefined) {
@@ -123,6 +128,26 @@ export class StackRunner {
       }
     }
     return { stepRun: await this.finish(runId, running, started, runs, error), outputs: error === undefined ? aggregate(stack, previous) : {}, warnings };
+  }
+
+  /**
+   * In a patch, the slice list as it is now is matched to the parent's by slice id (q2): a kept
+   * slice's nodes are patched and a new one's run fresh (their treatments say so), and a dropped
+   * one is left out with a warning. The order follows the new list.
+   */
+  private dropped({ stack, scope, treatments }: StackRequest, slices: readonly Slice[]): string[] {
+    const had = treatments?.parentSlices(stack.id);
+    if (had === undefined) {
+      return [];
+    }
+    const now = new Set(slices.map(slice => slice.id));
+    const parent = treatments?.of({ step: stack.id }).previous?.run;
+    const path = stepPathCodec.format({ step: stack.id }, 'storage');
+    return had.filter(id => !now.has(id)).map(id => {
+      const message = `slice \`${id}\` of \`${stack.id}\` is no longer in the slice list, so its result${parent !== undefined ? ` from run ${parent}` : ''} is left out`;
+      this.events.publish({ runId: scope.runId, type: 'Warning', path, message });
+      return message;
+    });
   }
 
   /** The point is after the stack: the stack node and every slice are reused, nothing runs. */
@@ -260,7 +285,11 @@ export class StackRunner {
     try {
       const branch = await workspace.openSlice(sliceNode, job.slice.repos);
       // Sub-steps commit on the slice branch, and only in the repos the slice lists.
-      const sliceWorkspace: Pick<RunWorkspace, 'commitStep'> = { commitStep: (node, policy) => workspace.commitStep(node, policy, branch.repos) };
+      const sliceWorkspace: NodeWorkspace = {
+        commitStep: (node, policy) => workspace.commitStep(node, policy, branch.repos),
+        replay: (node, ranges) => workspace.replay(node, ranges),
+        abortReplay: node => workspace.abortReplay(node),
+      };
       let scope: ExecutionScope = { ...request.scope, slice: { slice: job.slice, position: job.position, branch: branch.branch, slicesFile, previous: [...previous] } };
       for (const [j, sub] of stack.steps.entries()) {
         const node = job.nodes[j];
@@ -270,9 +299,12 @@ export class StackRunner {
           }
           continue;
         }
+        const subNode = { ...sliceNode, subStep: sub.id };
+        const treatment = request.treatments?.of(subNode);
         const stepRun = await this.steps.run({
-          step: sub, node: { ...sliceNode, subStep: sub.id }, scope, workspace: sliceWorkspace, pipeline, order: node?.order ?? request.order,
+          step: sub, node: subNode, scope, workspace: sliceWorkspace, pipeline, order: node?.order ?? request.order,
           ...request.signal !== undefined ? { signal: request.signal } : {},
+          ...treatment !== undefined ? { treatment } : {},
         });
         runs.push(stepRun);
         if (stepRun.status !== 'succeeded') {

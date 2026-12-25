@@ -419,12 +419,18 @@ export class RunWorkspace {
     return { ok: true, commits: { ...replayedTips, ...Object.fromEntries(commits.map(({ repo, sha }) => [repo, sha])) } };
   }
 
-  /** `repo (file, file)` for every squashed repo with unmerged paths or conflict markers left. */
+  /** `repo (file, file)` for every squashed repo whose conflicted files still hold conflict markers (or stay unmerged). */
   private async unresolved(pending: PendingReplay): Promise<string[]> {
     const left: string[] = [];
     for (const [repo, files] of pending.squashed) {
       const binding = this.bindings.find(b => b.name === repo);
-      const paths = binding === undefined ? [] : await this.git(binding.worktree).unresolvedPaths(files);
+      if (binding === undefined) {
+        continue;
+      }
+      // The agent edits the files and need not stage them: staging marks them resolved, so only markers count.
+      const git = this.git(binding.worktree);
+      await git.stage(files);
+      const paths = await git.unresolvedPaths(files);
       if (paths.length > 0) {
         left.push(`${repo} (${paths.join(', ')})`);
       }

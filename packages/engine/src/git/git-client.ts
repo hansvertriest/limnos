@@ -2,7 +2,7 @@
  * @mechanic git-client
  * @responsibility Run git operations on one repository.
  * @hides An Adapter over the git CLI (child_process). Hides commands, output parsing and git errors.
- * @interface topLevel, commonDir, resolveCommit, addWorktree (on a new branch, or detached), createBranch, checkout, changedFiles, commitAll(message) → sha, branchSha, headSha, currentBranch, isAncestor, removeWorktree, pruneWorktrees, deleteBranch, commitsBetween, cherryPick(sha) → new sha or the conflicted paths, abortCherryPick, applyRange (three-way, uncommitted) → the conflicted paths, unresolvedPaths, resetHard, fastForward.
+ * @interface topLevel, commonDir, resolveCommit, addWorktree (on a new branch, or detached), createBranch, checkout, changedFiles, commitAll(message) → sha, branchSha, headSha, currentBranch, isAncestor, removeWorktree, pruneWorktrees, deleteBranch, commitsBetween, cherryPick(sha) → new sha or the conflicted paths, abortCherryPick, applyRange (three-way, uncommitted) → the conflicted paths, unresolvedPaths, stage, resetHard, fastForward.
  * @rejected A JS git library: weaker worktree support than the real CLI. Also rejected: shelling out to git wherever needed, which leaves git output parsing in five places.
  */
 import { execFile } from 'node:child_process';
@@ -58,6 +58,8 @@ export interface GitClient {
    * conflict marker line.
    */
   unresolvedPaths(candidates?: readonly string[]): Promise<string[]>;
+  /** Stages these paths as they are in the worktree (a deleted one as deleted), which marks them resolved. */
+  stage(paths: readonly string[]): Promise<void>;
   /** Moves HEAD (and its branch) to `sha`, discarding changes to tracked files. */
   resetHard(sha: string): Promise<void>;
   /** Moves HEAD (and its branch) forward to `sha`; fails unless it is a fast-forward. */
@@ -211,6 +213,12 @@ export class GitCli implements GitClient {
       }
     }
     return [...unresolved].sort();
+  }
+
+  public async stage(paths: readonly string[]): Promise<void> {
+    if (paths.length > 0) {
+      await this.git(['add', '--all', '--', ...paths]);
+    }
   }
 
   public async resetHard(sha: string): Promise<void> {

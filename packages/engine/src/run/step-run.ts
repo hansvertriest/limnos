@@ -1,6 +1,6 @@
 /**
  * @entity step-run
- * @holds The state of one node (status.json): its step-path, kind, status (pending, running, succeeded, failed, reused, skipped), its run order (fractional for sub-nodes, so a stack's nodes sort between its neighbours), start/finish, duration, cost, tokens and turns (agent), exit code (command), output paths by name, the commit SHA per repo, its fingerprint ({hash, components}), error, and for reused nodes the run it came from.
+ * @holds The state of one node (status.json): its step-path, kind, status (pending, running, succeeded, failed, reused, skipped), its run order (fractional for sub-nodes, so a stack's nodes sort between its neighbours), start/finish, duration, cost, tokens and turns (agent), exit code (command), output paths by name, the commit SHA per repo, its fingerprint ({hash, components}), error, for reused nodes the run it came from, and for patched nodes `patchedFrom` (the run whose result it patched), the commits it replayed per repo and the replay conflicts it resolved (repo, files).
  * @invariant A reused node keeps its parent's outputs, transcript and fingerprint byte for byte.
  * @invariant succeeded means its declared outputs exist and validated and its commit policy held.
  * @dependsOn step-path, fingerprint
@@ -31,6 +31,21 @@ export interface StepRun {
   readonly error?: string;
   /** For a reused node: the run it was copied from. */
   readonly reusedFrom?: string;
+  /** For a patched node: the run whose result it patched. */
+  readonly patchedFrom?: string;
+  /** For a patched node: the parent's commits it replayed, per repo, oldest first. */
+  readonly replayed?: Readonly<Record<string, readonly string[]>>;
+  /** For a patched node: the replay conflicts it resolved. */
+  readonly resolvedConflicts?: readonly ResolvedConflict[];
+}
+
+/**
+ * A replay conflict a patched node resolved: the repo and the files that conflicted.
+ * @entity step-run
+ */
+export interface ResolvedConflict {
+  readonly repo: string;
+  readonly files: readonly string[];
 }
 
 /** @entity step-run */

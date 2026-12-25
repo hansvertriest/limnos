@@ -138,7 +138,7 @@ describe('GitCli', () => {
       expect(await client.unresolvedPaths(['a.txt', 'b.txt'])).toEqual(['a.txt']);
       // Resolved in the file and staged, but a marker left behind still counts.
       await writeFile(join(repo, 'a.txt'), 'main\n=======\nside\n');
-      git(repo, 'add', 'a.txt');
+      await client.stage(['a.txt']);
       expect(await client.unresolvedPaths(['a.txt'])).toEqual(['a.txt']);
       await writeFile(join(repo, 'a.txt'), 'main and side\n');
       expect(await client.unresolvedPaths(['a.txt', 'gone.txt'])).toEqual([]);

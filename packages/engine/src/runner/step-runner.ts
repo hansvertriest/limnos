@@ -1,9 +1,9 @@
 /**
  * @mechanic step-runner
  * @responsibility Own the lifecycle of one agent or command node: from pending to succeeded or failed.
- * @hides A service (Template Method in composition form). Hides the fixed sequence: mark running and emit, pick the executor, resolve context, render prompt/command, execute, forward sink entries to logs/transcript and events, collect outputs, commit by policy, record step-run, emit finished or failed. The fingerprint is computed from the resolved invocation, just before execute. For a rerun it also owns the reused lifecycle: copy the parent's node, resolve the invocation as it would be now, compare its fingerprint with the parent's (a change is a warning, never a failure), record `reused` and emit it.
- * @interface run({ step, node, scope, workspace, settings, order }) → step-run; reuse(request, parent node, parent run id) → the reused step-run and a warning if its fingerprint changed.
- * @dependsOn step-executor, context-resolver, fingerprinter, fingerprint, template-engine, output-collector, run-workspace, run-store, event-bus, execution-scope, step-run, step-invocation, step-path-codec, pipeline, repo-binding, step-definition, step-path, step-result
+ * @hides A service (Template Method in composition form). Hides the fixed sequence: mark running and emit, pick the executor, resolve context, render prompt/command, execute, forward sink entries to logs/transcript and events, collect outputs, commit by policy, record step-run, emit finished or failed. The fingerprint is computed from the resolved invocation, just before execute. For a rerun it also owns the reused lifecycle: copy the parent's node, resolve the invocation as it would be now, compare its fingerprint with the parent's (a change is a warning, never a failure), record `reused` and emit it. For a patched node: before the sequence, ask run-workspace to replay the node's own parent commits onto the current head, seed its output dir with the previous outputs, and add the patch facts (previous run, previous outputs, and any replay conflict run-workspace reported) to the invocation. A conflict is the agent's to resolve: a command node that meets one fails before it executes (run-workspace aborts the replay). The node's commit concludes the replay; the step-run records that it was patched, from which run, and the conflicts it resolved.
+ * @interface run({ step, node, scope, workspace, pipeline, order, signal?, treatment? }) → step-run (a patched node's treatment carries its previous result); reuse(request, parent node, parent run id) → the reused step-run and a warning if its fingerprint changed.
+ * @dependsOn step-executor, context-resolver, fingerprinter, fingerprint, template-engine, output-collector, run-workspace, run-store, event-bus, execution-scope, step-run, step-invocation, step-path-codec, pipeline, repo-binding, step-definition, step-path, step-result, rerun-plan
  * @rejected Spreading these phases over the pipeline runner and the executors: then agent and command steps each repeat the bookkeeping and miss steps.
  * @invariant The status is written before the matching event is published (r8).
  */
@@ -25,27 +25,46 @@ import type { NodeDirs, RunStore } from '../store/run-store.js';
 import { stepPathCodec } from '../step-path/step-path-codec.js';
 import type { NodePath } from '../step-path/step-path.js';
 import type { TemplateEngine } from '../template/template-engine.js';
-import type { RunWorkspace } from '../workspace/run-workspace.js';
+import type { ReplayOutcome, RunWorkspace } from '../workspace/run-workspace.js';
+import type { NodeTreatment, PreviousResult } from '../rerun/rerun-plan.js';
 
 /** The part of run-store the step runner uses. */
-export type StepStore = Pick<RunStore, 'writeStepRun' | 'nodeDirs' | 'runDir' | 'appendLog' | 'appendTranscript' | 'snapshotFile' | 'copyNode'>;
+export type StepStore = Pick<RunStore, 'writeStepRun' | 'nodeDirs' | 'runDir' | 'appendLog' | 'appendTranscript' | 'snapshotFile' | 'copyNode' | 'seedOutputs'>;
+
+/** What a node's workspace does for it: replay (a patched node) and commit. */
+export type NodeWorkspace = Pick<RunWorkspace, 'commitStep' | 'replay' | 'abortReplay'>;
 
 export interface NodeRequest {
   readonly step: DeepReadonly<AgentStep | CommandStep>;
   readonly node: NodePath;
   readonly scope: ExecutionScope;
-  readonly workspace: Pick<RunWorkspace, 'commitStep'>;
+  readonly workspace: NodeWorkspace;
   /** Pipeline-level settings the step inherits. */
   readonly pipeline: Pick<Pipeline, 'defaults' | 'env'>;
   readonly order: number;
   /** Aborts when the run is cancelled: the executor stops the step and it fails as cancelled. */
   readonly signal?: AbortSignal;
+  /** The planner's treatment of the node (r12); without one it runs. A patched node carries its previous result. */
+  readonly treatment?: NodeTreatment;
+}
+
+/** A patched node's state while it runs: what it patches, its seeded outputs and its replay. */
+interface PatchState {
+  readonly previous: PreviousResult;
+  readonly seeded: Readonly<Record<string, string>>;
+  readonly replay: ReplayOutcome;
 }
 
 /** A reused node, and a warning when it would not resolve the same now. */
 export interface ReuseResult {
   readonly stepRun: StepRun;
   readonly warning?: string;
+}
+
+/** The replayed commits of a patched node, for its step-run (none when its parent node committed nothing). */
+function replayFields(replay: ReplayOutcome): Partial<StepRun> {
+  const replayed = Object.fromEntries(Object.entries(replay.replayed).filter(([, commits]) => commits.length > 0));
+  return Object.keys(replayed).length > 0 ? { replayed } : {};
 }
 
 /** A failure inside the sequence, with the result so far (exit code, cost). */
@@ -72,9 +91,10 @@ export class StepRunner {
     const runId = scope.runId;
     const path = stepPathCodec.format(node, 'storage');
     const started = this.now();
-    const running: StepRun = { path, kind: step.kind, status: 'running', order, startedAt: started.toISOString(), outputs: {}, commits: {} };
+    const previous = request.treatment?.treatment === 'patch' ? request.treatment.previous : undefined;
+    let running: StepRun = { path, kind: step.kind, status: 'running', order, startedAt: started.toISOString(), outputs: {}, commits: {}, ...previous !== undefined ? { patchedFrom: previous.run } : {} };
     await this.store.writeStepRun(runId, running);
-    this.events.publish({ runId, type: 'StepStarted', path, kind: step.kind });
+    this.events.publish({ runId, type: 'StepStarted', path, kind: step.kind, ...previous !== undefined ? { patch: true as const } : {} });
 
     let result: StepResult | undefined;
     let fingerprint: Fingerprint | undefined;
@@ -83,9 +103,17 @@ export class StepRunner {
       if (!found.ok) {
         throw new StepFailure(found.error);
       }
+      let patch: PatchState | undefined;
+      if (previous !== undefined) {
+        patch = await this.patch(request, previous, path);
+        running = { ...running, ...replayFields(patch.replay) };
+      }
       const dirs = await this.store.nodeDirs(runId, path);
-      const invocation = await this.invocation(request, path, dirs);
-      fingerprint = await this.fingerprints.fingerprint({ step, invocation, inputs: scope.inputs, runId, runDir: this.store.runDir(runId) });
+      const invocation = await this.invocation(request, path, dirs, patch);
+      fingerprint = await this.fingerprints.fingerprint({
+        step, invocation, inputs: scope.inputs, runId, runDir: this.store.runDir(runId),
+        ...previous !== undefined ? { basis: { ...previous.fingerprint !== undefined ? { fingerprint: previous.fingerprint.hash } : {}, commits: previous.commits } } : {},
+      });
       if (request.signal?.aborted === true) {
         throw new StepFailure(CANCELLED_ERROR);
       }
@@ -101,7 +129,10 @@ export class StepRunner {
       if (!commit.ok) {
         throw new StepFailure(commit.error, result);
       }
-      const finished = this.finish(running, started, result, { status: 'succeeded', fingerprint, outputs: collected.outputs, commits: commit.commits });
+      const resolved = patch !== undefined && patch.replay.conflicts.length > 0
+        ? { resolvedConflicts: patch.replay.conflicts.map(({ repo, files }) => ({ repo, files })) }
+        : {};
+      const finished = this.finish(running, started, result, { status: 'succeeded', fingerprint, outputs: collected.outputs, commits: commit.commits, ...resolved });
       await this.store.writeStepRun(runId, finished);
       this.events.publish({
         runId,
@@ -165,8 +196,25 @@ export class StepRunner {
     return { stepRun: reused };
   }
 
+  /**
+   * A patched node's start: run-workspace replays its own parent commits (r13), and its output dir
+   * is seeded with copies of its previous outputs (r16). A command node can't resolve a replay
+   * conflict, so the replay is aborted and the node fails before it executes (r19).
+   */
+  private async patch(request: NodeRequest, previous: PreviousResult, path: string): Promise<PatchState> {
+    const { node, step, workspace, scope } = request;
+    const replay = await workspace.replay(node, previous.commits);
+    if (replay.conflicts.length > 0 && step.kind === 'command') {
+      await workspace.abortReplay(node);
+      const where = replay.conflicts.map(conflict => `${conflict.repo} (${conflict.files.join(', ')})`).join('; ');
+      throw new StepFailure(`replaying the step's previous commits from run ${previous.run} conflicted in ${where}; a command step can't resolve a conflict, so the replay was undone`);
+    }
+    const seeded = await this.store.seedOutputs(previous, scope.runId, path);
+    return { previous, seeded, replay };
+  }
+
   /** Resolves context, renders templates and settles cwd and env: the fully resolved invocation. */
-  private async invocation(request: NodeRequest, path: string, dirs: NodeDirs): Promise<StepInvocation> {
+  private async invocation(request: NodeRequest, path: string, dirs: NodeDirs, patch?: PatchState): Promise<StepInvocation> {
     const { step, pipeline } = request;
     const scope = forNode(request.scope, dirs.out);
     const repoDirs = Object.fromEntries(Object.values(scope.repos).map(repo => [repo.name, repo.worktree]));
@@ -174,7 +222,7 @@ export class StepRunner {
     if (step.kind === 'command') {
       return { kind: 'command', command: this.templates.renderCommand(step.run, scope), cwd: this.cwd(step.cwd, scope), env, outputDir: dirs.out, repoDirs, context: [] };
     }
-    const context = await this.context.resolve(step.context, { scope, node: path });
+    const context = await this.context.resolve(step.context, { scope, node: path, ...patch !== undefined ? { previousOutputs: patch.seeded } : {} });
     const defaults = pipeline.defaults;
     const model = step.model ?? defaults.model;
     const tools = step.tools ?? defaults.tools;
@@ -193,6 +241,9 @@ export class StepRunner {
       outputs: step.outputs.map(output => output.file),
       repoDirs,
       context,
+      ...patch !== undefined
+        ? { patch: { previousRun: patch.previous.run, previousOutputs: Object.keys(patch.seeded).sort(), conflicts: patch.replay.conflicts } }
+        : {},
     };
   }
 

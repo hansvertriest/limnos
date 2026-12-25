@@ -75,7 +75,9 @@ function fakeSteps(failAt?: string) {
   };
 }
 
-const workspace: Pick<RunWorkspace, 'openSlice' | 'commitStep' | 'sliceBranch'> = {
+const workspace: Pick<RunWorkspace, 'openSlice' | 'commitStep' | 'sliceBranch' | 'replay' | 'abortReplay'> = {
+  replay: () => Promise.resolve({ replayed: {}, conflicts: [] }),
+  abortReplay: () => Promise.resolve(),
   sliceBranch: node => ({ branch: `limnos/r/${stepPathCodec.sliceKey(node.slice)}`, repos: ['a'] }),
   openSlice: (node, repos) => {
     const key = stepPathCodec.sliceKey(node.slice);
