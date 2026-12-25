@@ -2,16 +2,18 @@
  * @mechanic engine-api
  * @responsibility Be the engine's whole public surface: one facade object plus the exported types.
  * @hides A Facade and composition root (Factory: `createEngine(config)`). Hides every internal class and how they're wired; nothing else is exported from the package except step-path-codec and the entity types.
- * @interface createEngine(engine-config) → Engine { loadPipeline(path) → pipeline | validation-error[]; startRun(run-request) → RunHandle | validation-error[]; rerun(rerun request, with its mode (reforge, or patch: each node from the point starts from its parent result) and extra context) → RunHandle | validation-error[]; planRerun(rerun request) → rerun-preview-result | the same validation-error[]; listRuns(filter) → summaries; getRun(id) → run + step-runs; getStep(id, step-path) → step-run; getNodes(id, step-path) → the step-runs at or under it; readOutput(id, step-path, name); readExtraContext(id) → its entries with their text; readTranscript(id, step-path); getRefs(id, repo?); subscribe(listener, filter) }. RunHandle { runId, subscribe(listener) (replays the run's events published before it subscribed), cancel(), done → run }. Request errors come back as validation errors before a run is created.
+ * @interface createEngine(engine-config) → Engine { loadPipeline(path) → pipeline | validation-error[]; startRun(run-request) → RunHandle | validation-error[]; rerun(rerun request, with its mode (reforge, or patch: each node from the point starts from its parent result) and extra context) → RunHandle | validation-error[]; planRerun(rerun request) → rerun-preview-result | the same validation-error[]; listRuns(filter) → summaries; getRun(id) → run + step-runs; getStep(id, step-path) → step-run; getNodes(id, step-path) → the step-runs at or under it; readOutput(id, step-path, name); readExtraContext(id) → its entries with their text; readTranscript(id, step-path); readLog(id, step-path, stdout | stderr) → a command's log; readContext(id, step-path) → the files the engine wrote into the node's context folder as label + path + text; listPipelines() → the project's pipeline files (`pipelines/*.yaml`), each loaded (pipeline or validation-error[]); getRunPipeline(id) → the pipeline of a run's snapshot, loaded; getRefs(id, repo?); subscribe(listener, filter) }. RunHandle { runId, subscribe(listener) (replays the run's events published before it subscribed), cancel(), done → run }. Request errors come back as validation errors before a run is created.
  * @dependsOn pipeline-loader, pipeline-validator, template-engine, input-binder, pipeline-runner, rerun-planner, step-runner, stack-runner, run-workspace, run-store, event-bus, event-journal, git-client, step-executor, agent-step-executor, command-step-executor, context-resolver, output-collector, fingerprinter, step-path-codec, engine-config, pipeline, run, step-run, refs, engine-event, validation-error, run-request, step-path, repo-binding, rerun-plan, extra-context, rerun-preview, rerun-preview-result
  * @rejected Exporting the classes for clients to compose: every client then depends on internals and can't survive a refactor.
  * @invariant Returns plain data or handles, never formatted text.
  * @invariant In-process only in v1; a server can wrap it later without changing it.
  */
+import { readdir } from 'node:fs/promises';
+import { join } from 'node:path';
 import { NodeFileSystem } from '../config/engine-config.js';
 import type { EngineConfig } from '../config/engine-config.js';
 import { ContextResolver } from '../context/context-resolver.js';
-import type { EngineEvent } from '../events/engine-event.js';
+import type { EngineEvent, LogStream } from '../events/engine-event.js';
 import { EventBus } from '../events/event-bus.js';
 import type { EventFilter, EventListener, EventSource } from '../events/event-bus.js';
 import { EventJournal } from '../events/event-journal.js';
@@ -38,8 +40,8 @@ import { PipelineRunner } from '../runner/pipeline-runner.js';
 import type { PreparedRun } from '../runner/pipeline-runner.js';
 import { StackRunner } from '../runner/stack-runner.js';
 import { StepRunner } from '../runner/step-runner.js';
-import { RunStore } from '../store/run-store.js';
-import type { RunFilter, TranscriptEntry } from '../store/run-store.js';
+import { RunStore, SNAPSHOT_PIPELINE_FILE } from '../store/run-store.js';
+import type { ContextFile, RunFilter, TranscriptEntry } from '../store/run-store.js';
 import { stepPathCodec } from '../step-path/step-path-codec.js';
 import type { StepPath } from '../step-path/step-path.js';
 import { TemplateEngine } from '../template/template-engine.js';
@@ -62,6 +64,12 @@ export type StartResult =
 export type PreviewResult =
   | { readonly ok: true; readonly preview: RerunPreview }
   | { readonly ok: false; readonly errors: readonly ValidationError[] };
+
+/** A pipeline file of the project (`pipelines/*.yaml`), loaded: its path relative to the project root and the load result. */
+export type PipelineFile = { readonly path: string } & LoadResult;
+
+/** The folder of the project's pipelines, relative to the project root. */
+const PIPELINES_DIR = 'pipelines';
 
 /** A live run. */
 export interface RunHandle {
@@ -119,6 +127,18 @@ export interface Engine {
   readTranscript(runId: string, step: StepPath): Promise<TranscriptEntry[] | undefined>;
   /** A run's extra context, inherited entries first, each with its text; undefined if there is no such run. */
   readExtraContext(runId: string): Promise<ExtraContextItem[] | undefined>;
+  /** A command node's `stdout` or `stderr` log, or undefined when it has none (or there is no such node). */
+  readLog(runId: string, step: StepPath, stream: LogStream): Promise<string | undefined>;
+  /**
+   * The files the engine wrote into a node's context folder (text inputs, the current slice), each
+   * with its label, path and text; undefined if there is no such node. Context that points at
+   * existing files (outputs, repo files, `file:` sources) is not among them.
+   */
+  readContext(runId: string, step: StepPath): Promise<ContextFile[] | undefined>;
+  /** Every pipeline file in the project's `pipelines/` folder, sorted by path, each loaded and validated. */
+  listPipelines(): Promise<PipelineFile[]>;
+  /** The pipeline of a run as its snapshot holds it, loaded; undefined if there is no such run. */
+  getRunPipeline(runId: string): Promise<LoadResult | undefined>;
   /** Branch state of every repo of a run, or of one repo. */
   getRefs(runId: string): Promise<Refs | undefined>;
   getRefs(runId: string, repo: string): Promise<RepoRefs | undefined>;
@@ -180,6 +200,7 @@ class LimnosEngine implements Engine {
     private readonly bus: EventBus,
     scratch: ScratchRunnerFactory,
     git: GitClientFactory,
+    private readonly projectRoot: string,
   ) {
     this.previewer = new RerunPreviewer(request => this.checkRerun(request), scratch, git);
   }
@@ -297,6 +318,39 @@ class LimnosEngine implements Engine {
     return this.store.readExtraContext(runId);
   }
 
+  public async readLog(runId: string, step: StepPath, stream: LogStream): Promise<string | undefined> {
+    const node = await this.findNode(runId, step);
+    return node === undefined ? undefined : this.store.readLog(runId, node.path, stream);
+  }
+
+  public async readContext(runId: string, step: StepPath): Promise<ContextFile[] | undefined> {
+    const node = await this.findNode(runId, step);
+    return node === undefined ? undefined : this.store.readContext(runId, node.path);
+  }
+
+  public async listPipelines(): Promise<PipelineFile[]> {
+    let names: string[];
+    try {
+      names = await readdir(join(this.projectRoot, PIPELINES_DIR));
+    } catch {
+      return [];
+    }
+    const files: PipelineFile[] = [];
+    for (const name of names.filter(file => /\.ya?ml$/.test(file)).sort()) {
+      const path = `${PIPELINES_DIR}/${name}`;
+      files.push({ path, ...await this.loadPipeline(path) });
+    }
+    return files;
+  }
+
+  public async getRunPipeline(runId: string): Promise<LoadResult | undefined> {
+    if (await this.store.readRun(runId) === undefined) {
+      return undefined;
+    }
+    const result = await this.loader.load(SNAPSHOT_PIPELINE_FILE, this.store.snapshotDir(runId));
+    return result.ok ? { ok: true, pipeline: result.value } : { ok: false, errors: result.errors };
+  }
+
   public getRefs(runId: string): Promise<Refs | undefined>;
   public getRefs(runId: string, repo: string): Promise<RepoRefs | undefined>;
   public async getRefs(runId: string, repo?: string): Promise<Refs | RepoRefs | undefined> {
@@ -366,5 +420,5 @@ export function createEngine(config: EngineConfig): Engine {
       },
     };
   };
-  return new LimnosEngine(loader, new InputBinder(fileSystem, git, config.projectRoot), runner, new RerunPlanner(store, loader, config.projectRoot, fileSystem), store, bus, scratch, git);
+  return new LimnosEngine(loader, new InputBinder(fileSystem, git, config.projectRoot), runner, new RerunPlanner(store, loader, config.projectRoot, fileSystem), store, bus, scratch, git, config.projectRoot);
 }

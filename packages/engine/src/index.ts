@@ -1,7 +1,7 @@
 // The public entry of @limnos/engine: the facade, the step-path codec and the entity types.
 // Nothing else is reachable from outside the package (rule r1).
 export { createEngine } from './api/engine.js';
-export type { Engine, LoadResult, PreviewResult, RunHandle, StartResult } from './api/engine.js';
+export type { Engine, LoadResult, PipelineFile, PreviewResult, RunHandle, StartResult } from './api/engine.js';
 export type { PreviewAction, PreviewExtraContext, PreviewNode, PreviewReplay, PreviewWarning, RerunPreview } from './rerun/rerun-preview-result.js';
 export type { EngineEvent, EventBody, EventEnvelope, EventType, LogStream } from './events/engine-event.js';
 export type { EventFilter, EventListener } from './events/event-bus.js';
@@ -12,7 +12,7 @@ export type { RepoBinding } from './run/repo-binding.js';
 export type { BranchRef, Refs, RepoRefs, RepoRestore, RestoredSlice } from './run/refs.js';
 export type { Fingerprint, FingerprintComponent } from './fingerprint/fingerprint.js';
 export type { StepRun, StepStatus, TokenUsage } from './run/step-run.js';
-export type { RunFilter, TranscriptEntry } from './store/run-store.js';
+export type { ContextFile, RunFilter, TranscriptEntry } from './store/run-store.js';
 export type { EngineConfig, EngineOverrides, FileSystem } from './config/engine-config.js';
 export type { Pipeline } from './pipeline/pipeline.js';
 export type {

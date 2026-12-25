@@ -134,6 +134,25 @@ describe('RunStore', () => {
     expect(await store.readTranscript(id, 'missing')).toBeUndefined();
   });
 
+  it('reads a node\'s logs by stream, undefined when there is none', async () => {
+    const id = await store.createRun();
+    store.appendLog(id, 'lint', 'stderr', 'oops\n');
+    expect(await store.readLog(id, 'lint', 'stderr')).toBe('oops\n');
+    expect(await store.readLog(id, 'lint', 'stdout')).toBeUndefined();
+    expect(await store.readLog('not-a-run', 'lint', 'stdout')).toBeUndefined();
+  });
+
+  it('reads the files of a node\'s context folder with their labels, sorted by name', async () => {
+    const id = await store.createRun();
+    const slice = await store.writeContextFile(id, 'build/01-a/implement', 'slice.json', '{"id":"a"}\n');
+    const input = await store.writeContextFile(id, 'build/01-a/implement', 'input-goal.txt', 'ship it');
+    expect(await store.readContext(id, 'build/01-a/implement')).toEqual([
+      { label: 'input goal', path: input, text: 'ship it' },
+      { label: 'current slice', path: slice, text: '{"id":"a"}\n' },
+    ]);
+    expect(await store.readContext(id, 'scope')).toEqual([]);
+  });
+
   it('snapshots the pipeline, its referenced files and file inputs', async () => {
     const project = join(root, 'project');
     await mkdir(join(project, 'context'), { recursive: true });

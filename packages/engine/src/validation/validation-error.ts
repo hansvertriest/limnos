@@ -1,6 +1,6 @@
 /**
  * @entity validation-error
- * @holds One problem found while loading a pipeline or a request: code, message, the YAML path (e.g. `steps[2].context[0].step`) and file.
+ * @holds One problem found while loading a pipeline or a request: code, message, the YAML path (e.g. `steps[2].context[0].step`) and file; for a problem in a YAML file, its 1-based line and column.
  * @invariant Loading returns all errors it finds, not only the first.
  */
 export interface ValidationError {

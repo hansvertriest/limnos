@@ -2,7 +2,7 @@
  * @mechanic run-store
  * @responsibility Be the only reader and writer of the documented `runs/<id>/` layout.
  * @hides A repository (Repository pattern) over the file system. Hides the folder layout, file names, formatVersion, run-id generation, atomic writes (write-then-rename so a crash never leaves a half file), the pipeline/context/input snapshot, the `extra-context/` folder (per run that added entries, its texts as `note.md` and copies of its files), transcript appends, copying a reused node from a parent run, seeding a patched node's output dir with copies of its previous outputs, and scratch stores (a temporary folder for dry runs that reads existing runs from the real one). Layout version 2: it writes 2 and still reads 1, a v1 run reading as a reforge without extra context.
- * @interface createRun() → run id + folders; snapshot(pipeline files, inputs, root); snapshotExtraContext(bound entries) → stored entries; readExtraContext(id) → entries with their text; write/read run, step-run, refs; nodeDirs(step-path) → output and context dirs; appendTranscript / appendLog / appendEvent; copyNode(parent, run, step-path) → the node's state with its paths moved into the run; seedOutputs(previous result, run, step-path) → copies of a patched node's previous outputs in its output dir; listRuns(filter) → summaries; readOutput, readTranscript; scratch() → a scratch store and its dispose().
+ * @interface createRun() → run id + folders; snapshot(pipeline files, inputs, root); snapshotExtraContext(bound entries) → stored entries; readExtraContext(id) → entries with their text; write/read run, step-run, refs; nodeDirs(step-path) → output and context dirs; appendTranscript / appendLog / appendEvent; copyNode(parent, run, step-path) → the node's state with its paths moved into the run; seedOutputs(previous result, run, step-path) → copies of a patched node's previous outputs in its output dir; listRuns(filter) → summaries; readOutput, readTranscript; readLog(id, step-path, stream) → a command's stdout or stderr; readContext(id, step-path) → the files in the node's context folder with their labels; scratch() → a scratch store and its dispose().
  * @dependsOn run, step-run, refs, step-path-codec, pipeline, engine-event, validation-error, extra-context
  * @rejected Each component writing its own files: the layout is a public contract, and scattered writers break it silently.
  * @invariant The layout it writes is exactly the documented one; a layout change bumps formatVersion.
@@ -51,6 +51,13 @@ export type TranscriptEntry =
   | { readonly type: 'log'; readonly stream: LogStream; readonly text: string }
   | { readonly type: 'message'; readonly role: 'assistant' | 'tool'; readonly text: string };
 
+/** One file the engine wrote into a node's `context/` folder, with the label the agent saw it under. */
+export interface ContextFile {
+  readonly label: string;
+  readonly path: string;
+  readonly text: string;
+}
+
 /** Thrown when a run folder was written by a format this engine doesn't know. */
 export class UnknownFormatError extends Error {}
 
@@ -61,6 +68,8 @@ const TRANSCRIPT_FILE = 'transcript.jsonl';
 const STEPS_DIR = 'steps';
 const PIPELINE_DIR = 'pipeline';
 const PIPELINE_FILE = 'pipeline.yaml';
+/** The pipeline file of a run's snapshot, relative to its snapshot folder. */
+export const SNAPSHOT_PIPELINE_FILE = PIPELINE_FILE;
 const EXTRA_CONTEXT_DIR = 'extra-context';
 const NOTE_FILE = 'note.md';
 /** Separates the texts of one run in its `note.md`. */
@@ -474,6 +483,41 @@ export class RunStore {
     return entries.length > 0 || await this.readStepRun(id, node) !== undefined ? entries : undefined;
   }
 
+  /** A node's `stdout.log` or `stderr.log`, or undefined when it has none. */
+  public async readLog(id: string, node: string, stream: LogStream): Promise<string | undefined> {
+    if (!RunStore.isRunId(id)) {
+      return undefined;
+    }
+    return readText(join(this.nodeDir(id, node), `${stream}.log`));
+  }
+
+  /**
+   * The files in a node's `context/` folder (text inputs, the current slice), sorted by name, each
+   * with the label the context resolver gave it. Other context sources are paths to existing files
+   * and are not in this folder. Empty when the node wrote none.
+   */
+  public async readContext(id: string, node: string): Promise<ContextFile[]> {
+    if (!RunStore.isRunId(id)) {
+      return [];
+    }
+    const dir = join(this.nodeDir(id, node), 'context');
+    let names: string[];
+    try {
+      names = (await readdir(dir, { recursive: true, withFileTypes: true }))
+        .filter(entry => entry.isFile())
+        .map(entry => relative(dir, join(entry.parentPath, entry.name)))
+        .sort();
+    } catch {
+      return [];
+    }
+    const files: ContextFile[] = [];
+    for (const name of names) {
+      const path = join(dir, name);
+      files.push({ label: contextLabel(name), path, text: await readText(path) ?? '' });
+    }
+    return files;
+  }
+
   // ---- events --------------------------------------------------------------------------------
 
   /** Appends an event to `events.jsonl`. */
@@ -505,6 +549,15 @@ export class RunStore {
     }
     return path;
   }
+}
+
+/** The label of a file the context resolver writes: `input-<name>.txt` is input <name>, `slice.json` the current slice. */
+function contextLabel(name: string): string {
+  const input = /^input-(.+)\.txt$/.exec(name);
+  if (input?.[1] !== undefined) {
+    return `input ${input[1]}`;
+  }
+  return name === 'slice.json' ? 'current slice' : name;
 }
 
 /** A v1 run as v2 reads it: a rerun is a reforge, and there is no extra context. */

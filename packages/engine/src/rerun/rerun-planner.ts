@@ -18,6 +18,7 @@ import type { StepRun } from '../run/step-run.js';
 import { parseSliceList } from '../schema/pipeline-schema.js';
 import type { Slice, StackStep } from '../schema/pipeline-schema.js';
 import type { RunStore } from '../store/run-store.js';
+import { SNAPSHOT_PIPELINE_FILE } from '../store/run-store.js';
 import { stepPathCodec } from '../step-path/step-path-codec.js';
 import type { NodePath } from '../step-path/step-path.js';
 import type { Checked, ValidationError, ValidationErrorCode } from '../validation/validation-error.js';
@@ -77,7 +78,7 @@ export class RerunPlanner {
     }
 
     const pipelineRoot = request.snapshot === true ? this.store.snapshotDir(parent.id) : this.projectRoot;
-    const loaded = await this.loader.load(request.snapshot === true ? 'pipeline.yaml' : request.pipeline ?? parent.pipelineFile, pipelineRoot);
+    const loaded = await this.loader.load(request.snapshot === true ? SNAPSHOT_PIPELINE_FILE : request.pipeline ?? parent.pipelineFile, pipelineRoot);
     if (!loaded.ok) {
       return loaded;
     }

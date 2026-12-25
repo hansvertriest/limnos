@@ -124,6 +124,30 @@ describe('a command-only run over two repos', () => {
     expect(await engine.getRun(`../runs/${run.id}`)).toBeUndefined();
     expect(await engine.getRefs(`./${run.id}`)).toBeUndefined();
     expect(await engine.readTranscript(`../runs/${run.id}`, { step: 'write-a' })).toBeUndefined();
+    expect(await engine.readLog(run.id, { step: 'list' }, 'stdout')).toBe(`hi from ${run.id}\n`);
+    expect(await engine.readLog(run.id, { step: 'list' }, 'stderr')).toBeUndefined();
+    expect(await engine.readLog(run.id, { step: 'nope' }, 'stdout')).toBeUndefined();
+    expect(await engine.readContext(run.id, { step: 'list' })).toEqual([]);
+    expect(await engine.readContext(run.id, { step: 'nope' })).toBeUndefined();
+  });
+
+  it('loads the pipeline of a run from its snapshot, even after the project file changed', async () => {
+    const run = await (await start()).done;
+    await writeFile(join(root.dir, 'project/pipelines/command-demo.yaml'), 'name: changed\n');
+    const loaded = await engine.getRunPipeline(run.id);
+    expect(loaded?.ok === true ? loaded.pipeline.steps.map(step => step.id) : loaded).toEqual(['write-a', 'list', 'write-b', 'check']);
+    expect(await engine.getRunPipeline('20261224-0000-abc')).toBeUndefined();
+  });
+
+  it('lists the project\'s pipeline files, each loaded, with line and column on errors', async () => {
+    await writeFile(join(root.dir, 'project/pipelines/broken.yml'), 'name: broken\nsteps:\n  - id: x\n    kind: nope\n');
+    await writeFile(join(root.dir, 'project/pipelines/notes.txt'), 'not a pipeline');
+    const files = await engine.listPipelines();
+    expect(files.map(file => [file.path, file.ok])).toEqual([['pipelines/broken.yml', false], ['pipelines/command-demo.yaml', true]]);
+    const broken = files[0];
+    expect(broken?.ok === false ? broken.errors[0] : undefined).toMatchObject({ line: expect.any(Number) as unknown, column: expect.any(Number) as unknown });
+    const empty = createEngine({ projectRoot: join(root.dir, 'nowhere'), runsDir: join(root.dir, 'runs') });
+    expect(await empty.listPipelines()).toEqual([]);
   });
 
   it('stops after --to and marks the rest skipped', async () => {
@@ -251,6 +275,9 @@ describe('agent and stack steps before their build steps land', () => {
       'scope succeeded', 'slice succeeded', 'build failed',
       'build/01-one/implement succeeded', 'build/01-one/verify-backend failed', 'build/01-one/verify-frontend skipped',
       'report skipped',
+    ]);
+    expect((await reader.readContext(run.id, { step: 'build', slice: { index: 1 }, subStep: 'implement' }))?.map(file => [file.label, file.path])).toEqual([
+      ['current slice', join(dir, 'steps/build/01-one/implement/context/slice.json')],
     ]);
   });
 });
