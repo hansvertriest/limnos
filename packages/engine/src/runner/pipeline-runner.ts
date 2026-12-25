@@ -119,7 +119,12 @@ export class PipelineRunner {
     let run = created;
     try {
       this.events.publish({
-        runId, type: 'RunStarted', pipeline: pipeline.name, repos: workspace.bindings.map(b => b.name), ...run.parent !== undefined ? { parent: run.parent, from: run.from } : {},
+        runId,
+        type: 'RunStarted',
+        pipeline: pipeline.name,
+        repos: workspace.bindings.map(b => b.name),
+        ...run.parent !== undefined ? { parent: run.parent, from: run.from, mode: run.mode ?? 'reforge' } : {},
+        extraContext: run.extraContext.length,
       });
       const plan = options.rerun?.plan;
       const reused = plan !== undefined ? { parent: plan.parent.id, nodes: plan.reused } : undefined;

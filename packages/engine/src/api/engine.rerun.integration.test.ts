@@ -132,7 +132,7 @@ describe('rerun from a point', () => {
     );
     const reused = events.filter(e => e.type === 'StepReused').map(e => e.type === 'StepReused' && `${e.path} ${e.from}`);
     expect(reused).toEqual(['prepare', 'slice', 'build/01-model/implement', 'build/01-model/check'].map(p => `${p} ${parent.id}`));
-    expect(events[0]).toMatchObject({ type: 'RunStarted', parent: parent.id, from: 'build:02' });
+    expect(events[0]).toMatchObject({ type: 'RunStarted', parent: parent.id, from: 'build:02', mode: 'reforge', extraContext: 0 });
     expect(events.filter(e => e.type === 'SliceStarted').map(e => e.type === 'SliceStarted' && e.path)).toEqual(['build/02-api', 'build/03-ui']);
     expect((await engine.listRuns()).find(summary => summary.id === run.id)).toMatchObject({ parent: parent.id });
   });

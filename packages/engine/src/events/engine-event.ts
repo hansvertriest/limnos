@@ -1,11 +1,12 @@
 /**
  * @entity engine-event
- * @holds A typed event: RunStarted/Finished/Failed, StepStarted/Finished/Failed/Reused, SliceStarted/Finished/Failed, BranchCreated, Committed, Log, Message (agent text and tool activity), Warning. Each carries run id, sequence number, time and step-path; git events carry the repo name; StepFinished carries cost and turns. A reused slice emits only the StepReused events of its nodes, no Slice events.
+ * @holds A typed event: RunStarted (with a rerun's parent, point and mode, and the extra-context count)/Finished/Failed, StepStarted/Finished/Failed/Reused, SliceStarted/Finished/Failed, BranchCreated, Committed, Log, Message (agent text and tool activity), Warning. Each carries run id, sequence number, time and step-path; git events carry the repo name; StepFinished carries cost and turns. A reused slice emits only the StepReused events of its nodes, no Slice events.
  * @invariant Plain data, JSON-serialisable: the same objects go to subscribers and events.jsonl.
  * @invariant Carries no presentation (no colours, no formatted text beyond the agent's own messages).
- * @dependsOn step-path, fingerprint
+ * @dependsOn step-path, fingerprint, run
  */
 import type { FingerprintComponent } from '../fingerprint/fingerprint.js';
+import type { RerunMode } from '../run/run.js';
 
 export type EngineEvent = EventEnvelope & EventBody;
 
@@ -31,6 +32,10 @@ export type EventBody =
     /** A rerun: the parent run and the point in user form (`build:03`). */
     readonly parent?: string;
     readonly from?: string;
+    /** A rerun: reforge or patch. */
+    readonly mode?: RerunMode;
+    /** How many extra context entries the run carries (inherited ones included); 0 when none. */
+    readonly extraContext: number;
   }
   | { readonly type: 'RunFinished'; readonly durationMs: number; readonly costUsd: number }
   | { readonly type: 'RunFailed'; readonly error: string; readonly durationMs: number; readonly path?: string }

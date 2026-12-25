@@ -57,7 +57,7 @@ export class EventJournal {
 function logLine(event: EngineEvent): string | undefined {
   switch (event.type) {
     case 'RunStarted':
-      return `run started: pipeline ${event.pipeline}, repos ${event.repos.join(', ')}`;
+      return `run started: pipeline ${event.pipeline}, repos ${event.repos.join(', ')}${event.parent !== undefined ? `, ${event.mode ?? 'reforge'} of ${event.parent} from ${event.from ?? '?'}` : ''}${event.extraContext > 0 ? `, ${event.extraContext} extra context entr${event.extraContext === 1 ? 'y' : 'ies'}` : ''}`;
     case 'RunFinished':
       return `run succeeded in ${event.durationMs} ms`;
     case 'RunFailed':

@@ -35,7 +35,8 @@ export class ProgressRenderer {
       case 'RunStarted':
         return quiet ? [] : [
           `${this.paint('bold', `run ${event.runId}`)}  ${event.pipeline}  ${this.paint('dim', `repos ${event.repos.join(', ')}`)}`,
-          ...event.parent !== undefined ? [`  ${this.paint('dim', `rerun of ${event.parent} from ${event.from ?? '?'}`)}`] : [],
+          ...event.parent !== undefined ? [`  ${this.paint('dim', `rerun of ${event.parent} from ${event.from ?? '?'}  mode ${event.mode ?? 'reforge'}`)}`] : [],
+          ...event.extraContext > 0 ? [`  ${this.paint('dim', `extra context: ${event.extraContext} entr${event.extraContext === 1 ? 'y' : 'ies'}`)}`] : [],
         ];
       case 'RunFinished':
         return [`${this.paint('green', '✓')} run ${event.runId} succeeded in ${seconds(event.durationMs)}`];

@@ -5,7 +5,7 @@ import type { ProgressLevel } from './progress-renderer.js';
 
 const base = { runId: 'r1', time: 't' };
 const events: EngineEvent[] = [
-  { ...base, seq: 1, type: 'RunStarted', pipeline: 'demo', repos: ['a', 'b'] },
+  { ...base, seq: 1, type: 'RunStarted', pipeline: 'demo', repos: ['a', 'b'], extraContext: 0 },
   { ...base, seq: 2, type: 'StepStarted', path: 'lint', kind: 'command' },
   { ...base, seq: 3, type: 'Log', path: 'lint', stream: 'stdout', text: 'one\ntwo\n' },
   { ...base, seq: 4, type: 'Committed', path: 'lint', repo: 'a', branch: 'limnos/r1/run', sha: 'abcdef123456', message: 'limnos(lint): x\n\nbody' },
@@ -85,7 +85,7 @@ describe('ProgressRenderer', () => {
 
   it('shows a rerun\'s parent and point, reused nodes dimmed and which components of a reused step changed', () => {
     const rerun: EngineEvent[] = [
-      { ...base, seq: 1, type: 'RunStarted', pipeline: 'demo', repos: ['a'], parent: 'r0', from: 'build:02' },
+      { ...base, seq: 1, type: 'RunStarted', pipeline: 'demo', repos: ['a'], parent: 'r0', from: 'build:02', mode: 'reforge', extraContext: 2 },
       { ...base, seq: 2, type: 'StepReused', path: 'scope', from: 'r0' },
       { ...base, seq: 3, type: 'Warning', path: 'scope', message: 'reused step `scope` changed since run r0: instructions, context', changed: ['instructions', 'context'] },
     ];
@@ -101,11 +101,12 @@ describe('ProgressRenderer', () => {
     };
     expect(renderRerun(false)).toEqual([
       'run r1  demo  repos a',
-      '  rerun of r0 from build:02',
+      '  rerun of r0 from build:02  mode reforge',
+      '  extra context: 2 entries',
       '  = scope reused from r0',
       '  ! reused step `scope` changed since run r0: instructions, context',
       '    changed: instructions, context; its outputs are reused as they are',
     ]);
-    expect(renderRerun(true)[2]).toBe('  \u001b[2m= scope reused from r0\u001b[0m');
+    expect(renderRerun(true)[3]).toBe('  \u001b[2m= scope reused from r0\u001b[0m');
   });
 });
