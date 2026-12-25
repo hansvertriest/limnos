@@ -1,5 +1,5 @@
 import { stepPathCodec } from '@limnos/engine';
-import { EXIT_FAILED, EXIT_USAGE, parsePairs } from '../support/command.js';
+import { EXIT_FAILED, EXIT_OK, EXIT_USAGE, parsePairs } from '../support/command.js';
 import { followRun } from '../support/run-follower.js';
 import type { Command, CommandArgs, CommandContext } from '../support/command.js';
 import type { ProgressLevel } from '../output/progress-renderer.js';
@@ -7,10 +7,11 @@ import type { ProgressLevel } from '../output/progress-renderer.js';
 /**
  * `limnos rerun <run-id> --from <step>[:<slice>]`: a new run that reuses its parent up to the point.
  * `--context-text` and `--context-file` (repeatable) add extra context for the agent steps that run again.
+ * `--dry-run` only shows what the rerun would do (engine.planRerun, rule r17) and starts nothing.
  */
 export class RerunCommand implements Command {
   public readonly name = 'rerun';
-  public readonly usage = 'rerun <run-id> --from <step>[:<slice>] [--snapshot | --pipeline <path>] [--input k=v]... [--context-text <text>]... [--context-file <path>]... [--to <step>] [--quiet|--verbose]';
+  public readonly usage = 'rerun <run-id> --from <step>[:<slice>] [--snapshot | --pipeline <path>] [--input k=v]... [--context-text <text>]... [--context-file <path>]... [--to <step>] [--dry-run [--json]] [--quiet|--verbose]';
   public readonly summary = 'Rerun from a step or slice as a new run; exit 1 if it fails';
   public readonly options = {
     from: { type: 'string' },
@@ -20,6 +21,8 @@ export class RerunCommand implements Command {
     'context-text': { type: 'string', multiple: true },
     'context-file': { type: 'string', multiple: true },
     to: { type: 'string' },
+    'dry-run': { type: 'boolean' },
+    json: { type: 'boolean' },
     quiet: { type: 'boolean', short: 'q' },
     verbose: { type: 'boolean', short: 'v' },
   } as const;
@@ -36,7 +39,11 @@ export class RerunCommand implements Command {
       ? '--from is required'
       : from !== undefined && !from.ok
         ? from.errors.map(e => e.message).join('; ')
-        : !inputs.ok ? inputs.error : quiet && verbose ? '--quiet and --verbose exclude each other' : undefined;
+        : !inputs.ok
+          ? inputs.error
+          : quiet && verbose
+            ? '--quiet and --verbose exclude each other'
+            : args.values['json'] === true && args.values['dry-run'] !== true ? '--json goes with --dry-run' : undefined;
     if (parent === undefined || extra.length > 0 || problem !== undefined || from === undefined || !from.ok || !inputs.ok) {
       out(`${problem !== undefined ? `limnos rerun: ${problem}\n` : ''}usage: limnos ${this.usage}`);
       return EXIT_USAGE;
@@ -45,7 +52,7 @@ export class RerunCommand implements Command {
     const to = args.values['to'];
     const texts = strings(args.values['context-text']);
     const files = strings(args.values['context-file']);
-    const started = await engine.rerun({
+    const request = {
       parent,
       from: from.value,
       ...args.values['snapshot'] === true ? { snapshot: true } : {},
@@ -53,7 +60,13 @@ export class RerunCommand implements Command {
       inputs: inputs.pairs,
       ...texts.length > 0 || files.length > 0 ? { extraContext: { texts, files } } : {},
       ...typeof to === 'string' ? { to } : {},
-    });
+    };
+    if (args.values['dry-run'] === true) {
+      const planned = await engine.planRerun(request);
+      out(planned.ok ? formatter.rerunPreview(planned.preview) : formatter.requestErrors(`rerun of ${parent}`, planned.errors));
+      return planned.ok ? EXIT_OK : EXIT_FAILED;
+    }
+    const started = await engine.rerun(request);
     if (!started.ok) {
       out(formatter.requestErrors(`rerun of ${parent}`, started.errors));
       return EXIT_FAILED;

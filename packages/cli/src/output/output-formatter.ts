@@ -1,14 +1,14 @@
 /**
  * @mechanic output-formatter
  * @responsibility Render the engine's returned data for the terminal or as JSON.
- * @hides Strategy: a text formatter and a JSON formatter (`--json`). Hides tables, the step/slice tree, durations and cost formatting, validation errors with their YAML paths, and a run's mode and extra context (in `show`, and marked in `list`).
+ * @hides Strategy: a text formatter and a JSON formatter (`--json`). Hides tables, the step/slice tree, durations and cost formatting, validation errors with their YAML paths, a run's mode and extra context (in `show`, and marked in `list`), and a rerun preview (`rerun --dry-run`).
  * @interface format(validation-errors | run summaries | run + step-runs | refs | output) → string.
  * @dependsOn engine-api, pipeline, validation-error, run, step-run, refs, step-path-codec, progress-renderer
  * @rejected Formatting inside each command: list and show would format runs differently and --json would be re-implemented five times.
  */
 import { relative } from 'node:path';
 import { stepPathCodec } from '@limnos/engine';
-import type { LoadResult, Pipeline, Refs, RunDetails, RunSummary, StepRun, TranscriptEntry, ValidationError } from '@limnos/engine';
+import type { LoadResult, Pipeline, PreviewAction, Refs, RerunPreview, RunDetails, RunSummary, StepRun, TranscriptEntry, ValidationError } from '@limnos/engine';
 import { agentFacts, cost, seconds, short } from './progress-renderer.js';
 
 /** One output of a step, with its contents. */
@@ -32,6 +32,8 @@ export interface OutputFormatter {
   /** Several nodes, e.g. one slice's sub-steps (`--step build:02`). */
   nodes(steps: readonly StepRun[]): string;
   transcript(step: StepRun, entries: readonly TranscriptEntry[]): string;
+  /** What a rerun would do (`rerun --dry-run`): per node its action and warning, the restore tips, the extra context. */
+  rerunPreview(preview: RerunPreview): string;
 }
 
 /** Human-readable output for a terminal. */
@@ -129,6 +131,46 @@ export class TextFormatter implements OutputFormatter {
     }
     if (entries.length === 0) {
       lines.push('', 'no transcript');
+    }
+    return lines.join('\n');
+  }
+
+  public rerunPreview(preview: RerunPreview): string {
+    const lines = [
+      `rerun preview of ${preview.parent} from ${preview.from}  mode ${preview.mode}  (nothing was started)`,
+      `  pipeline ${preview.pipeline.name}  ${this.path(preview.pipeline.file)}  (${preview.pipeline.snapshot ? 'the parent\'s snapshot' : 'current files'})`,
+    ];
+    if (preview.to !== undefined) {
+      lines.push(`  stops after ${preview.to}`);
+    }
+    for (const warning of preview.warnings) {
+      lines.push(`  warning: ${warning}`);
+    }
+    lines.push('', 'steps');
+    for (const node of preview.nodes) {
+      const indent = '  '.repeat(node.path.split('/').length);
+      const from = node.reusedFrom !== undefined ? ` from ${node.reusedFrom}` : '';
+      lines.push(`${indent}${ACTION_MARK[node.action]} ${node.path}  ${node.kind}  ${node.action}${from}`);
+      if (node.slicesRegenerated === true) {
+        lines.push(`${indent}    slices: made again by an earlier step, unknown until it has run`);
+      }
+      if (node.warning !== undefined) {
+        lines.push(`${indent}    ! ${node.warning.changed !== undefined ? `changed: ${node.warning.changed.join(', ')}; its outputs are reused as they are` : node.warning.message}`);
+      }
+    }
+    lines.push('', 'restore');
+    for (const [repo, point] of Object.entries(preview.restore)) {
+      lines.push(`  ${repo}  run branch @ ${short(point.sha)}`);
+      for (const slice of point.slices) {
+        lines.push(`    ${slice.key} @ ${short(slice.sha)}`);
+      }
+    }
+    if (preview.extraContext.length > 0) {
+      lines.push('', 'extra context');
+      for (const entry of preview.extraContext) {
+        const by = entry.addedBy ?? 'this rerun';
+        lines.push(entry.kind === 'text' ? `  text  ${JSON.stringify(entry.note)}  (${by})` : `  file  ${this.path(entry.source)}  (${by})`);
+      }
     }
     return lines.join('\n');
   }
@@ -244,7 +286,15 @@ export class JsonFormatter implements OutputFormatter {
   public transcript(step: StepRun, entries: readonly TranscriptEntry[]): string {
     return json({ step, transcript: entries });
   }
+
+  public rerunPreview(preview: RerunPreview): string {
+    return json(preview);
+  }
 }
+
+const ACTION_MARK: Readonly<Record<PreviewAction, string>> = {
+  reuse: '=', run: '▸', patch: '~', fresh: '+', skip: '-',
+};
 
 const MARK: Readonly<Record<StepRun['status'], string>> = {
   pending: '·', running: '▸', succeeded: '✓', failed: '✗', reused: '=', skipped: '-',

@@ -279,4 +279,38 @@ describe('limnos run and show with a foreach stack', () => {
     expect(unknown.out).toContain(`FAILED  rerun of ${parent}  the run was not started`);
     expect(unknown.out).toContain('no slice index 7 in a list of 2');
   });
+
+  it('rerun --dry-run prints the preview, as text or JSON, and starts nothing', async () => {
+    await copyFile(stackFixture, join(root, 'pipelines/stack-demo.yaml'));
+    const parent = /run (\S+)/.exec((await stackCli('run', 'pipelines/stack-demo.yaml', '--repo', 'a=a', '--repo', 'b=b')).out)?.[1] ?? '';
+    const branches = git(join(root, 'a'), 'branch', '--list');
+    const dry = await stackCli('rerun', parent, '--from', 'build:02', '--context-text', 'Use JWT.', '--dry-run');
+    expect(dry.code).toBe(EXIT_OK);
+    const sha = (key: string) => git(join(root, 'a'), 'rev-parse', '--short=7', `limnos/${parent}/${key}`);
+    expect(dry.out).toContain(`rerun preview of ${parent} from build:02  mode reforge  (nothing was started)`);
+    expect(dry.out).toContain([
+      'steps',
+      `  = prepare  command  reuse from ${parent}`,
+      `  = slice  agent  reuse from ${parent}`,
+      '  ▸ build  stack  run',
+      `      = build/01-model/implement  command  reuse from ${parent}`,
+      `      = build/01-model/check  command  reuse from ${parent}`,
+      '      ▸ build/02-api/implement  command  run',
+    ].join('\n'));
+    expect(dry.out).toContain(`restore\n  a  run branch @ ${sha('run')}\n    01-model @ ${sha('01-model')}`);
+    expect(dry.out).toContain('extra context\n  text  "Use JWT."  (this rerun)');
+    expect((await stackCli('list')).out.trim().split('\n')).toHaveLength(2);
+    expect(git(join(root, 'a'), 'branch', '--list')).toBe(branches);
+
+    const json = await stackCli('rerun', parent, '--from', 'slice', '--dry-run', '--json');
+    expect(json.code).toBe(EXIT_OK);
+    const preview = JSON.parse(json.out) as { from: string; nodes: { path: string; action: string; slicesRegenerated?: boolean }[] };
+    expect(preview.from).toBe('slice');
+    expect(preview.nodes.map(node => `${node.path} ${node.action}${node.slicesRegenerated === true ? ' regenerated' : ''}`)).toEqual(['prepare reuse', 'slice run', 'build run regenerated', 'report run']);
+
+    const bad = await stackCli('rerun', parent, '--from', 'build:07', '--dry-run');
+    expect(bad.code).toBe(EXIT_FAILED);
+    expect(bad.out).toContain(`FAILED  rerun of ${parent}  the run was not started`);
+    expect((await stackCli('rerun', parent, '--from', 'build', '--json')).code).toBe(EXIT_USAGE);
+  });
 });
