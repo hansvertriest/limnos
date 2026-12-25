@@ -221,6 +221,14 @@ the parent's nodes before the point and runs again from there.
   rerun warns (`reused step \`<step>\` changed since run <id>: context, …`) and records it in
   `run.json` `warnings`. It still reuses the node; rerun from earlier to pick the change up. Extra
   context never makes a reused node warn: reused nodes don't get it.
+- **Dry run**: `--dry-run` (with the same flags as the rerun) shows what the rerun would do and
+  starts nothing: no run in `runs/`, no branch and no worktree in your repos (`engine.planRerun`).
+  It lists every node in run order with its action (`reuse`, `run`, or `skip` after `--to`), the
+  fingerprint warning and changed components of each reused node (the same warnings the rerun
+  would give), the branch tips restored per repo, the extra context the rerun would carry
+  (inherited, then new), and marks a stack whose slice list is made again by a step that runs
+  again: its slices are unknown until then. `--json` prints the preview as JSON. Validation errors
+  are the same as the rerun's.
 
 ## Rejected keys
 

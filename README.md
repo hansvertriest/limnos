@@ -29,6 +29,8 @@ npx limnos show <run-id> --step build:02/implement --transcript
 npx limnos rerun <run-id> --from build:03
 # …with extra context for the agent steps that run again
 npx limnos rerun <run-id> --from build:03 --context-text "Use JWT, not sessions." --context-file notes.md
+# …or only see what it would reuse, run and restore, without starting it
+npx limnos rerun <run-id> --from build:03 --dry-run
 ```
 
 Your checkouts are never touched: a run works in its own worktrees under `runs/<id>/workspace/`, on
@@ -44,7 +46,7 @@ Commands (`npx limnos --help`):
 ```
 validate <pipeline> [--json]
 run <pipeline> [--input k=v]... [--repo name=path]... [--to <step>] [--quiet|--verbose]
-rerun <run-id> --from <step>[:<slice>] [--snapshot | --pipeline <path>] [--input k=v]... [--context-text <text>]... [--context-file <path>]... [--to <step>] [--quiet|--verbose]
+rerun <run-id> --from <step>[:<slice>] [--snapshot | --pipeline <path>] [--input k=v]... [--context-text <text>]... [--context-file <path>]... [--to <step>] [--dry-run [--json]] [--quiet|--verbose]
 list [--pipeline <name>] [--limit N] [--json]
 show <run-id> [--step <id>[:<slice>[/<sub-step>]]] [--repo <name>] [--transcript] [--json]
 ```
