@@ -113,7 +113,7 @@ function Form({ runId, from, mode, view, pipeline }: RerunProps & { readonly vie
         <div class="cli"><b>limnos rerun</b> {cliLine(runId, draft)}</div>
         {errors.general.map((message, i) => <div key={i} class="ferr"><Ticked text={message} /></div>)}
         <div class="act">
-          <button class="pri" disabled={form.launching.value || !api.online.value} onClick={() => void launch()}>
+          <button class="pri" disabled={!form.canLaunch || !api.online.value} onClick={() => void launch()}>
             {form.launching.value ? 'Starting…' : `${patch ? 'Patch' : 'Reforge'} from ${draft.from}`}
           </button>
           <span class="fnt" style={{ fontSize: '12px' }}>Fingerprint warnings also stream in live once the run starts.</span>

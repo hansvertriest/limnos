@@ -2,7 +2,7 @@
  * @mechanic rerun-form
  * @responsibility Own the Reforge / Patch form: build the rerun request, keep its preview current and launch it.
  * @hides A form controller. Hides building the rerun request from the point, mode, snapshot flag, input overrides, `to` and extra context (text plus attached files), asking planRerun for a preview whenever the request changes (debounced, stale answers dropped), putting validation errors on their fields, and launching. Reuse, patch and warnings shown are exactly the preview's; it predicts nothing.
- * @interface openRerun(parent, from?, mode) → form state { request, preview, errors, launching }; set(field, value); launch() → new run id.
+ * @interface openRerun(parent, from?, mode) → form state { request, preview, errors, launching }; set(field, value); canLaunch (only when the preview answers the current form); launch() → new run id.
  * @dependsOn ui-api-client, ui-api-contract, rerun-preview-result, validation-error
  * @rejected Working out reuse in the browser from the node order (the mockup's stopgap): it is wrong for patch and misses fingerprint warnings, and r17 forbids it.
  * @invariant The preview shown is the answer to the latest request only; an older answer arriving late is dropped.
@@ -125,6 +125,8 @@ export class RerunForm {
   private readonly errorState = signal<FieldErrors>(NO_ERRORS);
   private readonly launchingState = signal(false);
   private readonly triedState = signal(false);
+  /** The draft the shown preview (or its errors) answers; a newer draft makes it stale. */
+  private readonly answeredState = signal<RerunDraft | undefined>(undefined);
   private sequence = 0;
 
   constructor(
@@ -151,6 +153,16 @@ export class RerunForm {
 
   public get launching(): ReadonlySignal<boolean> {
     return this.launchingState;
+  }
+
+  /**
+   * Whether Launch may be pressed: not while starting, and only once the preview answers the form as
+   * it is now, so what launches is what the preview showed. A patch without extra context may be
+   * pressed, so the user learns why there is no preview.
+   */
+  public get canLaunch(): boolean {
+    const draft = this.draftState.value;
+    return !this.launchingState.value && (this.answeredState.value === draft || extraContextProblem(draft) !== undefined);
   }
 
   /** The patch rule's message once the user tried to launch without extra context. */
@@ -238,9 +250,11 @@ export class RerunForm {
       if (sequence === this.sequence) {
         this.errorState.value = NO_ERRORS;
         this.previewState.value = { kind: 'ready', preview };
+        this.answeredState.value = draft;
       }
     } catch (error) {
       if (sequence === this.sequence) {
+        this.answeredState.value = draft;
         this.errorState.value = this.toErrors(error);
         this.previewState.value = error instanceof ApiFailure && error.status === 422 ? { kind: 'invalid' } : { kind: 'error', message: error instanceof Error ? error.message : String(error) };
       }

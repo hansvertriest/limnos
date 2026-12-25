@@ -114,6 +114,29 @@ describe('rerun-form preview', () => {
     expect(state.kind === 'ready' ? state.preview.from : state.kind).toBe('build:02');
   });
 
+  it('keeps Launch disabled until the preview answers the form as it is now', async () => {
+    const gateway = new FakeGateway();
+    const form = new RerunForm(gateway, 'r1', initialDraft('plan'));
+    expect(form.canLaunch).toBe(false);
+    form.refresh();
+    gateway.asked[0]?.settle(preview('plan'));
+    await vi.runAllTimersAsync();
+    expect(form.canLaunch).toBe(true);
+    form.set('from', 'build:02');
+    expect(form.canLaunch).toBe(false);
+    vi.advanceTimersByTime(PREVIEW_DELAY_MS);
+    expect(form.preview.value.kind).toBe('loading');
+    expect(form.canLaunch).toBe(false);
+    gateway.asked[1]?.settle(preview('build:02'));
+    await vi.runAllTimersAsync();
+    expect(form.canLaunch).toBe(true);
+  });
+
+  it('lets a patch without extra context be pressed, so the user learns why', () => {
+    const form = new RerunForm(new FakeGateway(), 'r1', initialDraft('plan', 'patch'));
+    expect(form.canLaunch).toBe(true);
+  });
+
   it('shows 422s of the preview on their fields', async () => {
     const gateway = new FakeGateway();
     const form = new RerunForm(gateway, 'r1', initialDraft('plan'));
