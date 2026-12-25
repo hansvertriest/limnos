@@ -151,7 +151,7 @@ function patchSections(invocation: AgentInvocation): string[] {
     const where = patch.conflicts.map(conflict => `${conflict.repo}: ${conflict.files.join(', ')}`).join('; ');
     lines.push(
       '## Replay conflict',
-      `Replaying your previous commits onto the new base conflicted in ${where}. Resolve these conflicts first, keeping the intent of both sides, then apply the context. Don't commit or run git cherry-pick/merge yourself: limnos commits your work.`,
+      `Replaying your previous commits onto the new base conflicted in ${where}. Resolve these conflicts first, keeping the intent of both sides, then apply the context. A conflicted file without markers (binary, or deleted on one side) stays unresolved until you change it, or run \`git add\` or \`git rm\` on it to keep it as it is. Don't commit or run git cherry-pick/merge yourself: limnos commits your work.`,
       '',
     );
   }

@@ -228,7 +228,9 @@ the parent's nodes before the point and runs again from there.
     lost. An agent step gets the conflict: its task message lists the repo, the conflicted files and the
     replayed commits, and it must resolve the markers. Its commit concludes the replay (one commit
     with the replayed range and its own work, the message naming the replayed commits) and is
-    refused, failing the node, while a file is still unmerged or holds conflict markers; the node
+    refused, failing the node, while a file holds conflict markers or is still unmerged and
+    untouched since the conflict (a binary or modify/delete conflict has no markers: the agent
+    changes the file, or runs `git add`/`git rm` on it to keep it as it is); the node
     records the `resolvedConflicts`. A command step can't resolve a conflict: it fails, with the
     repo's head restored. A pending replay is committed even under `git: { commit: none }`.
 - **Extra context**: `--context-text "<text>"` and `--context-file <path>` (both repeatable; a file

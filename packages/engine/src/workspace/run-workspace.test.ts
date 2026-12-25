@@ -330,6 +330,54 @@ describe('RunWorkspace', () => {
       expect(git(ws('a'), 'log', '-1', '--format=%B')).toContain('Replays');
     });
 
+    /** A parent range in repo a that changes `bin` (binary) and `m.txt` and renames `r.txt`; the new base changes `bin` and deletes the other two. */
+    async function binaryAndDeleteConflict(): Promise<{ range: { from: string; to: string }; start: string }> {
+      await workspace.prepare();
+      const a = ws('a');
+      await writeFile(join(a, 'bin'), Buffer.from([0, 1, 2]));
+      await writeFile(join(a, 'm.txt'), 'm\n');
+      await writeFile(join(a, 'r.txt'), 'r\n');
+      await workspace.commitStep({ step: 'base' }, 'auto');
+      const from = git(a, 'rev-parse', 'HEAD');
+      git(a, 'checkout', '--quiet', '-b', 'parent');
+      await writeFile(join(a, 'bin'), Buffer.from([0, 9, 9]));
+      await writeFile(join(a, 'm.txt'), 'm parent\n');
+      git(a, 'mv', 'r.txt', 'renamed.txt');
+      git(a, 'add', '--all');
+      git(a, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '--quiet', '-m', 'parent');
+      const to = git(a, 'rev-parse', 'HEAD');
+      git(a, 'checkout', '--quiet', 'limnos/r1/run');
+      await writeFile(join(a, 'bin'), Buffer.from([0, 5, 5]));
+      git(a, 'rm', '--quiet', 'm.txt', 'r.txt');
+      await workspace.commitStep({ step: 'before' }, 'auto');
+      return { range: { from, to }, start: git(a, 'rev-parse', 'HEAD') };
+    }
+
+    it('hands binary, modify/delete and rename/delete conflicts over as conflicts, and refuses them untouched', async () => {
+      const { range, start } = await binaryAndDeleteConflict();
+      const outcome = await workspace.replay(node, { a: range });
+      expect(outcome.conflicts).toMatchObject([{ repo: 'a', files: ['bin', 'm.txt', 'renamed.txt'] }]);
+      expect(git(ws('a'), 'rev-parse', 'HEAD')).toBe(start);
+      expect(await workspace.commitStep(node, 'auto')).toEqual({ ok: false, error: 'the replay conflict is not resolved: a (bin, m.txt, renamed.txt)' });
+      // Resolving only the binary file by writing it is not enough while the others stay as the conflict left them.
+      await writeFile(join(ws('a'), 'bin'), Buffer.from([0, 5, 9]));
+      expect(await workspace.commitStep(node, 'auto')).toEqual({ ok: false, error: 'the replay conflict is not resolved: a (m.txt, renamed.txt)' });
+    });
+
+    it('commits binary and delete conflicts the agent resolved: written, `git add`ed or `git rm`ed', async () => {
+      const { range, start } = await binaryAndDeleteConflict();
+      await workspace.replay(node, { a: range });
+      await writeFile(join(ws('a'), 'bin'), Buffer.from([0, 5, 9]));
+      git(ws('a'), 'add', 'm.txt');
+      git(ws('a'), 'rm', '--quiet', 'renamed.txt');
+      const done = await workspace.commitStep(node, 'auto');
+      expect(done.ok).toBe(true);
+      expect(git(ws('a'), 'rev-parse', 'HEAD^')).toBe(start);
+      expect(git(ws('a'), 'show', 'HEAD:m.txt')).toBe('m parent');
+      expect(git(ws('a'), 'ls-tree', '--name-only', 'HEAD')).not.toContain('renamed.txt');
+      expect(git(ws('a'), 'status', '--porcelain')).toBe('');
+    });
+
     it('aborts a replay: every repo back on its head from before it', async () => {
       const range = await parentRange('parent\n');
       await workspace.prepare();

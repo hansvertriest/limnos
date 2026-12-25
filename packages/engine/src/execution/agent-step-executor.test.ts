@@ -129,7 +129,7 @@ describe('taskMessage', () => {
     const conflicted = taskMessage(invocation({ patch: { ...patch, conflicts: [{ repo: 'a', files: ['x.ts', 'y.ts'], commits: ['c1'] }] } }));
     expect(conflicted.startsWith([
       '## Replay conflict',
-      'Replaying your previous commits onto the new base conflicted in a: x.ts, y.ts. Resolve these conflicts first, keeping the intent of both sides, then apply the context. Don\'t commit or run git cherry-pick/merge yourself: limnos commits your work.',
+      'Replaying your previous commits onto the new base conflicted in a: x.ts, y.ts. Resolve these conflicts first, keeping the intent of both sides, then apply the context. A conflicted file without markers (binary, or deleted on one side) stays unresolved until you change it, or run `git add` or `git rm` on it to keep it as it is. Don\'t commit or run git cherry-pick/merge yourself: limnos commits your work.',
       '',
       '## Patch',
     ].join('\n'))).toBe(true);

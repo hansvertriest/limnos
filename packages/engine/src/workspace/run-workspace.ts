@@ -56,6 +56,8 @@ interface PendingReplay {
   readonly replayed: Readonly<Record<string, readonly string[]>>;
   /** Repos left with an uncommitted squashed apply, with the files that conflicted (maybe none). */
   readonly squashed: ReadonlyMap<string, readonly string[]>;
+  /** Per squashed repo with conflicts, each conflicted file's worktree state as the conflict left it. */
+  readonly leftAt: ReadonlyMap<string, ReadonlyMap<string, string>>;
 }
 
 /** The branch a repo's worktree is on; `slice` is set when it is a slice branch. */
@@ -283,8 +285,9 @@ export class RunWorkspace {
     const before = new Map<string, string>();
     const replayed: Record<string, readonly string[]> = {};
     const squashed = new Map<string, readonly string[]>();
+    const leftAt = new Map<string, ReadonlyMap<string, string>>();
     const events: { repo: string; branch: string; commits: readonly string[]; tip?: string; conflicted?: readonly string[] }[] = [];
-    this.pending = { path, before, replayed, squashed };
+    this.pending = { path, before, replayed, squashed, leftAt };
     try {
       for (const binding of this.bindings) {
         const range = ranges[binding.name];
@@ -316,6 +319,9 @@ export class RunWorkspace {
           await git.resetHard(start);
           const files = await git.applyRange(range.from, range.to);
           squashed.set(binding.name, files);
+          if (files.length > 0) {
+            leftAt.set(binding.name, await git.worktreeStates(files));
+          }
           events.push({ repo: binding.name, branch: head.branch, commits, ...files.length > 0 ? { conflicted: files } : {} });
           continue;
         }
@@ -419,7 +425,11 @@ export class RunWorkspace {
     return { ok: true, commits: { ...replayedTips, ...Object.fromEntries(commits.map(({ repo, sha }) => [repo, sha])) } };
   }
 
-  /** `repo (file, file)` for every squashed repo whose conflicted files still hold conflict markers (or stay unmerged). */
+  /**
+   * `repo (file, file)` for every squashed repo whose conflicted files still hold conflict markers,
+   * or stay unmerged and untouched since the conflict (a binary or modify/delete conflict has no
+   * markers). A resolved repo's files are staged, ready for the commit.
+   */
   private async unresolved(pending: PendingReplay): Promise<string[]> {
     const left: string[] = [];
     for (const [repo, files] of pending.squashed) {
@@ -427,13 +437,14 @@ export class RunWorkspace {
       if (binding === undefined) {
         continue;
       }
-      // The agent edits the files and need not stage them: staging marks them resolved, so only markers count.
+      // The agent need not `git add` a file it edited; one it left as the conflict did stays unresolved.
       const git = this.git(binding.worktree);
-      await git.stage(files);
-      const paths = await git.unresolvedPaths(files);
+      const paths = await git.unresolvedPaths(files, pending.leftAt.get(repo));
       if (paths.length > 0) {
         left.push(`${repo} (${paths.join(', ')})`);
+        continue;
       }
+      await git.stage(files);
     }
     return left;
   }

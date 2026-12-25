@@ -2,10 +2,11 @@
  * @mechanic git-client
  * @responsibility Run git operations on one repository.
  * @hides An Adapter over the git CLI (child_process). Hides commands, output parsing and git errors.
- * @interface topLevel, commonDir, resolveCommit, addWorktree (on a new branch, or detached), createBranch, checkout, changedFiles, commitAll(message) → sha, branchSha, headSha, currentBranch, isAncestor, removeWorktree, pruneWorktrees, deleteBranch, commitsBetween, cherryPick(sha) → new sha or the conflicted paths, abortCherryPick, applyRange (three-way, uncommitted) → the conflicted paths, unresolvedPaths, stage, resetHard, fastForward.
+ * @interface topLevel, commonDir, resolveCommit, addWorktree (on a new branch, or detached), createBranch, checkout, changedFiles, commitAll(message) → sha, branchSha, headSha, currentBranch, isAncestor, removeWorktree, pruneWorktrees, deleteBranch, commitsBetween, cherryPick(sha) → new sha or the conflicted paths, abortCherryPick, applyRange (three-way, uncommitted) → the conflicted paths, worktreeStates, unresolvedPaths(candidates, states left by the conflict), stage, resetHard, fastForward.
  * @rejected A JS git library: weaker worktree support than the real CLI. Also rejected: shelling out to git wherever needed, which leaves git output parsing in five places.
  */
 import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { readFile, realpath } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 
@@ -54,10 +55,17 @@ export interface GitClient {
    */
   applyRange(from: string, to: string): Promise<string[]>;
   /**
-   * The paths that are still unmerged in the index, plus those of `candidates` that still hold a
-   * conflict marker line.
+   * A fingerprint of each path's worktree state (its content, or absent), to tell later whether a
+   * conflicted file was touched since.
    */
-  unresolvedPaths(candidates?: readonly string[]): Promise<string[]>;
+  worktreeStates(paths: readonly string[]): Promise<ReadonlyMap<string, string>>;
+  /**
+   * The paths of `candidates` that still hold a conflict marker line, plus the paths still unmerged
+   * in the index. With `leftAt` (the worktree states right after the conflict), an unmerged path
+   * counts only while its worktree state is unchanged: one edited without `git add` is taken as
+   * resolved, while an untouched binary or modify/delete conflict is not.
+   */
+  unresolvedPaths(candidates?: readonly string[], leftAt?: ReadonlyMap<string, string>): Promise<string[]>;
   /** Stages these paths as they are in the worktree (a deleted one as deleted), which marks them resolved. */
   stage(paths: readonly string[]): Promise<void>;
   /** Moves HEAD (and its branch) to `sha`, discarding changes to tracked files. */
@@ -73,6 +81,9 @@ export type CherryPickResult =
 
 /** A line git writes into a file with a conflict (`<<<<<<< `, `=======`, `>>>>>>> `). */
 const CONFLICT_MARKER = /^(<{7}|>{7})( |$)|^={7}$/m;
+
+/** The worktree state of a path that doesn't exist. */
+const ABSENT = 'absent';
 
 /** Opens a git client on a folder (Factory). */
 export type GitClientFactory = (path: string) => GitClient;
@@ -195,9 +206,23 @@ export class GitCli implements GitClient {
     return [];
   }
 
-  public async unresolvedPaths(candidates: readonly string[] = []): Promise<string[]> {
-    const unresolved = new Set(await this.unmergedPaths());
-    for (const path of candidates) {
+  public async worktreeStates(paths: readonly string[]): Promise<ReadonlyMap<string, string>> {
+    const states = new Map<string, string>();
+    for (const path of paths) {
+      try {
+        states.set(path, createHash('sha256').update(await readFile(join(this.cwd, path))).digest('hex'));
+      } catch {
+        states.set(path, ABSENT);
+      }
+    }
+    return states;
+  }
+
+  public async unresolvedPaths(candidates: readonly string[] = [], leftAt?: ReadonlyMap<string, string>): Promise<string[]> {
+    const unmerged = await this.unmergedPaths();
+    const states = leftAt === undefined ? undefined : await this.worktreeStates(unmerged);
+    const unresolved = new Set(unmerged.filter(path => states === undefined || !leftAt?.has(path) || states.get(path) === leftAt.get(path)));
+    for (const path of [...candidates, ...unmerged]) {
       if (unresolved.has(path)) {
         continue;
       }
@@ -213,8 +238,16 @@ export class GitCli implements GitClient {
   }
 
   public async stage(paths: readonly string[]): Promise<void> {
-    if (paths.length > 0) {
-      await this.git(['add', '--all', '--', ...paths]);
+    if (paths.length === 0) {
+      return;
+    }
+    // A path already removed from both the worktree and the index (`git rm`) has nothing to stage,
+    // and naming it would fail the pathspec.
+    const indexed = new Set((await this.git(['ls-files', '-z', '--', ...paths])).split('\0'));
+    const present = await this.worktreeStates(paths);
+    const stageable = paths.filter(path => indexed.has(path) || present.get(path) !== ABSENT);
+    if (stageable.length > 0) {
+      await this.git(['add', '--all', '--', ...stageable]);
     }
   }
 
