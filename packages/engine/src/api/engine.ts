@@ -2,8 +2,8 @@
  * @mechanic engine-api
  * @responsibility Be the engine's whole public surface: one facade object plus the exported types.
  * @hides A Facade and composition root (Factory: `createEngine(config)`). Hides every internal class and how they're wired; nothing else is exported from the package except step-path-codec and the entity types.
- * @interface createEngine(engine-config) → Engine { loadPipeline(path) → pipeline | validation-error[]; startRun(run-request) → RunHandle | validation-error[]; rerun(rerun request, with mode and extra context) → RunHandle | validation-error[]; listRuns(filter) → summaries; getRun(id) → run + step-runs; getStep(id, step-path) → step-run; getNodes(id, step-path) → the step-runs at or under it; readOutput(id, step-path, name); readExtraContext(id) → its entries with their text; readTranscript(id, step-path); getRefs(id, repo?); subscribe(listener, filter) }. RunHandle { runId, subscribe(listener) (replays the run's events published before it subscribed), cancel(), done → run }. Request errors come back as validation errors before a run is created.
- * @dependsOn pipeline-loader, pipeline-validator, template-engine, input-binder, pipeline-runner, rerun-planner, step-runner, stack-runner, run-workspace, run-store, event-bus, event-journal, git-client, step-executor, agent-step-executor, command-step-executor, context-resolver, output-collector, fingerprinter, step-path-codec, engine-config, pipeline, run, step-run, refs, engine-event, validation-error, run-request, step-path, repo-binding, rerun-plan, extra-context
+ * @interface createEngine(engine-config) → Engine { loadPipeline(path) → pipeline | validation-error[]; startRun(run-request) → RunHandle | validation-error[]; rerun(rerun request, with mode and extra context) → RunHandle | validation-error[]; planRerun(rerun request) → rerun-preview-result | the same validation-error[]; listRuns(filter) → summaries; getRun(id) → run + step-runs; getStep(id, step-path) → step-run; getNodes(id, step-path) → the step-runs at or under it; readOutput(id, step-path, name); readExtraContext(id) → its entries with their text; readTranscript(id, step-path); getRefs(id, repo?); subscribe(listener, filter) }. RunHandle { runId, subscribe(listener) (replays the run's events published before it subscribed), cancel(), done → run }. Request errors come back as validation errors before a run is created.
+ * @dependsOn pipeline-loader, pipeline-validator, template-engine, input-binder, pipeline-runner, rerun-planner, step-runner, stack-runner, run-workspace, run-store, event-bus, event-journal, git-client, step-executor, agent-step-executor, command-step-executor, context-resolver, output-collector, fingerprinter, step-path-codec, engine-config, pipeline, run, step-run, refs, engine-event, validation-error, run-request, step-path, repo-binding, rerun-plan, extra-context, rerun-preview, rerun-preview-result
  * @rejected Exporting the classes for clients to compose: every client then depends on internals and can't survive a refactor.
  * @invariant Returns plain data or handles, never formatted text.
  * @invariant In-process only in v1; a server can wrap it later without changing it.
@@ -26,6 +26,9 @@ import { OutputCollector } from '../output/output-collector.js';
 import type { Pipeline } from '../pipeline/pipeline.js';
 import type { Refs, RepoRefs } from '../run/refs.js';
 import { RerunPlanner } from '../rerun/rerun-planner.js';
+import { RerunPreviewer } from '../rerun/rerun-preview.js';
+import type { CheckedRerun, ScratchRunnerFactory } from '../rerun/rerun-preview.js';
+import type { RerunPreview } from '../rerun/rerun-preview-result.js';
 import type { BoundInput } from '../store/run-store.js';
 import type { ExtraContextItem } from '../run/extra-context.js';
 import type { RerunRequest, RunRequest } from '../run/run-request.js';
@@ -42,7 +45,7 @@ import type { StepPath } from '../step-path/step-path.js';
 import { TemplateEngine } from '../template/template-engine.js';
 import { PipelineValidator } from '../validator/pipeline-validator.js';
 import { defaultRules } from '../validator/rules/default-rules.js';
-import type { ValidationError } from '../validation/validation-error.js';
+import type { Checked, ValidationError } from '../validation/validation-error.js';
 import { RunWorkspaceFactory } from '../workspace/run-workspace.js';
 
 /** The result of loading a pipeline: a valid pipeline, or every error found. */
@@ -53,6 +56,11 @@ export type LoadResult =
 /** The result of starting a run: a handle on the running run, or every request error. */
 export type StartResult =
   | { readonly ok: true; readonly handle: RunHandle }
+  | { readonly ok: false; readonly errors: readonly ValidationError[] };
+
+/** The result of previewing a rerun: what it would do, or every request error `rerun` would return. */
+export type PreviewResult =
+  | { readonly ok: true; readonly preview: RerunPreview }
   | { readonly ok: false; readonly errors: readonly ValidationError[] };
 
 /** A live run. */
@@ -86,6 +94,14 @@ export interface Engine {
    * agent steps that run again, after the parent's (inherited) entries.
    */
   rerun(request: RerunRequest): Promise<StartResult>;
+  /**
+   * What `rerun(request)` would do, without creating a run: per node its action (reuse, run, skip)
+   * and the warning of each reused node that changed, the branch tips restored per repo and the
+   * extra context. The warnings are exactly the ones the rerun gives: the reuse phase is walked by
+   * the real runner in a scratch folder with detached worktrees, removed afterwards. Nothing is
+   * left in the runs folder or in the repos. Request errors are the ones `rerun` returns.
+   */
+  planRerun(request: RerunRequest): Promise<PreviewResult>;
   /** Run summaries, newest first. */
   listRuns(filter?: RunFilter): Promise<RunSummary[]>;
   /** A run and the state of every node, or undefined if there is no such run. */
@@ -153,6 +169,8 @@ export class LiveRunHandle implements RunHandle {
 }
 
 class LimnosEngine implements Engine {
+  private readonly previewer: RerunPreviewer;
+
   constructor(
     private readonly loader: PipelineLoader,
     private readonly binder: InputBinder,
@@ -160,7 +178,10 @@ class LimnosEngine implements Engine {
     private readonly planner: RerunPlanner,
     private readonly store: RunStore,
     private readonly bus: EventBus,
-  ) {}
+    scratch: ScratchRunnerFactory,
+  ) {
+    this.previewer = new RerunPreviewer(request => this.checkRerun(request), scratch);
+  }
 
   public async loadPipeline(path: string): Promise<LoadResult> {
     const result = await this.loader.load(path);
@@ -193,6 +214,25 @@ class LimnosEngine implements Engine {
   }
 
   public async rerun(request: RerunRequest): Promise<StartResult> {
+    const checked = await this.checkRerun(request);
+    if (!checked.ok) {
+      return checked;
+    }
+    const { pipeline, bound, to, rerun } = checked.value;
+    return this.begin(() => this.runner.create(pipeline, bound, { ...to !== undefined ? { to } : {}, rerun }));
+  }
+
+  public async planRerun(request: RerunRequest): Promise<PreviewResult> {
+    try {
+      const previewed = await this.previewer.preview(request);
+      return previewed.ok ? { ok: true, preview: previewed.value } : previewed;
+    } catch (error) {
+      return { ok: false, errors: [{ code: 'run-setup-failed', path: '', message: `could not preview the rerun: ${error instanceof Error ? error.message : String(error)}` }] };
+    }
+  }
+
+  /** Plans and binds a rerun: every request check, shared by `rerun` and `planRerun` so both fail alike. */
+  private async checkRerun(request: RerunRequest): Promise<Checked<CheckedRerun>> {
     const planned = await this.planner.plan(request);
     if (!planned.ok) {
       return planned;
@@ -207,10 +247,10 @@ class LimnosEngine implements Engine {
       const origin = origins[name];
       return [name, input.type === 'file' && origin !== undefined ? { ...input, origin } : input];
     }));
-    return this.begin(() => this.runner.create(pipeline, { inputs: carried, repos: plan.repos }, {
-      ...request.to !== undefined ? { to: request.to } : {},
-      rerun: { plan, pipelineRoot, pipelineFile },
-    }));
+    return {
+      ok: true,
+      value: { pipeline, bound: { inputs: carried, repos: plan.repos }, ...request.to !== undefined ? { to: request.to } : {}, rerun: { plan, pipelineRoot, pipelineFile } },
+    };
   }
 
   /** Creates the run and starts it; a creation failure (the runner removed the folder) comes back as an error. */
@@ -304,7 +344,26 @@ export function createEngine(config: EngineConfig): Engine {
   const bus = new EventBus(now);
   const store = new RunStore(config.runsDir, now);
   const executors = new ExecutorRegistry({ agent: new AgentStepExecutor(), command: new CommandStepExecutor(), ...overrides.executors });
-  const steps = new StepRunner(executors, new ContextResolver(store), templates, new OutputCollector(store), new Fingerprinter(templates), store, bus, now);
-  const runner = new PipelineRunner(store, bus, new EventJournal(bus, store), new RunWorkspaceFactory(git, bus), steps, new StackRunner(steps, store, bus, now), config.projectRoot, now);
-  return new LimnosEngine(loader, new InputBinder(fileSystem, git, config.projectRoot), runner, new RerunPlanner(store, loader, config.projectRoot, fileSystem), store, bus);
+  /** The one wiring of a pipeline runner, for real runs and for a preview's scratch runs alike. */
+  const runnerOver = (runs: RunStore, events: EventBus, workspaces: RunWorkspaceFactory): PipelineRunner => {
+    const steps = new StepRunner(executors, new ContextResolver(runs), templates, new OutputCollector(runs), new Fingerprinter(templates), runs, events, now);
+    return new PipelineRunner(runs, events, new EventJournal(events, runs), workspaces, steps, new StackRunner(steps, runs, events, now), config.projectRoot, now);
+  };
+  const runner = runnerOver(store, bus, new RunWorkspaceFactory(git, bus));
+  // A preview's own store, bus and workspaces: its events never reach the engine's subscribers.
+  const scratch: ScratchRunnerFactory = async () => {
+    const scratchStore = await store.scratch();
+    const events = new EventBus(now);
+    const workspaces = new RunWorkspaceFactory(git, events, 'scratch');
+    return {
+      runner: runnerOver(scratchStore.store, events, workspaces),
+      store: scratchStore.store,
+      events,
+      dispose: async () => {
+        await workspaces.dispose();
+        await scratchStore.dispose();
+      },
+    };
+  };
+  return new LimnosEngine(loader, new InputBinder(fileSystem, git, config.projectRoot), runner, new RerunPlanner(store, loader, config.projectRoot, fileSystem), store, bus, scratch);
 }
