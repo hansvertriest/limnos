@@ -1,7 +1,7 @@
 /**
  * @mechanic progress-renderer
  * @responsibility Render a live run's events as terminal progress.
- * @hides An Observer on a RunHandle. Hides TTY colours, indentation by step-path, quiet/default/verbose levels (verbose streams command output and agent messages), reused nodes dimmed and changed-step warnings with their components, and the final line.
+ * @hides An Observer on a RunHandle. Hides TTY colours, indentation by step-path, quiet/default/verbose levels (verbose streams command output and agent messages), reused nodes dimmed and changed-step warnings with their components, and the final line; patched nodes marked, replayed commits per repo, and a replay conflict handed to the agent (repo, files).
  * @interface attach(RunHandle, level) → detach.
  * @dependsOn engine-api, engine-event, step-path-codec
  * @rejected Printing from inside the engine: rejected by the engine ↔ client contract.

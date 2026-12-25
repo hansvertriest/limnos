@@ -280,6 +280,28 @@ describe('limnos run and show with a foreach stack', () => {
     expect(unknown.out).toContain('no slice index 7 in a list of 2');
   });
 
+  it('rerun --patch: needs extra context, previews the replay, and show marks the patched nodes', async () => {
+    await copyFile(stackFixture, join(root, 'pipelines/stack-demo.yaml'));
+    const parent = /run (\S+)/.exec((await stackCli('run', 'pipelines/stack-demo.yaml', '--repo', 'a=a', '--repo', 'b=b')).out)?.[1] ?? '';
+    const bare = await stackCli('rerun', parent, '--from', 'build:02', '--patch');
+    expect(bare.code).toBe(EXIT_FAILED);
+    expect(bare.out).toContain('a patch needs extra context');
+
+    const dry = await stackCli('rerun', parent, '--from', 'build:02', '--patch', '--context-text', 'Name it better.', '--dry-run');
+    expect(dry.code).toBe(EXIT_OK);
+    expect(dry.out).toContain(`rerun preview of ${parent} from build:02  mode patch`);
+    expect(dry.out).toContain('      ~ build/02-api/implement  command  patch');
+    expect(dry.out).toMatch(/replay\n {2}\w+ {2}build\/02-api\/implement {2}1 commit: [0-9a-f]{7}/);
+
+    const rerun = await stackCli('rerun', parent, '--from', 'build:02', '--patch', '--context-text', 'Name it better.');
+    expect(rerun.code).toBe(EXIT_OK);
+    const id = /run (\S+)/.exec(rerun.out)?.[1] ?? '';
+    const show = await stackCli('show', id);
+    expect(show.out).toContain(`  rerun of ${parent} from build:02  mode patch`);
+    expect(show.out).toMatch(new RegExp(`build/02-api/implement {2}command {2}succeeded {2}patched from ${parent}`));
+    expect(show.out).toMatch(/ {10}replayed \w+ {2}[0-9a-f]{7}/);
+  });
+
   it('rerun --dry-run prints the preview, as text or JSON, and starts nothing', async () => {
     await copyFile(stackFixture, join(root, 'pipelines/stack-demo.yaml'));
     const parent = /run (\S+)/.exec((await stackCli('run', 'pipelines/stack-demo.yaml', '--repo', 'a=a', '--repo', 'b=b')).out)?.[1] ?? '';

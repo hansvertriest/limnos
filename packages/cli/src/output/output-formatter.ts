@@ -1,9 +1,9 @@
 /**
  * @mechanic output-formatter
  * @responsibility Render the engine's returned data for the terminal or as JSON.
- * @hides Strategy: a text formatter and a JSON formatter (`--json`). Hides tables, the step/slice tree, durations and cost formatting, validation errors with their YAML paths, a run's mode and extra context (in `show`, and marked in `list`), and a rerun preview (`rerun --dry-run`).
- * @interface format(validation-errors | run summaries | run + step-runs | refs | output) → string.
- * @dependsOn engine-api, pipeline, validation-error, run, step-run, refs, step-path-codec, progress-renderer
+ * @hides Strategy: a text formatter and a JSON formatter (`--json`). Hides tables, the step/slice tree, durations and cost formatting, validation errors with their YAML paths, a run's mode and extra context (in `show`, and marked in `list`), a patched marker on nodes with the commits they replayed and the conflicts they resolved, and a rerun preview (`rerun --dry-run`: per node reuse / run / patch / fresh / skip, the restore tips, the commits a patch replays, warnings).
+ * @interface format(validation-errors | run summaries | run + step-runs | refs | output | rerun-preview-result) → string.
+ * @dependsOn engine-api, pipeline, validation-error, run, step-run, refs, step-path-codec, progress-renderer, rerun-preview-result
  * @rejected Formatting inside each command: list and show would format runs differently and --json would be re-implemented five times.
  */
 import { relative } from 'node:path';
@@ -211,9 +211,18 @@ export class TextFormatter implements OutputFormatter {
       ...agentFacts(step),
     ].filter(fact => fact !== undefined);
     const status = step.status === 'reused' && step.reusedFrom !== undefined ? `reused from ${step.reusedFrom}` : step.status;
-    const lines = [`${indent}${MARK[step.status]} ${step.path}  ${step.kind}  ${status}${facts.length > 0 ? `  ${facts.join('  ')}` : ''}`];
+    const patched = step.patchedFrom !== undefined ? `  patched from ${step.patchedFrom}` : '';
+    const lines = [`${indent}${MARK[step.status]} ${step.path}  ${step.kind}  ${status}${patched}${facts.length > 0 ? `  ${facts.join('  ')}` : ''}`];
     if (step.error !== undefined) {
       lines.push(`${indent}    error: ${step.error}`);
+    }
+    for (const [name, commits] of Object.entries(step.replayed ?? {}).filter(([name]) => repo === undefined || name === repo)) {
+      if (commits.length > 0) {
+        lines.push(`${indent}    replayed ${name}  ${commits.map(short).join(' ')}`);
+      }
+    }
+    for (const conflict of (step.resolvedConflicts ?? []).filter(c => repo === undefined || c.repo === repo)) {
+      lines.push(`${indent}    resolved conflict ${conflict.repo}  ${conflict.files.join(', ')}`);
     }
     for (const [name, path] of Object.entries(step.outputs)) {
       lines.push(`${indent}    output ${name}  ${this.path(path)}`);

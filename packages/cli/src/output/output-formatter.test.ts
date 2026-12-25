@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { StepRun } from '@limnos/engine';
+import type { RerunPreview, StepRun } from '@limnos/engine';
 import { TextFormatter } from './output-formatter.js';
 
 const agent: StepRun = {
@@ -53,5 +53,37 @@ describe('TextFormatter', () => {
       '      - build/03-ui/implement  command  skipped',
     ].join('\n'));
     expect(text).toContain('    01-model  limnos/r1/01-model @ bbbbbbb\n    02-api  limnos/r1/02-api @ ccccccc');
+  });
+
+  it('marks a patched node with its parent, the commits it replayed and the conflicts it resolved', () => {
+    const patched: StepRun = {
+      ...agent, path: 'build/02-api/implement', patchedFrom: 'r0', replayed: { a: ['1111111aaaa', '2222222bbbb'], b: [] }, resolvedConflicts: [{ repo: 'a', files: ['api.ts', 'model.ts'] }],
+    };
+    const lines = formatter.step(patched, []).split('\n');
+    expect(lines[0]).toBe('      ✓ build/02-api/implement  agent  succeeded  patched from r0  4.2s  $0.0123  3 turns');
+    expect(lines).toContain('          replayed a  1111111 2222222');
+    expect(lines).toContain('          resolved conflict a  api.ts, model.ts');
+    expect(lines.some(line => line.includes('replayed b'))).toBe(false);
+  });
+
+  it('shows a patch preview: patch and fresh actions and the commits to replay per repo', () => {
+    const preview: RerunPreview = {
+      parent: 'r0', mode: 'patch', from: 'build:02', pipeline: { name: 'p', file: '/project/p.yaml', snapshot: false },
+      nodes: [
+        { path: 'build', kind: 'stack', action: 'patch' },
+        { path: 'build/02-api/implement', kind: 'agent', action: 'patch' },
+        { path: 'build/03-new/implement', kind: 'agent', action: 'fresh' },
+      ],
+      restore: { a: { sha: 'aaaaaaaaaa', slices: [] } },
+      replay: { a: [{ path: 'build/02-api/implement', commits: ['1111111aaaa'] }] },
+      extraContext: [{ kind: 'text', note: 'rename' }],
+      warnings: [],
+    };
+    const text = formatter.rerunPreview(preview);
+    expect(text).toContain('mode patch');
+    expect(text).toContain('      ~ build/02-api/implement  agent  patch');
+    expect(text).toContain('      + build/03-new/implement  agent  fresh');
+    expect(text).toContain('replay\n  a  build/02-api/implement  1 commit: 1111111');
+    expect(formatter.rerunPreview({ ...preview, replay: {} })).toContain('replay\n  no commits to replay');
   });
 });

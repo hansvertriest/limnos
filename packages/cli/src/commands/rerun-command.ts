@@ -7,11 +7,12 @@ import type { ProgressLevel } from '../output/progress-renderer.js';
 /**
  * `limnos rerun <run-id> --from <step>[:<slice>]`: a new run that reuses its parent up to the point.
  * `--context-text` and `--context-file` (repeatable) add extra context for the agent steps that run again.
+ * `--patch` reruns in patch mode: each node from the point starts from its parent result (it needs extra context).
  * `--dry-run` only shows what the rerun would do (engine.planRerun, rule r17) and starts nothing.
  */
 export class RerunCommand implements Command {
   public readonly name = 'rerun';
-  public readonly usage = 'rerun <run-id> --from <step>[:<slice>] [--snapshot | --pipeline <path>] [--input k=v]... [--context-text <text>]... [--context-file <path>]... [--to <step>] [--dry-run [--json]] [--quiet|--verbose]';
+  public readonly usage = 'rerun <run-id> --from <step>[:<slice>] [--snapshot | --pipeline <path>] [--input k=v]... [--context-text <text>]... [--context-file <path>]... [--to <step>] [--patch] [--dry-run [--json]] [--quiet|--verbose]';
   public readonly summary = 'Rerun from a step or slice as a new run; exit 1 if it fails';
   public readonly options = {
     from: { type: 'string' },
@@ -21,6 +22,7 @@ export class RerunCommand implements Command {
     'context-text': { type: 'string', multiple: true },
     'context-file': { type: 'string', multiple: true },
     to: { type: 'string' },
+    patch: { type: 'boolean' },
     'dry-run': { type: 'boolean' },
     json: { type: 'boolean' },
     quiet: { type: 'boolean', short: 'q' },
@@ -60,6 +62,7 @@ export class RerunCommand implements Command {
       inputs: inputs.pairs,
       ...texts.length > 0 || files.length > 0 ? { extraContext: { texts, files } } : {},
       ...typeof to === 'string' ? { to } : {},
+      ...args.values['patch'] === true ? { mode: 'patch' as const } : {},
     };
     if (args.values['dry-run'] === true) {
       const planned = await engine.planRerun(request);
