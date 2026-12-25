@@ -1,8 +1,8 @@
 /**
  * @mechanic pipeline-runner
  * @responsibility Own a run from creation to its final status: walk the steps in order, stop on failure, stop after `to`, stop when cancelled, and skip reused nodes.
- * @hides A service. Hides run creation (store, snapshot, workspace, journal), dispatching each top-level step to step-runner or stack-runner, applying a rerun plan (record parent, from, mode and extra context, snapshot from the right root, restore branches, reuse the nodes before the point and collect their warnings), putting the extra context into the execution scope only for nodes that run again, the growing execution scope, run status transitions, skipped nodes and totals (reused nodes cost nothing).
- * @interface create(pipeline, bound request, { to, rerun? }) → a prepared run (run id) whose execute(abort signal?) walks it and resolves to the final run; an aborted signal stops the current step and fails the run as cancelled. Creation and execution are split so a client can subscribe before the first event.
+ * @hides A service. Hides run creation (store, snapshot, workspace, journal), dispatching each top-level step to step-runner or stack-runner, applying a rerun plan (record parent, from, mode and extra context, snapshot from the right root, restore branches, reuse the nodes before the point and collect their warnings), putting the extra context into the execution scope only for nodes that run again, a dry mode for rerun previews (walk only the reuse phase, in the scratch store and workspace it was built with, and stop before the first node that would execute), the growing execution scope, run status transitions, skipped nodes and totals (reused nodes cost nothing).
+ * @interface create(pipeline, bound request, { to, rerun?, dry? }) → a prepared run (run id) whose execute(abort signal?) walks it and resolves to the final run; an aborted signal stops the current step and fails the run as cancelled. Creation and execution are split so a client can subscribe before the first event.
  * @dependsOn step-runner, stack-runner, run-workspace, run-store, event-bus, event-journal, execution-scope, run, input-binder, step-path-codec, rerun-plan, pipeline, repo-binding, step-run
  * @rejected Making reruns a separate runner: two walkers that drift. A rerun is a normal run with a plan of reused nodes.
  */
@@ -27,6 +27,12 @@ export interface RunOptions {
   readonly to?: string;
   /** Makes the run a rerun. */
   readonly rerun?: RerunOptions;
+  /**
+   * A dry walk (a rerun preview, run in a scratch store and workspace): only the reuse phase is
+   * walked, and it stops before the first node that would execute. Nodes after that stay pending,
+   * the run stays `running`, and a failure is thrown instead of recorded.
+   */
+  readonly dry?: boolean;
 }
 
 export interface RerunOptions {
@@ -43,7 +49,8 @@ export interface PreparedRun {
   /**
    * Walks the run and resolves to its final record; never rejects for a failed step. When `signal`
    * aborts, the current step is stopped and fails as cancelled, the rest is skipped and the run
-   * fails with {@link RUN_CANCELLED_ERROR}.
+   * fails with {@link RUN_CANCELLED_ERROR}. A dry run (`dry`) instead resolves to the run as it
+   * stands after the reuse phase and rejects on any failure.
    */
   execute(signal?: AbortSignal): Promise<Run>;
 }
@@ -128,10 +135,14 @@ export class PipelineRunner {
       });
       const plan = options.rerun?.plan;
       const reused = plan !== undefined ? { parent: plan.parent.id, nodes: plan.reused } : undefined;
+      const dry = options.dry === true;
       let failure: { error: string; path?: string } | undefined;
       try {
         await workspace.prepare(plan?.restore);
       } catch (error) {
+        if (dry) {
+          throw error;
+        }
         failure = { error: `could not prepare the workspace: ${message(error)}` };
       }
       let scope: ExecutionScope = { runId, workspace: workspace.path, repos: run.repos, inputs: run.inputs, outputs: {}, outputDir: '' };
@@ -149,9 +160,14 @@ export class PipelineRunner {
         }
         const cancel = signal !== undefined ? { signal } : {};
         const parentNode = reused?.nodes.get(step.id);
+        // A dry walk stops before the first node that would execute; a stack that runs again first reuses its slices before the point.
+        const stops = dry && parentNode === undefined;
+        if (stops && step.kind !== 'stack') {
+          break;
+        }
         let result: { stepRun: StepRun; outputs: NodeOutputs; warnings: readonly string[] };
         if (step.kind === 'stack') {
-          result = await this.stacks.run({ stack: step, scope: again(scope), workspace, pipeline, order: next, ...reused !== undefined ? { reused } : {}, ...cancel });
+          result = await this.stacks.run({ stack: step, scope: again(scope), workspace, pipeline, order: next, ...reused !== undefined ? { reused } : {}, ...stops ? { dry: true } : {}, ...cancel });
         } else if (reused !== undefined && parentNode !== undefined) {
           const { stepRun, warning } = await this.steps.reuse({ step, node: { step: step.id }, scope, workspace, pipeline, order: next }, parentNode, reused.parent);
           result = { stepRun, outputs: stepRun.outputs, warnings: warning !== undefined ? [warning] : [] };
@@ -164,6 +180,9 @@ export class PipelineRunner {
           run = { ...run, warnings: [...run.warnings, ...result.warnings] };
           await this.store.writeRun(run);
         }
+        if (stops) {
+          break;
+        }
         run = addTotals(run, stepRun);
         if (stepRun.status !== 'succeeded' && stepRun.status !== 'reused') {
           failure = { error: cancelled(signal) ? RUN_CANCELLED_ERROR : stepRun.error ?? 'the step failed', path: stepRun.path };
@@ -174,11 +193,17 @@ export class PipelineRunner {
           break;
         }
       }
+      if (dry) {
+        return run;
+      }
       for (const stepRun of pending.slice(next)) {
         await this.store.writeStepRun(runId, { ...stepRun, status: 'skipped' });
       }
       return await this.finish(run, started, failure);
     } catch (error) {
+      if (options.dry === true) {
+        throw error;
+      }
       return await this.finish(run, started, { error: cancelled(signal) ? RUN_CANCELLED_ERROR : message(error) });
     } finally {
       detach();

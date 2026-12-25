@@ -1,8 +1,8 @@
 /**
  * @mechanic stack-runner
  * @responsibility Run a stack node: expand `foreach` over the slice list and run its sub-steps once per slice, each slice on its own stacked branch.
- * @hides A service. Hides reading the validated slice list, slice keys, the sub-nodes' run order, which repos a slice applies to, opening the slice branch per repo, the slice's execution scope (slice, position, branch, the slice list and the earlier slices' outputs), restricting commits to the slice's repos, stopping at the first failed node (the rest are skipped), the stack's aggregated outputs (each output as the list across slices), and in a rerun reusing the slices before the point (their branches were restored, their nodes are copied through step-runner) or the whole stack when the point is after it.
- * @interface run({ stack, scope, workspace, pipeline, order, reused? }) → the stack's step-run, its aggregated outputs and the reuse warnings; the sub-nodes are recorded through run-store.
+ * @hides A service. Hides reading the validated slice list, slice keys, the sub-nodes' run order, which repos a slice applies to, opening the slice branch per repo, the slice's execution scope (slice, position, branch, the slice list and the earlier slices' outputs), restricting commits to the slice's repos, stopping at the first failed node (the rest are skipped), the stack's aggregated outputs (each output as the list across slices), and in a rerun reusing the slices before the point (their branches were restored, their nodes are copied through step-runner) or the whole stack when the point is after it; a dry mode for rerun previews that reuses the slices before the point and stops before the first slice that would run.
+ * @interface run({ stack, scope, workspace, pipeline, order, reused?, dry? }) → the stack's step-run, its aggregated outputs and the reuse warnings; the sub-nodes are recorded through run-store.
  * @dependsOn step-runner, run-workspace, run-store, step-path-codec, event-bus, execution-scope, slice, step-run, step-path, pipeline, pipeline-schema, step-definition, validation-error
  * @rejected A generic `foreach` in the pipeline runner: stacking branches per repo is not generic iteration, and mixing it in makes the runner own git.
  * @invariant Every state change is written through run-store before its event is published (r8).
@@ -41,6 +41,11 @@ export interface StackRequest {
   readonly reused?: ReusedNodes;
   /** Aborts when the run is cancelled; handed to every sub-step. */
   readonly signal?: AbortSignal;
+  /**
+   * A dry walk (a rerun preview): reuse the slices before the point, then stop before the first
+   * slice that would run. Nothing executes, no slice branch is opened, and the stack stays pending.
+   */
+  readonly dry?: boolean;
 }
 
 export interface StackResult {
@@ -81,6 +86,9 @@ export class StackRunner {
     const reusedStack = request.reused?.nodes.get(path);
     if (request.reused !== undefined && reusedStack !== undefined) {
       return this.reuseStack(request, request.reused, reusedStack);
+    }
+    if (request.dry === true) {
+      return this.dryRun(request, path);
     }
     const started = this.now();
     const running: StepRun = { path, kind: 'stack', status: 'running', order, startedAt: started.toISOString(), outputs: {}, commits: {} };
@@ -137,6 +145,30 @@ export class StackRunner {
       warnings.push(...outcome.warnings ?? []);
     }
     return { stepRun, outputs: aggregate(request.stack, previous), warnings };
+  }
+
+  /**
+   * The dry walk of a stack that runs again: its pending slice nodes are written, the slices whose
+   * nodes are all reused are reused (with their warnings), and it stops at the first other slice.
+   */
+  private async dryRun(request: StackRequest, path: string): Promise<StackResult> {
+    const pending: StepRun = { path, kind: 'stack', status: 'pending', order: request.order, outputs: {}, commits: {} };
+    const list = await this.sliceList(request);
+    if (!list.ok) {
+      return { stepRun: pending, outputs: {}, warnings: [] };
+    }
+    const previous: SliceOutcome['outputs'][] = [];
+    const warnings: string[] = [];
+    const reused = request.reused;
+    for (const job of await this.plan(request, list.slices)) {
+      if (reused === undefined || !job.nodes.every(node => reused.nodes.has(node.path))) {
+        break;
+      }
+      const outcome = await this.reuseSlice(request, reused, job, list.file, previous);
+      previous.push(outcome.outputs);
+      warnings.push(...outcome.warnings ?? []);
+    }
+    return { stepRun: pending, outputs: {}, warnings };
   }
 
   /** Reuses a slice before the rerun point: its branch was restored, and its nodes are copied from the parent. */
