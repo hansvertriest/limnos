@@ -1,16 +1,90 @@
 /**
  * @entity rerun-plan
- * @holds Internal. The decision for a rerun: parent run, the pipeline used (current files or the parent's snapshot), the start node, the nodes before it to reuse (the parent's state of each, by storage path), the branch tips to restore per repo, and the parent's repos; the mode and the bound extra context (the parent's entries, then this run's). Fingerprint warnings are not part of it: they need the new run's resolved context, so step-runner compares fingerprints as it reuses each node.
+ * @holds Internal. The decision for a rerun: parent run, the pipeline used (current files or the parent's snapshot), the start node, the nodes before it to reuse (the parent's state of each, by storage path), the branch tips to restore per repo, and the parent's repos; the mode and the bound extra context (the parent's entries, then this run's); and per node from the point its treatment (run, patch or fresh) and previous result (outputs, its own commit range per repo, fingerprint), keyed by step, slice id and sub-step, so a changed slice list still finds it. Fingerprint warnings are not part of it: they need the new run's resolved context, so step-runner compares fingerprints as it reuses each node.
  * @invariant The start node exists in both the parent and the pipeline used; a slice index exists in the reused slice list.
  * @invariant Every reused node succeeded in the parent (or was reused there).
- * @dependsOn run, step-run, step-path, refs, repo-binding, extra-context
+ * @invariant Only the planner decides a node's treatment (r12): in a reforge every node runs; in a patch a node with a succeeded parent result is patched, any other runs fresh.
+ * @dependsOn run, step-run, step-path, refs, repo-binding, extra-context, fingerprint
  */
+import type { Fingerprint } from '../fingerprint/fingerprint.js';
 import type { BoundExtraContext } from '../run/extra-context.js';
 import type { RepoSource } from '../run/repo-binding.js';
 import type { RestorePoint } from '../run/refs.js';
 import type { RerunMode, Run } from '../run/run.js';
 import type { StepRun } from '../run/step-run.js';
 import type { NodePath } from '../step-path/step-path.js';
+
+/** @entity rerun-plan */
+export type Treatment = 'run' | 'patch' | 'fresh';
+
+/**
+ * A node's own commits in one repo of the parent: `from` (exclusive, the head before the node) to
+ * `to` (its last commit).
+ * @entity rerun-plan
+ */
+export interface CommitRange {
+  readonly from: string;
+  readonly to: string;
+}
+
+/**
+ * What a node produced in the parent run, so a patch can start from it.
+ * @entity rerun-plan
+ */
+export interface PreviousResult {
+  /** The parent run, where the node's files are. */
+  readonly run: string;
+  /** The node's storage path in the parent (its slice index may differ now). */
+  readonly path: string;
+  /** Absolute output paths in the parent, by name. */
+  readonly outputs: Readonly<Record<string, string>>;
+  /** Its own commit range per repo it committed in. */
+  readonly commits: Readonly<Record<string, CommitRange>>;
+  readonly fingerprint?: Fingerprint;
+}
+
+/** @entity rerun-plan */
+export interface NodeTreatment {
+  readonly treatment: Treatment;
+  /** Set for a patched node. */
+  readonly previous?: PreviousResult;
+}
+
+/**
+ * The planner's treatment of every node from the point, as a lookup by step, slice id and
+ * sub-step, so a slice list that changed in a patch still finds a kept slice's previous result.
+ * @entity rerun-plan
+ */
+export class NodeTreatments {
+  constructor(
+    private readonly mode: RerunMode,
+    private readonly previous: ReadonlyMap<string, PreviousResult> = new Map(),
+    private readonly slices: ReadonlyMap<string, readonly string[]> = new Map(),
+  ) {}
+
+  /** The key of a node: `step`, `step/<slice id>` or `step/<slice id>/<sub-step>`. */
+  public static key(node: Pick<NodePath, 'step' | 'subStep'> & { readonly slice?: { readonly id: string } }): string {
+    return [node.step, ...node.slice !== undefined ? [node.slice.id] : [], ...node.subStep !== undefined ? [node.subStep] : []].join('/');
+  }
+
+  public of(node: Pick<NodePath, 'step' | 'subStep'> & { readonly slice?: { readonly id: string } }): NodeTreatment {
+    if (this.mode !== 'patch') {
+      return { treatment: 'run' };
+    }
+    const previous = this.previous.get(NodeTreatments.key(node));
+    return previous !== undefined ? { treatment: 'patch', previous } : { treatment: 'fresh' };
+  }
+
+  /** In a patch: the slice ids the parent ran for a stack, in its order. */
+  public parentSlices(stack: string): readonly string[] | undefined {
+    return this.mode === 'patch' ? this.slices.get(stack) : undefined;
+  }
+
+  /** Every previous result from the point, in the parent's run order. */
+  public previousResults(): readonly PreviousResult[] {
+    return [...this.previous.values()];
+  }
+}
 
 export interface RerunPlan {
   readonly parent: Run;
@@ -29,4 +103,6 @@ export interface RerunPlan {
   readonly mode: RerunMode;
   /** The parent's entries (inherited), then this run's new ones (no `addedBy` yet). */
   readonly extraContext: readonly BoundExtraContext[];
+  /** The treatment and previous result of each node from the point. */
+  readonly treatments: NodeTreatments;
 }

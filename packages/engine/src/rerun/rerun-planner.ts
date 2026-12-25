@@ -1,8 +1,8 @@
 /**
  * @mechanic rerun-planner
  * @responsibility Decide what a rerun reuses and where it starts.
- * @hides A service. Hides loading the parent, choosing current files vs the parent's snapshot, resolving `from` (step or step:slice) against both pipelines and the reused slice list, the structural checks (from exists in both, reused ids kept, parent reached the point, same repos), replaying the reused nodes' commits into the branch tips to restore, carrying the parent's input values with the overrides, the mode (only reforge is built so far), and binding the extra context (the parent's entries inherited, the new texts and files checked to exist inside the project; the new entries belong to the run being created). Fingerprints are compared later, by step-runner, as each node is reused.
- * @interface plan(rerun request) → the plan (with mode and extra context), the pipeline to use and the run's input values, or validation errors.
+ * @hides A service. Hides loading the parent, choosing current files vs the parent's snapshot, resolving `from` (step or step:slice) against both pipelines and the reused slice list, the structural checks (from exists in both, reused ids kept, parent reached the point, same repos), replaying the reused nodes' commits into the branch tips to restore, carrying the parent's input values with the overrides, the mode, the treatment of each node from the point (run in a reforge; in a patch, patch when the parent has a succeeded result for it, else fresh) with its previous result (outputs, its own commit range per repo derived from the recorded SHAs by walking the parent's branches, and fingerprint), keyed by slice id so a changed slice list still finds it, and binding the extra context (the parent's entries inherited, the new texts and files checked to exist inside the project; the new entries belong to the run being created; a patch must add at least one). Fingerprints are compared later, by step-runner, as each node is reused.
+ * @interface plan(rerun request) → the plan (with mode, extra context, treatments and previous results), the pipeline to use and the run's input values, or validation errors.
  * @dependsOn engine-config, extra-context, run-store, pipeline-loader, pipeline-schema, pipeline, step-path-codec, rerun-plan, run-request, run, step-run, refs, slice, validation-error, repo-binding, step-definition, step-path
  * @rejected Copying the parent run folder and deleting from the point on: it mutates history-shaped data by hand and can't compare fingerprints.
  */
@@ -21,7 +21,8 @@ import type { RunStore } from '../store/run-store.js';
 import { stepPathCodec } from '../step-path/step-path-codec.js';
 import type { NodePath } from '../step-path/step-path.js';
 import type { Checked, ValidationError, ValidationErrorCode } from '../validation/validation-error.js';
-import type { RerunPlan } from './rerun-plan.js';
+import { NodeTreatments } from './rerun-plan.js';
+import type { CommitRange, PreviousResult, RerunPlan } from './rerun-plan.js';
 
 /** The part of run-store the planner reads. */
 export type PlannerStore = Pick<RunStore, 'readRun' | 'readStepRuns' | 'readRefs' | 'readRunFile' | 'snapshotDir'>;
@@ -64,12 +65,12 @@ export class RerunPlanner {
     if (request.from.subStep !== undefined) {
       return fail('invalid-step-path', 'from', `\`${from}\`: rerun from a step or a slice (\`<step>[:<slice>]\`), not from a sub-step`);
     }
-    if (request.mode === 'patch') {
-      return fail('invalid-value', 'mode', 'patch mode is not available yet; rerun as a reforge (the default)');
-    }
     const extraContext = await this.bindExtraContext(request, parent);
     if (!extraContext.ok) {
       return extraContext;
+    }
+    if (request.mode === 'patch' && !extraContext.value.some(entry => entry.addedBy === undefined)) {
+      return fail('invalid-value', 'extraContext', 'a patch needs extra context: say what to change with a text or a file');
     }
     if (request.snapshot === true && request.pipeline !== undefined) {
       return fail('invalid-value', 'pipeline', '`snapshot` and `pipeline` exclude each other: the snapshot is the parent\'s pipeline');
@@ -144,16 +145,19 @@ export class RerunPlanner {
       inputs[name] = value;
       delete origins[name];
     }
+    const appliesTo = (slice: string): string[] => Object.keys(parent.repos).filter(repo => refs?.[repo]?.slices[slice] !== undefined);
+    const mode = request.mode ?? 'reforge';
     const plan: RerunPlan = {
       parent,
       from,
       start: start.value,
       reused: new Map(reused.map(node => [node.path, node])),
-      restore: restorePoint(parent, reused, slice => Object.keys(parent.repos).filter(repo => refs?.[repo]?.slices[slice] !== undefined)),
+      restore: new BranchWalk(parent, appliesTo).walk(reused).restorePoint(),
       repos: Object.values(parent.repos).map(({ name, path, base, baseSha }) => ({ name, path, base, baseSha })),
       snapshot: request.snapshot === true,
-      mode: request.mode ?? 'reforge',
+      mode,
       extraContext: extraContext.value,
+      treatments: mode === 'patch' ? treatments(parent, nodes, new Set(reused.map(node => node.path)), appliesTo) : new NodeTreatments(mode),
     };
     return { ok: true, value: { plan, pipeline, pipelineRoot, pipelineFile: request.snapshot === true ? parent.pipelineFile : pipeline.sourceFile, inputs, origins } };
   }
@@ -290,49 +294,108 @@ function checkReached(reused: readonly StepRun[], parentId: string): ValidationE
 }
 
 /**
- * Replays the reused nodes' commits from each repo's base commit: a top-level node moves the
- * repo's head, a slice opens its branch at the head in the repos it applied to, and its sub-nodes
- * move it. The result is each repo's run branch SHA and slice branches at the point.
+ * Walks a parent's nodes in run order and follows each repo's branches: a top-level node moves
+ * the repo's head, a slice opens its branch at the head in the repos it applied to, and its
+ * sub-nodes move it. It records the head each node started from, so a node's own commits are the
+ * range from there to its recorded SHA.
  */
-function restorePoint(parent: Run, reused: readonly StepRun[], appliesTo: (sliceKey: string) => string[]): RestorePoint {
-  const repos = new Map<string, { sha: string; slices: RestoredSlice[] }>(
-    Object.values(parent.repos).map(repo => [repo.name, { sha: repo.baseSha, slices: [] }]),
-  );
-  const opened = new Set<string>();
-  for (const node of reused) {
+class BranchWalk {
+  private readonly repos: Map<string, { sha: string; slices: RestoredSlice[] }>;
+  private readonly opened = new Set<string>();
+  private readonly ranges = new Map<string, Record<string, CommitRange>>();
+
+  constructor(parent: Run, private readonly appliesTo: (sliceKey: string) => string[]) {
+    this.repos = new Map(Object.values(parent.repos).map(repo => [repo.name, { sha: repo.baseSha, slices: [] }]));
+  }
+
+  public walk(nodes: readonly StepRun[]): this {
+    for (const node of nodes) {
+      const parsed = stepPathCodec.parseStorage(node.path);
+      if (!parsed.ok) {
+        continue;
+      }
+      const { step, slice } = parsed.value;
+      if (slice !== undefined) {
+        this.open(step, slice);
+      }
+      const range: Record<string, CommitRange> = {};
+      for (const [repo, sha] of Object.entries(node.commits)) {
+        const state = this.repos.get(repo);
+        if (state === undefined) {
+          continue;
+        }
+        const top = state.slices.at(-1);
+        const from = top?.sha ?? state.sha;
+        if (from !== sha) {
+          range[repo] = { from, to: sha };
+        }
+        if (top === undefined) {
+          state.sha = sha;
+        } else {
+          state.slices[state.slices.length - 1] = { ...top, sha };
+        }
+      }
+      this.ranges.set(node.path, range);
+    }
+    return this;
+  }
+
+  /** Each repo's run branch SHA and slice branches after the walked nodes. */
+  public restorePoint(): RestorePoint {
+    return Object.fromEntries([...this.repos].map(([name, state]): [string, RepoRestore] => [name, { sha: state.sha, slices: [...state.slices] }]));
+  }
+
+  /** A walked node's own commit range per repo it committed in. */
+  public rangesOf(path: string): Readonly<Record<string, CommitRange>> {
+    return this.ranges.get(path) ?? {};
+  }
+
+  private open(step: string, slice: NonNullable<NodePath['slice']>): void {
+    const key = stepPathCodec.sliceKey(slice);
+    if (this.opened.has(key)) {
+      return;
+    }
+    this.opened.add(key);
+    for (const repo of this.appliesTo(key)) {
+      const state = this.repos.get(repo);
+      state?.slices.push({ key, path: stepPathCodec.format({ step, slice }, 'storage'), sha: state.slices.at(-1)?.sha ?? state.sha });
+    }
+  }
+}
+
+/**
+ * A patch's treatments: every parent node from the point that succeeded (or was reused there)
+ * has a previous result, keyed by step, slice id and sub-step; the parent's slice ids per stack
+ * let stack-runner tell kept, new and dropped slices apart.
+ */
+function treatments(parent: Run, nodes: readonly StepRun[], reused: ReadonlySet<string>, appliesTo: (sliceKey: string) => string[]): NodeTreatments {
+  const walk = new BranchWalk(parent, appliesTo).walk(nodes);
+  const previous = new Map<string, PreviousResult>();
+  const slices = new Map<string, string[]>();
+  for (const node of nodes) {
     const parsed = stepPathCodec.parseStorage(node.path);
     if (!parsed.ok) {
       continue;
     }
     const { step, slice } = parsed.value;
     if (slice !== undefined) {
-      const key = stepPathCodec.sliceKey(slice);
-      if (!opened.has(key)) {
-        opened.add(key);
-        for (const repo of appliesTo(key)) {
-          const state = repos.get(repo);
-          state?.slices.push({ key, path: stepPathCodec.format({ step, slice }, 'storage'), sha: headSha(state) });
-        }
+      const ids = slices.get(step) ?? [];
+      if (!ids.includes(slice.id)) {
+        slices.set(step, [...ids, slice.id]);
       }
     }
-    for (const [repo, sha] of Object.entries(node.commits)) {
-      const state = repos.get(repo);
-      if (state === undefined) {
-        continue;
-      }
-      const top = state.slices.at(-1);
-      if (top === undefined) {
-        state.sha = sha;
-      } else {
-        state.slices[state.slices.length - 1] = { ...top, sha };
-      }
+    if (reused.has(node.path) || !REACHED.has(node.status)) {
+      continue;
     }
+    previous.set(NodeTreatments.key(parsed.value), {
+      run: parent.id,
+      path: node.path,
+      outputs: node.outputs,
+      commits: walk.rangesOf(node.path),
+      ...node.fingerprint !== undefined ? { fingerprint: node.fingerprint } : {},
+    });
   }
-  return Object.fromEntries([...repos].map(([name, state]): [string, RepoRestore] => [name, state]));
-}
-
-function headSha(state: { sha: string; slices: readonly RestoredSlice[] }): string {
-  return state.slices.at(-1)?.sha ?? state.sha;
+  return new NodeTreatments('patch', previous, slices);
 }
 
 function error(code: ValidationErrorCode, path: string, message: string): ValidationError {

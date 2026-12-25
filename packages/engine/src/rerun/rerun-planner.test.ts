@@ -276,11 +276,45 @@ describe('RerunPlanner: mode and extra context', () => {
     expect(result.ok && result.value.plan).toMatchObject({ mode: 'reforge', extraContext: [] });
   });
 
-  it('rejects patch mode for now', async () => {
+  it('rejects a patch without new extra context, inherited entries not counting', async () => {
     await parentRun();
-    expect(await codes({ mode: 'patch', extraContext: { texts: ['x'] } })).toEqual([
-      'invalid-value mode: patch mode is not available yet; rerun as a reforge (the default)',
+    const parent = await store.readRun(PARENT);
+    if (parent === undefined) {
+      throw new Error('no parent');
+    }
+    await store.writeRun({ ...parent, extraContext: [{ kind: 'text', addedBy: PARENT, note: 'old', path: '/runs/p/note.md' }] });
+    expect(await codes({ mode: 'patch' })).toEqual([
+      'invalid-value extraContext: a patch needs extra context: say what to change with a text or a file',
     ]);
+  });
+
+  it('gives a reforge only `run` treatments', async () => {
+    await parentRun();
+    const result = await plan({ from: { step: 'build', slice: { index: 2 } } });
+    const t = result.ok ? result.value.plan.treatments : undefined;
+    expect(t?.of({ step: 'build', slice: { id: 'api' }, subStep: 'implement' })).toEqual({ treatment: 'run' });
+    expect(t?.parentSlices('build')).toBeUndefined();
+  });
+
+  it('patches the nodes from the point with their own commit ranges, keyed by slice id; the rest run fresh', async () => {
+    await parentRun({ nodes: nodes => nodes.map(n => (n.path === 'build/03-ui/check' ? { ...n, status: 'failed' } : n)) });
+    const result = await plan({ mode: 'patch', from: { step: 'build', slice: { index: 2 } }, extraContext: { texts: ['use JWT'] } });
+    if (!result.ok) {
+      throw new Error(JSON.stringify(result.errors));
+    }
+    const t = result.value.plan.treatments;
+    expect(t.parentSlices('build')).toEqual(['model', 'api', 'ui']);
+    expect(t.of({ step: 'build', slice: { id: 'api' }, subStep: 'implement' })).toEqual({
+      treatment: 'patch',
+      previous: { run: PARENT, path: 'build/02-api/implement', outputs: {}, commits: { a: { from: 'a2', to: 'a3' }, b: { from: 'b0', to: 'b1' } } },
+    });
+    expect(t.of({ step: 'build', slice: { id: 'ui' }, subStep: 'implement' }).previous?.commits).toEqual({ b: { from: 'b1', to: 'b2' } });
+    expect(t.of({ step: 'report' }).previous?.commits).toEqual({ a: { from: 'a3', to: 'a4' } });
+    expect(t.of({ step: 'build', slice: { id: 'ui' }, subStep: 'check' })).toEqual({ treatment: 'fresh' });
+    expect(t.of({ step: 'build', slice: { id: 'new' }, subStep: 'implement' })).toEqual({ treatment: 'fresh' });
+    // Reused nodes have no treatment from the point.
+    expect(t.of({ step: 'build', slice: { id: 'model' }, subStep: 'implement' })).toEqual({ treatment: 'fresh' });
+    expect(t.previousResults().map(r => r.path)).toEqual(['build', 'build/02-api/implement', 'build/02-api/check', 'build/03-ui/implement', 'report']);
   });
 
   it('inherits the parent\'s entries and adds the new texts and files after them, unlabelled until the run exists', async () => {
