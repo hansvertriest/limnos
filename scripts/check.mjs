@@ -237,6 +237,32 @@ function screens(runs) {
   ];
 }
 
+/**
+ * Makes the viewport tall enough that no inner pane scrolls, so a full-page screenshot holds all the
+ * content: on desktop `main` and the panes scroll inside a fixed-height body, which `fullPage` alone
+ * does not capture. Panes sized as a share of the viewport grow with it, so this repeats until the
+ * largest hidden overflow is gone (or the page reaches 8000px).
+ */
+async function growToContent(page, viewport) {
+  // A sticky top bar would otherwise be drawn wherever an action scrolled the page to.
+  // eslint-disable-next-line no-undef -- runs in the browser
+  await page.evaluate(() => window.scrollTo(0, 0));
+  let height = viewport.height;
+  for (let round = 0; round < 8; round++) {
+    /* eslint-disable no-undef -- runs in the browser */
+    const hidden = await page.evaluate(() => Math.max(0, ...[...document.querySelectorAll('#lm *')]
+      .filter(el => /auto|scroll/.test(getComputedStyle(el).overflowY))
+      .map(el => el.scrollHeight - el.clientHeight)));
+    /* eslint-enable no-undef */
+    if (hidden <= 1 || height >= 8000) {
+      return;
+    }
+    height = Math.min(8000, height + hidden);
+    await page.setViewportSize({ width: viewport.width, height });
+    await page.waitForTimeout(150);
+  }
+}
+
 const VIEWPORTS = [
   { name: 'desktop', viewport: { width: 1440, height: 900 } },
   { name: 'phone', viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2 },
@@ -304,6 +330,7 @@ async function shoot(url, runs) {
           } catch (error) {
             found.push(`check: ${error instanceof Error ? error.message.split('\n')[0] : String(error)}`);
           }
+          await growToContent(page, vp.viewport).catch(error => found.push(`grow: ${error.message}`));
           await page.screenshot({ path: join(OUT, `${label}.png`), fullPage: true }).catch(error => found.push(`screenshot: ${error.message}`));
           page.removeAllListeners();
           await page.close();
