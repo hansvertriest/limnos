@@ -46,7 +46,7 @@ const ids = (...list: string[]) => list.map(id => ({ id, title: id.toUpperCase()
 /** How the stub agents behave in one test. */
 interface Behaviour {
   /** The slice list the slicer writes, by whether it is patching. */
-  slices(patching: boolean): { id: string; title: string; description: string }[];
+  slices(patching: boolean): { id: string; title: string; description: string; repos?: string[] }[];
   /**
    * `files`: each slice writes `<id>.txt` in both repos; `shared`: each appends its line to
    * `shared.txt` in repo a (so a patched slice conflicts with the replay of the next one).
@@ -88,7 +88,8 @@ beforeEach(async () => {
       const id = /Implement (\S+)\./.exec(invocation.prompt)?.[1] ?? '?';
       const version = patching ? 'v2' : 'v1';
       if (behaviour.layout === 'files') {
-        for (const dir of Object.values(invocation.repoDirs)) {
+        const listed = behaviour.slices(patching).find(slice => slice.id === id)?.repos;
+        for (const [, dir] of Object.entries(invocation.repoDirs).filter(([name]) => listed === undefined || listed.includes(name))) {
           const file = join(dir, `${id}.txt`);
           await writeFile(file, patching ? `${await readFile(file, 'utf8')}patched\n` : `${id} ${version}\n`);
         }
@@ -263,6 +264,20 @@ describe('patch rerun', () => {
     expect(git(a, 'show', `limnos/${run.id}/02-s3:s3.txt`)).toBe('s3 v1\npatched');
     expect(() => git(a, 'show', `limnos/${run.id}/02-s3:s2.txt`)).toThrow();
     expect(git(b, 'show', `limnos/${run.id}/03-s5:s5.txt`)).toBe('s5 v1');
+  });
+
+  it('replays a patched slice\'s commits only in the repos it still lists, warning about the dropped repo', async () => {
+    const parent = await parentRun();
+    behaviour = { ...behaviour, slices: patching => ids('s1', 's2', 's3', 's4').map(slice => (patching && slice.id === 's2' ? { ...slice, repos: ['a'] } : slice)) };
+    const { run, events } = await patch(parent.id, { step: 'slice' });
+    expect(run.status, run.error).toBe('succeeded');
+    expect(git(a, 'show', `limnos/${run.id}/02-s2:s2.txt`)).toBe('s2 v1\npatched');
+    // No slice branch in b, and none of s2's commits there: b's s3 sits on s1 directly.
+    expect(() => git(b, 'rev-parse', '--verify', '--quiet', `limnos/${run.id}/02-s2`)).toThrow();
+    expect(() => git(b, 'show', `limnos/${run.id}/03-s3:s2.txt`)).toThrow();
+    const message = '`build/02-s2/implement` doesn\'t replay its previous commits in repo `b`: the slice no longer lists that repo, so they are left out';
+    expect(run.warnings).toEqual([message]);
+    expect(events.filter(e => e.type === 'Warning').map(e => (e.type === 'Warning' ? `${e.path} ${e.message}` : ''))).toEqual([`build/02-s2/implement ${message}`]);
   });
 
   it('rejects a patch without extra context before creating a run', async () => {

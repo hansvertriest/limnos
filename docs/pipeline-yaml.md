@@ -222,7 +222,9 @@ the parent's nodes before the point and runs again from there.
     runs **fresh**, as in a reforge.
   - **Slices** are matched by id: when a patched slicer changes the list, a kept slice is
     patched, a new one runs fresh and a dropped one is left out with a warning. Every later slice
-    is restacked on the patched slice before it, by replaying its own commits.
+    is restacked on the patched slice before it, by replaying its own commits. A patched slice
+    replays only in the repos it lists now: its commits in a repo it dropped are left out with a
+    warning.
   - **Conflicts**: when a replay conflicts in a repo, that repo's commits are applied as one
     squashed, uncommitted three-way change instead, so there is one conflict and no commit is
     lost. An agent step gets the conflict: its task message lists the repo, the conflicted files and the

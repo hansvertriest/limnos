@@ -1,7 +1,7 @@
 /**
  * @mechanic stack-runner
  * @responsibility Run a stack node: expand `foreach` over the slice list and run its sub-steps once per slice, each slice on its own stacked branch.
- * @hides A service. Hides reading the validated slice list, slice keys, the sub-nodes' run order, which repos a slice applies to, opening the slice branch per repo, the slice's execution scope (slice, position, branch, the slice list and the earlier slices' outputs), restricting commits to the slice's repos, stopping at the first failed node (the rest are skipped), the stack's aggregated outputs (each output as the list across slices), and in a rerun reusing the slices before the point (their branches were restored, their nodes are copied through step-runner) or the whole stack when the point is after it; a dry mode for rerun previews that reuses the slices before the point and stops before the first slice that would run; and in a patch, matching the slice list as it is now against the parent's by slice id (a kept slice is patched, a new one runs fresh, a dropped one is left out with a warning), opening each slice branch on the patched head of the slice before it, so every later slice is restacked by its sub-nodes replaying their own commits.
+ * @hides A service. Hides reading the validated slice list, slice keys, the sub-nodes' run order, which repos a slice applies to, opening the slice branch per repo, the slice's execution scope (slice, position, branch, the slice list and the earlier slices' outputs), restricting commits to the slice's repos, stopping at the first failed node (the rest are skipped), the stack's aggregated outputs (each output as the list across slices), and in a rerun reusing the slices before the point (their branches were restored, their nodes are copied through step-runner) or the whole stack when the point is after it; a dry mode for rerun previews that reuses the slices before the point and stops before the first slice that would run; and in a patch, matching the slice list as it is now against the parent's by slice id (a kept slice is patched, a new one runs fresh, a dropped one is left out with a warning), opening each slice branch on the patched head of the slice before it, so every later slice is restacked by its sub-nodes replaying their own commits, only in the repos the slice lists now (a range in a dropped repo is left out with a warning).
  * @interface run({ stack, scope, workspace, pipeline, order, reused?, treatments?, dry? }) → the stack's step-run, its aggregated outputs and the reuse and slice-list warnings; the sub-nodes are recorded through run-store.
  * @dependsOn step-runner, run-workspace, run-store, step-path-codec, event-bus, execution-scope, slice, step-run, step-path, pipeline, pipeline-schema, step-definition, validation-error, rerun-plan
  * @rejected A generic `foreach` in the pipeline runner: stacking branches per repo is not generic iteration, and mixing it in makes the runner own git.
@@ -281,13 +281,14 @@ export class StackRunner {
     this.events.publish({ runId, type: 'SliceStarted', path, title: job.slice.title });
     const outputs: Record<string, Readonly<Record<string, string>>> = {};
     const runs: StepRun[] = [];
+    const warnings: string[] = [];
     let failure: string | undefined;
     try {
       const branch = await workspace.openSlice(sliceNode, job.slice.repos);
       // Sub-steps commit on the slice branch, and only in the repos the slice lists.
       const sliceWorkspace: NodeWorkspace = {
         commitStep: (node, policy) => workspace.commitStep(node, policy, branch.repos),
-        replay: (node, ranges) => workspace.replay(node, ranges),
+        replay: (node, ranges) => workspace.replay(node, this.sliceRanges(runId, node, ranges, branch.repos, warnings)),
         abortReplay: node => workspace.abortReplay(node),
       };
       let scope: ExecutionScope = { ...request.scope, slice: { slice: job.slice, position: job.position, branch: branch.branch, slicesFile, previous: [...previous] } };
@@ -323,10 +324,29 @@ export class StackRunner {
     }
     if (failure !== undefined) {
       this.events.publish({ runId, type: 'SliceFailed', path, error: failure });
-      return { outputs, runs, error: failure };
+      return { outputs, runs, error: failure, warnings };
     }
     this.events.publish({ runId, type: 'SliceFinished', path, durationMs: this.now().getTime() - started.getTime() });
-    return { outputs, runs };
+    return { outputs, runs, warnings };
+  }
+
+  /**
+   * A patched sub-node replays its previous commits only in the repos the slice lists now; a range
+   * in a repo the slice dropped is left out with a warning, since the node couldn't commit there.
+   */
+  private sliceRanges<Range>(runId: string, node: NodePath, ranges: Readonly<Record<string, Range>>, repos: readonly string[], warnings: string[]): Record<string, Range> {
+    const kept: Record<string, Range> = {};
+    const path = stepPathCodec.format(node, 'storage');
+    for (const [repo, range] of Object.entries(ranges)) {
+      if (repos.includes(repo)) {
+        kept[repo] = range;
+        continue;
+      }
+      const message = `\`${path}\` doesn't replay its previous commits in repo \`${repo}\`: the slice no longer lists that repo, so they are left out`;
+      this.events.publish({ runId, type: 'Warning', path, message });
+      warnings.push(message);
+    }
+    return kept;
   }
 
   /** Writes the stack's final state with its sub-nodes' totals, then publishes it (r8). */
