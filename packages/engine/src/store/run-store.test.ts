@@ -182,4 +182,24 @@ describe('RunStore', () => {
     expect(await store.readStepRun(id, 'build/01-a/implement')).toBeUndefined();
     expect(await store.copyNode(parent, id, 'missing')).toBeUndefined();
   });
+
+  it('makes scratch stores that read existing runs from runs/ and write new ones elsewhere, removed by dispose', async () => {
+    const parent = await store.createRun();
+    await store.writeRun(run(parent));
+    await store.writeOutputFile(parent, 'scope', 'a.md', 'parent output');
+    await store.writeStepRun(parent, stepRun('scope', 0));
+
+    const scratch = await store.scratch();
+    const id = await scratch.store.createRun();
+    expect(scratch.store.runDir(id).startsWith(scratch.dir)).toBe(true);
+    expect(scratch.store.runDir(parent)).toBe(store.runDir(parent));
+    expect((await scratch.store.readRun(parent))?.id).toBe(parent);
+    const copied = await scratch.store.copyNode(parent, id, 'scope');
+    expect(copied?.status).toBe('succeeded');
+    expect(await readFile(join(scratch.store.runDir(id), 'steps/scope/out/a.md'), 'utf8')).toBe('parent output');
+
+    expect((await store.listRuns()).map(summary => summary.id)).toEqual([parent]);
+    await scratch.dispose();
+    await expect(readFile(join(scratch.dir, id, 'steps/scope/out/a.md'))).rejects.toThrow();
+  });
 });
