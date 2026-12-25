@@ -289,4 +289,46 @@ describe('RunWorkspace', () => {
     expect(git(ws('a'), 'rev-parse', 'HEAD')).toBe(two);
     expect(git(ws('b'), 'rev-parse', 'HEAD')).toBe(bMain);
   });
+
+  it('in scratch mode detaches each worktree at its restored top, makes no branch and removes it all on dispose', async () => {
+    const a = join(root.dir, 'a');
+    const b = join(root.dir, 'b');
+    git(a, 'checkout', '--quiet', '-b', 'side');
+    await writeFile(join(a, 'one.txt'), '1');
+    git(a, 'add', '--all');
+    git(a, 'commit', '--quiet', '-m', 'one');
+    const one = git(a, 'rev-parse', 'HEAD');
+    git(a, 'checkout', '--quiet', 'main');
+    const main = git(a, 'rev-parse', 'main');
+    const branches = { a: git(a, 'branch', '--list'), b: git(b, 'branch', '--list') };
+    const bus = new EventBus();
+    const seen: EngineEvent[] = [];
+    bus.subscribe(event => seen.push(event));
+    const factory = new RunWorkspaceFactory(gitCli, bus, 'scratch');
+    const scratch = factory.create({
+      runId: 'r9',
+      workspaceDir: join(root.dir, 'scratch/workspace'),
+      repos: [
+        { name: 'a', path: a, base: 'main', baseSha: main },
+        { name: 'b', path: b, base: 'main', baseSha: git(b, 'rev-parse', 'main') },
+      ],
+      recordRefs: () => Promise.resolve(),
+    });
+
+    const refs = await scratch.prepare({ a: { sha: main, slices: [{ key: '01-model', path: 'build/01-model', sha: one }] }, b: { sha: git(b, 'rev-parse', 'main'), slices: [] } });
+    const ws = (repo: string) => join(root.dir, 'scratch/workspace', repo);
+    expect(git(ws('a'), 'rev-parse', 'HEAD')).toBe(one);
+    expect(await gitCli(ws('a')).currentBranch()).toBeUndefined();
+    expect(refs['a']?.slices['01-model']).toEqual({ branch: 'limnos/r9/01-model', sha: one });
+    expect(scratch.sliceBranch({ step: 'build', slice: { index: 1, total: 2, id: 'model' } })).toEqual({ branch: 'limnos/r9/01-model', repos: ['a'] });
+    expect({ a: git(a, 'branch', '--list'), b: git(b, 'branch', '--list') }).toEqual(branches);
+    expect(seen).toEqual([]);
+    await expect(scratch.openSlice({ step: 'build', slice: { index: 2, total: 2, id: 'api' } }, undefined)).rejects.toThrow('scratch');
+    await expect(scratch.commitStep({ step: 'x' }, 'auto')).rejects.toThrow('scratch');
+
+    await factory.dispose();
+    expect(git(a, 'worktree', 'list').split('\n')).toHaveLength(1);
+    expect(git(b, 'worktree', 'list').split('\n')).toHaveLength(1);
+    expect({ a: git(a, 'branch', '--list'), b: git(b, 'branch', '--list') }).toEqual(branches);
+  });
 });

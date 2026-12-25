@@ -1,8 +1,8 @@
 /**
  * @mechanic run-workspace
  * @responsibility Own a run's workspace and branch layout across all its repos: worktrees, the run branch, slice branches, commits and the commit policy.
- * @hides A service per run, using git-client. Hides the workspace folder, branch naming (the run branch `limnos/<run-id>/run` and slice branches `limnos/<run-id>/<slice-key>`, side by side because git can't nest a branch under another), which branch each repo's worktree is on (its head: the run branch, then its latest slice branch, so after a stack every repo is on the top of its stack), branching a slice off that repo's previous slice branch (or its run branch), the commit message `limnos(<step>[/<slice>]): …`, the policy checks (commit none + changes = failure; changes in a repo the slice doesn't list = failure), and restoring a rerun's branches under the new run id at recorded SHAs.
- * @interface create(run id, workspace dir, repo sources) → workspace with its repo bindings; prepare(restore point?) → refs; openSlice(slice node, slice repos) → the slice branch and the repos it applies to; sliceBranch(slice node) → a restored slice's branch; commitStep(node, policy, allowed repos?) → commits per repo or a policy failure; tips() → refs. Refs are recorded through an injected callback before their events are published.
+ * @hides A service per run, using git-client. A scratch mode for dry runs: worktrees detached at the restored tips, no branches, no commits, removed afterwards. Hides the workspace folder, branch naming (the run branch `limnos/<run-id>/run` and slice branches `limnos/<run-id>/<slice-key>`, side by side because git can't nest a branch under another), which branch each repo's worktree is on (its head: the run branch, then its latest slice branch, so after a stack every repo is on the top of its stack), branching a slice off that repo's previous slice branch (or its run branch), the commit message `limnos(<step>[/<slice>]): …`, the policy checks (commit none + changes = failure; changes in a repo the slice doesn't list = failure), and restoring a rerun's branches under the new run id at recorded SHAs.
+ * @interface create(run id, workspace dir, repo sources) → workspace with its repo bindings; prepare(restore point?) → refs; openSlice(slice node, slice repos) → the slice branch and the repos it applies to; sliceBranch(slice node) → a restored slice's branch; commitStep(node, policy, allowed repos?) → commits per repo or a policy failure; tips() → refs; a scratch factory's dispose() removes its workspaces' worktrees. Refs are recorded through an injected callback before their events are published.
  * @dependsOn git-client, repo-binding, refs, event-bus, step-path-codec, step-path
  * @rejected Git calls in the runners: branch naming and the per-repo stacking rule would live in three places and drift between run and rerun.
  * @invariant Never touches a repo's source checkout or its current branch.
@@ -44,17 +44,38 @@ export interface WorkspaceRequest {
   readonly recordRefs: RefsRecorder;
 }
 
-/** Builds the workspace of one run (Factory), so the runner never forms branch names itself. */
+/**
+ * Builds the workspace of one run (Factory), so the runner never forms branch names itself. A
+ * scratch factory builds scratch workspaces (detached worktrees, no branches) for dry runs and
+ * removes all of them on `dispose`.
+ */
 export class RunWorkspaceFactory {
+  private readonly made: RunWorkspace[] = [];
+
   constructor(
     private readonly git: GitClientFactory,
     private readonly events: EventPublisher,
+    private readonly mode: WorkspaceMode = 'real',
   ) {}
 
   public create(request: WorkspaceRequest): RunWorkspace {
-    return new RunWorkspace(request, this.git, this.events);
+    const workspace = new RunWorkspace(request, this.git, this.events, this.mode);
+    if (this.mode === 'scratch') {
+      this.made.push(workspace);
+    }
+    return workspace;
+  }
+
+  /** A scratch factory: removes the worktrees of every workspace it made. Best effort, never throws. */
+  public async dispose(): Promise<void> {
+    for (const workspace of this.made.splice(0)) {
+      await workspace.removeScratch();
+    }
   }
 }
+
+/** `scratch`: a dry run's workspace, with detached worktrees and no branches in the user's repos. */
+export type WorkspaceMode = 'real' | 'scratch';
 
 export class RunWorkspace {
   public readonly bindings: readonly RepoBinding[];
@@ -65,6 +86,7 @@ export class RunWorkspace {
     private readonly request: WorkspaceRequest,
     private readonly git: GitClientFactory,
     private readonly events: EventPublisher,
+    private readonly mode: WorkspaceMode = 'real',
   ) {
     const branch = `limnos/${request.runId}/run`;
     this.bindings = request.repos.map(repo => ({ ...repo, worktree: join(request.workspaceDir, repo.name), branch }));
@@ -79,8 +101,14 @@ export class RunWorkspace {
    * commit. With a restore point (a rerun) the run branch starts at the recorded SHA instead, the
    * slice branches before the point are recreated under this run's id at their recorded SHAs, and
    * each worktree is checked out on the top of its restored stack.
+   *
+   * In scratch mode no branch is made: each worktree is detached at the top of its restored stack,
+   * the refs are only recorded (under this run's names), and no BranchCreated event is published.
    */
   public async prepare(restore?: RestorePoint): Promise<Refs> {
+    if (this.mode === 'scratch') {
+      return this.prepareScratch(restore);
+    }
     const created: { repo: string; branch: string; sha: string; path?: string }[] = [];
     const worktrees: RepoBinding[] = [];
     try {
@@ -118,6 +146,57 @@ export class RunWorkspace {
     return this.tips();
   }
 
+  private async prepareScratch(restore?: RestorePoint): Promise<Refs> {
+    const worktrees: RepoBinding[] = [];
+    try {
+      for (const binding of this.bindings) {
+        const point = restore === undefined ? { sha: binding.baseSha, slices: [] } : restore[binding.name];
+        if (point === undefined) {
+          throw new Error(`no restore point for repo \`${binding.name}\``);
+        }
+        const top = point.slices.at(-1)?.sha ?? point.sha;
+        await this.git(binding.path).addWorktree(binding.worktree, undefined, top);
+        worktrees.push(binding);
+        this.refs.set(binding.name, { branch: binding.branch, sha: point.sha, slices: {} });
+        this.heads.set(binding.name, { branch: binding.branch });
+        for (const slice of point.slices) {
+          const branch = this.sliceBranchName(slice.key);
+          this.setRef(binding.name, slice.key, { branch, sha: slice.sha });
+          this.heads.set(binding.name, { branch, slice: slice.key });
+        }
+      }
+    } catch (error) {
+      await this.removeScratch();
+      throw error;
+    }
+    await this.request.recordRefs(this.tips());
+    return this.tips();
+  }
+
+  /**
+   * Removes a scratch workspace's worktrees from the user's repos (they have no branches). Best
+   * effort: a failing removal is pruned instead, and nothing throws.
+   */
+  public async removeScratch(): Promise<void> {
+    if (this.mode !== 'scratch') {
+      throw new Error('only a scratch workspace can be removed');
+    }
+    for (const binding of this.bindings) {
+      const source = this.git(binding.path);
+      await source.removeWorktree(binding.worktree).catch(() => undefined);
+      await source.pruneWorktrees().catch(() => undefined);
+    }
+    this.refs.clear();
+    this.heads.clear();
+  }
+
+  /** A scratch workspace only walks reused nodes: anything that would change a repo is refused. */
+  private refuseInScratch(what: string): void {
+    if (this.mode === 'scratch') {
+      throw new Error(`a scratch workspace can't ${what}`);
+    }
+  }
+
   /** The branch of a slice that already exists (a restored one), and the repos that have it. */
   public sliceBranch(slice: NodePath & { readonly slice: SlicePosition }): SliceBranch {
     const key = stepPathCodec.sliceKey(slice.slice);
@@ -131,6 +210,7 @@ export class RunWorkspace {
    * Repos the slice doesn't list stay where they are.
    */
   public async openSlice(slice: NodePath & { readonly slice: SlicePosition }, sliceRepos: readonly string[] | undefined): Promise<SliceBranch> {
+    this.refuseInScratch('open a slice branch');
     const key = stepPathCodec.sliceKey(slice.slice);
     const branch = this.sliceBranchName(key);
     const applies = this.bindings.filter(binding => sliceRepos === undefined || sliceRepos.includes(binding.name));
@@ -166,6 +246,7 @@ export class RunWorkspace {
    * recorded SHA; a switched branch or rewritten history fails the node.
    */
   public async commitStep(node: NodePath, policy: CommitPolicy, allowed?: readonly string[]): Promise<CommitOutcome> {
+    this.refuseInScratch('commit');
     const changed: { binding: RepoBinding; files: string[]; adopted?: string }[] = [];
     for (const binding of this.bindings) {
       const git = this.git(binding.worktree);
