@@ -2,7 +2,7 @@
  * @mechanic live-run-registry
  * @responsibility Hold the RunHandle of every run this server started, so those runs can be cancelled and followed live.
  * @hides Handle lifetime (added on startRun or rerun, dropped when `done` settles) and the rule that only the process holding a handle can cancel.
- * @interface track(handle); isOwned(runId) → boolean; handle(runId) → RunHandle | undefined; cancel(runId) → whether it was owned; cancelAll() → settles when every owned run has ended.
+ * @interface track(handle); isOwned(runId) → boolean; handle(runId) → RunHandle | undefined; cancel(runId, {force?}) → whether it was owned; cancelAll() → settles when every owned run has ended.
  * @dependsOn engine-api
  * @rejected Cancelling any run by id through a signal or a lock file: the engine has no cross-process cancel, and inventing one in a client would bypass it.
  * @invariant Only runs started by this server are in it, and only those can be cancelled (r23).
@@ -31,13 +31,13 @@ export class LiveRunRegistry {
     return this.handles.get(runId);
   }
 
-  /** Cancels an owned run; false (nothing happens) for any other run. */
-  public cancel(runId: string): boolean {
+  /** Cancels an owned run (`force` kills the current step at once); false (nothing happens) for any other run. */
+  public cancel(runId: string, options: { readonly force?: boolean } = {}): boolean {
     const handle = this.handles.get(runId);
     if (handle === undefined) {
       return false;
     }
-    handle.cancel();
+    handle.cancel(options);
     return true;
   }
 

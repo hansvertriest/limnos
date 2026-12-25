@@ -2,7 +2,7 @@
  * @mechanic ui-http-api
  * @responsibility Translate HTTP/JSON requests into engine-api calls and engine results into the wire contract.
  * @hides A thin router (a route table over Node `http`). Hides the URL scheme, JSON (de)serialisation, multipart rerun bodies, step-paths in URLs in their storage form via step-path-codec, mapping validation-error[] to 422 and unknown runs or nodes to 404, staging uploaded extra-context files inside the project root before calling rerun or planRerun (deleted once the engine has copied them), and the localhost guard: requests whose Host or Origin is not the server's own are refused, so no web page can start a paid run.
- * @interface handle(request, response, url) → whether it was an API route. Routes (all JSON, under `/api`): GET pipelines; POST validate {path}; POST runs {run request} → {runId}; GET runs?pipeline&limit; GET runs/:id → run view; GET runs/:id/pipeline; GET runs/:id/extra-context; GET runs/:id/nodes/:path/(output/:name | transcript | logs/:stream | context); POST runs/:id/rerun/preview and POST runs/:id/rerun (JSON, or multipart: request + files) → preview | {runId}; POST runs/:id/cancel.
+ * @interface handle(request, response, url) → whether it was an API route. Routes (all JSON, under `/api`): GET pipelines; POST validate {path}; POST runs {run request} → {runId}; GET runs?pipeline&limit; GET runs/:id → run view; GET runs/:id/pipeline; GET runs/:id/extra-context; GET runs/:id/nodes/:path/(output/:name | transcript | logs/:stream | context); POST runs/:id/rerun/preview and POST runs/:id/rerun (JSON, or multipart: request + files) → preview | {runId}; POST runs/:id/cancel {force?} (force kills the current step at once, like a second Ctrl-C).
  * @dependsOn engine-api, step-path-codec, live-run-registry, ui-api-contract, validation-error, run-request, rerun-preview-result
  * @rejected Letting the server read `runs/` files directly for what engine-api lacks: it would be a second reader of the run-store layout (r20).
  * @invariant Holds no state and makes no decisions: one engine call (or registry call) per route.
@@ -70,7 +70,7 @@ export class UiHttpApi {
       { method: 'GET', pattern: new RegExp(`${run}$`), handle: r => this.getRun(r) },
       { method: 'GET', pattern: new RegExp(`${run}/pipeline$`), handle: r => this.runPipeline(r) },
       { method: 'GET', pattern: new RegExp(`${run}/extra-context$`), handle: r => this.extraContext(r) },
-      { method: 'POST', pattern: new RegExp(`${run}/cancel$`), handle: r => Promise.resolve(this.cancel(r)) },
+      { method: 'POST', pattern: new RegExp(`${run}/cancel$`), handle: r => this.cancel(r) },
       { method: 'POST', pattern: new RegExp(`${run}/rerun/preview$`), handle: r => this.rerun(r, 'preview') },
       { method: 'POST', pattern: new RegExp(`${run}/rerun$`), handle: r => this.rerun(r, 'start') },
       { method: 'GET', pattern: new RegExp(`${node}/output/${SEGMENT}$`), handle: r => this.output(r) },
@@ -164,12 +164,16 @@ export class UiHttpApi {
     return found(await this.engine.readExtraContext(runId), `run ${runId}`);
   }
 
-  private cancel({ params }: RouteRequest): Reply {
+  private async cancel({ params, request }: RouteRequest): Promise<Reply> {
     const [runId = ''] = params;
-    if (!this.registry.cancel(runId)) {
+    const force = (await readJson(request))['force'];
+    if (force !== undefined && typeof force !== 'boolean') {
+      throw new BadRequest('`force` must be true or false');
+    }
+    if (!this.registry.cancel(runId, { force: force === true })) {
       return message(409, `run ${runId} was not started by this UI (or has ended): cancel it where it runs, with Ctrl-C`);
     }
-    return { status: 202, body: { runId, cancelled: true } satisfies CancelResult };
+    return { status: 202, body: { runId, cancelled: true, force: force === true } satisfies CancelResult };
   }
 
   private async rerun({ params, request }: RouteRequest, action: 'preview' | 'start'): Promise<Reply> {
@@ -261,7 +265,7 @@ export class LocalhostGuard {
 function entry(file: PipelineFile): PipelineEntry {
   const result: LoadResult = file;
   if (!result.ok) {
-    return { path: file.path, valid: false, inputs: [], errors: result.errors };
+    return { path: file.path, valid: false, inputs: [], steps: [], errors: result.errors };
   }
   const { pipeline } = result;
   return {
@@ -270,6 +274,7 @@ function entry(file: PipelineFile): PipelineEntry {
     name: pipeline.name,
     ...pipeline.description !== undefined ? { description: pipeline.description } : {},
     inputs: Object.values(pipeline.inputs),
+    steps: pipeline.steps.map(step => ({ id: step.id, kind: step.kind })),
     errors: [],
   };
 }

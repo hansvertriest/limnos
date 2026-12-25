@@ -43,7 +43,7 @@ All under `/api`.
 
 | Method and path | Body | Answer |
 |---|---|---|
-| `GET /pipelines` | | `PipelineEntry[]`: every `pipelines/*.yaml` of the project, `{ path, valid, name?, description?, inputs, errors }` |
+| `GET /pipelines` | | `PipelineEntry[]`: every `pipelines/*.yaml` of the project, `{ path, valid, name?, description?, inputs, steps, errors }` (`steps`: the top-level `{ id, kind }` in order, empty when invalid) |
 | `POST /validate` | `{ path }` | `200 PipelineEntry`, or `422` |
 | `POST /runs` | `{ pipeline, inputs?, repos?, to? }` (pipeline path, inputs and repo paths relative to the project root) | `201 { runId }`, or `422`. The server owns the run. |
 | `GET /runs?pipeline=&limit=` | | `RunSummary[]`, newest first |
@@ -56,7 +56,7 @@ All under `/api`.
 | `GET /runs/:id/nodes/:path/context` | | `{ label, path, text }[]`: the files the engine wrote into the node's `context/` folder (text inputs, the current slice) |
 | `POST /runs/:id/rerun/preview` | `RerunBody` | `200 RerunPreview` (from `planRerun`, nothing is created), or `422` |
 | `POST /runs/:id/rerun` | `RerunBody` | `201 { runId }`, or `422`. The server owns the run. |
-| `POST /runs/:id/cancel` | | `202 { runId, cancelled: true }`, or `409` if this server doesn't own the run |
+| `POST /runs/:id/cancel` | `{ force? }` (optional) | `202 { runId, cancelled: true, force }`, or `409` if this server doesn't own the run. `force: true` kills the current step at once, like a second Ctrl-C in the CLI |
 
 ### Rerun body
 

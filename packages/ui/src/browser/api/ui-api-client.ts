@@ -11,6 +11,7 @@ import type { ReadonlySignal } from '@preact/signals';
 import { RERUN_FILES_FIELD, RERUN_REQUEST_FIELD, routes } from '../../contract/ui-api-contract';
 import type {
   ApiError,
+  CancelBody,
   CancelResult,
   ExtraContextItem,
   LogStream,
@@ -110,8 +111,9 @@ export class UiApiClient {
     return this.json('GET', routes.context(runId, path));
   }
 
-  public cancel(runId: string): Promise<CancelResult> {
-    return this.json('POST', routes.cancel(runId));
+  /** Cancels a run this server started; `force` kills the current step at once. */
+  public cancel(runId: string, options: CancelBody = {}): Promise<CancelResult> {
+    return this.json('POST', routes.cancel(runId), options);
   }
 
   public listPipelines(): Promise<PipelineEntry[]> {

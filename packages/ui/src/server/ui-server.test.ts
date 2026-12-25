@@ -101,6 +101,8 @@ describe('the UI server', () => {
       ['pipelines/ui-demo.yaml', true, 'ui-demo'],
     ]);
     expect(pipelines.body[1]?.inputs.map(input => input.name)).toEqual(['note', 'a']);
+    expect(pipelines.body[1]?.steps).toEqual([{ id: 'first', kind: 'command' }, { id: 'wait', kind: 'command' }]);
+    expect(pipelines.body[0]?.steps).toEqual([]);
     const valid = await call<PipelineEntry>('POST', routes.validate(), { path: 'pipelines/ui-demo.yaml' });
     expect(valid).toMatchObject({ status: 200, body: { valid: true, name: 'ui-demo' } });
     const broken = await call<{ errors: { line?: number }[] }>('POST', routes.validate(), { path: 'pipelines/broken.yaml' });
@@ -184,14 +186,25 @@ describe('the UI server', () => {
     const refused = await call<ApiError>('POST', routes.cancel(foreign));
     expect(refused.status).toBe(409);
 
+    expect((await call('POST', routes.cancel(runId), { force: 'yes' })).status).toBe(400);
     const cancelled = await call('POST', routes.cancel(runId));
-    expect(cancelled).toEqual({ status: 202, body: { runId, cancelled: true } });
+    expect(cancelled).toEqual({ status: 202, body: { runId, cancelled: true, force: false } });
     const view = await settle(runId);
     expect(view.run).toMatchObject({ status: 'failed', error: 'the run was cancelled' });
     expect((await call('POST', routes.cancel(runId))).status).toBe(409);
 
     elsewhere.handle.cancel();
     await elsewhere.handle.done;
+  });
+
+  it('force-cancels an owned run: the current step is killed and the run saved as cancelled', async () => {
+    executor.close();
+    const runId = await startDemo();
+    await waitFor(async () => (await call<RunView>('GET', routes.run(runId))).body.nodes.some(node => node.path === 'wait' && node.status === 'running'));
+    const forced = await call('POST', routes.cancel(runId), { force: true });
+    expect(forced).toEqual({ status: 202, body: { runId, cancelled: true, force: true } });
+    const view = await settle(runId);
+    expect(view.run).toMatchObject({ status: 'failed', error: 'the run was cancelled' });
   });
 
   it('streams an owned run: a snapshot, then every later event with its seq as the SSE id, then end; resumes after Last-Event-ID', async () => {

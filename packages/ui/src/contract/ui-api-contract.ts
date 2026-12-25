@@ -90,7 +90,15 @@ export interface PipelineEntry {
   readonly name?: string;
   readonly description?: string;
   readonly inputs: readonly InputSpec[];
+  /** The top-level steps in order (empty when invalid), for a `to` choice. */
+  readonly steps: readonly PipelineStepEntry[];
   readonly errors: readonly ValidationError[];
+}
+
+/** A top-level step of a pipeline entry. */
+export interface PipelineStepEntry {
+  readonly id: string;
+  readonly kind: 'agent' | 'command' | 'stack';
 }
 
 /** `POST validate`. */
@@ -127,10 +135,16 @@ export interface StartedRun {
   readonly runId: string;
 }
 
+/** `POST runs/:id/cancel`: `force` kills the current step at once instead of letting it stop. */
+export interface CancelBody {
+  readonly force?: boolean;
+}
+
 /** `POST runs/:id/cancel` (`202`). */
 export interface CancelResult {
   readonly runId: string;
   readonly cancelled: true;
+  readonly force: boolean;
 }
 
 /** Any non-2xx answer: `422` carries validation errors, every other status a message. */
