@@ -180,8 +180,9 @@ export class RerunPlanner {
         added.push({ kind: 'text', note });
       }
     }
-    for (const [k, file] of (request.extraContext?.files ?? []).entries()) {
+    for (const [k, given] of (request.extraContext?.files ?? []).entries()) {
       const path = `extraContext.files[${k}]`;
+      const file = typeof given === 'string' ? given : given.path;
       if (isAbsolute(file) || file.split(/[\\/]/).includes('..')) {
         errors.push(error('file-outside-project', path, `file \`${file}\` must be a relative path inside the project root (no absolute path, no \`..\`)`));
         continue;
@@ -191,7 +192,7 @@ export class RerunPlanner {
         errors.push(error('file-not-found', path, `file \`${file}\` does not exist (paths resolve against the project root)`));
         continue;
       }
-      added.push({ kind: 'file', source, from: source });
+      added.push({ kind: 'file', source: typeof given === 'string' ? source : given.source, from: source });
     }
     return errors.length > 0 ? { ok: false, errors } : { ok: true, value: [...inherited, ...added] };
   }

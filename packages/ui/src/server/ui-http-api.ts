@@ -9,7 +9,7 @@
  */
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { stepPathCodec } from '@limnos/engine';
-import type { Engine, LoadResult, PipelineFile, RerunRequest, StepPath, ValidationError } from '@limnos/engine';
+import type { Engine, ExtraContextFile, LoadResult, PipelineFile, RerunRequest, StepPath, ValidationError } from '@limnos/engine';
 import { API_PREFIX, RERUN_FILES_FIELD, RERUN_REQUEST_FIELD } from '../contract/ui-api-contract.js';
 import type {
   ApiError,
@@ -185,7 +185,7 @@ export class UiHttpApi {
     }
     const staged: StagedUploads = await this.uploads.stage(uploads);
     try {
-      const rerun = rerunRequest(parent, from.value, body, staged.paths);
+      const rerun = rerunRequest(parent, from.value, body, staged.files);
       if (action === 'preview') {
         const previewed = await this.engine.planRerun(rerun);
         return previewed.ok ? ok(previewed.preview) : invalid(previewed.errors);
@@ -290,7 +290,7 @@ function nodePath(path: string): StepPath {
 }
 
 /** The engine's rerun request from a body shaped like the contract's `RerunBody` plus the staged uploads. */
-function rerunRequest(parent: string, from: StepPath, body: Record<string, unknown>, uploaded: readonly string[]): RerunRequest {
+function rerunRequest(parent: string, from: StepPath, body: Record<string, unknown>, uploaded: readonly ExtraContextFile[]): RerunRequest {
   const mode = stringField(body, 'mode', false);
   if (mode !== undefined && mode !== 'reforge' && mode !== 'patch') {
     throw new BadRequest('`mode` is `reforge` or `patch`');
@@ -303,7 +303,7 @@ function rerunRequest(parent: string, from: StepPath, body: Record<string, unkno
   const to = stringField(body, 'to', false);
   const inputs = recordField(body, 'inputs');
   const texts = stringList(body, 'contextTexts');
-  const files = [...stringList(body, 'contextFiles'), ...uploaded];
+  const files: ExtraContextFile[] = [...stringList(body, 'contextFiles'), ...uploaded];
   return {
     parent,
     from,

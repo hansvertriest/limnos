@@ -11,9 +11,12 @@ export interface Upload {
   readonly bytes: Uint8Array;
 }
 
-/** Staged uploads: their paths relative to the project root, and `dispose` to remove them. */
+/**
+ * Staged uploads: per file its path relative to the project root and the source the run records
+ * for it (`upload:<original name>`, not the temp path), and `dispose` to remove them.
+ */
 export interface StagedUploads {
-  readonly paths: readonly string[];
+  readonly files: readonly { readonly path: string; readonly source: string }[];
   dispose(): Promise<void>;
 }
 
@@ -31,14 +34,15 @@ export class UploadStager {
     const batch = join(UPLOADS_DIR, randomBytes(6).toString('hex'));
     const dispose = () => rm(join(this.projectRoot, batch), { recursive: true, force: true });
     try {
-      const paths: string[] = [];
+      const files: { path: string; source: string }[] = [];
       for (const [i, upload] of uploads.entries()) {
-        const path = join(batch, String(i), safeName(upload.name));
+        const name = safeName(upload.name);
+        const path = join(batch, String(i), name);
         await mkdir(join(this.projectRoot, batch, String(i)), { recursive: true });
         await writeFile(join(this.projectRoot, path), upload.bytes);
-        paths.push(path);
+        files.push({ path, source: `upload:${name}` });
       }
-      return { paths, dispose };
+      return { files, dispose };
     } catch (error) {
       await dispose();
       throw error;

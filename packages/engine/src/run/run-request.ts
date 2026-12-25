@@ -50,6 +50,17 @@ export interface RerunRequest {
  */
 export interface ExtraContextRequest {
   readonly texts?: readonly string[];
-  /** Files, relative to the project root. */
-  readonly files?: readonly string[];
+  /**
+   * Files, relative to the project root. A file given as `{ path, source }` records `source` as
+   * where it came from instead of its path: a client that stages an upload in a temp folder names
+   * it `upload:<original name>`, since the temp path means nothing once it is gone.
+   */
+  readonly files?: readonly ExtraContextFile[];
 }
+
+/**
+ * One extra-context file of a rerun request: a project-relative path, or that path plus the source
+ * to record for it.
+ * @entity run-request
+ */
+export type ExtraContextFile = string | { readonly path: string; readonly source: string };

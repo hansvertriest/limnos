@@ -78,7 +78,9 @@ Only `from` is required; `mode` is `reforge` (default) or `patch`. Send it as JS
 `multipart/form-data` with that JSON in the `request` field and files to upload in `files`
 (repeatable). Uploaded files are extra context like `contextFiles`: the server stages them in
 `<project>/.limnos/ui-uploads/`, the engine copies them into the run's `extra-context/`, and the
-server deletes the staged copies when the call returns.
+server deletes the staged copies when the call returns. The run records an uploaded file's
+`source` as `upload:<original name>` (the browser's file name, last segment only), not the staged
+path, which no longer exists once the call has returned.
 
 ## Event streams (SSE)
 

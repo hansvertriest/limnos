@@ -5,7 +5,7 @@ export type { Engine, LoadResult, PipelineFile, PreviewResult, RunHandle, StartR
 export type { PreviewAction, PreviewExtraContext, PreviewNode, PreviewReplay, PreviewWarning, RerunPreview } from './rerun/rerun-preview-result.js';
 export type { EngineEvent, EventBody, EventEnvelope, EventType, LogStream } from './events/engine-event.js';
 export type { EventFilter, EventListener } from './events/event-bus.js';
-export type { ExtraContextRequest, RerunRequest, RunRequest } from './run/run-request.js';
+export type { ExtraContextFile, ExtraContextRequest, RerunRequest, RunRequest } from './run/run-request.js';
 export type { InputValue, RerunMode, Run, RunDetails, RunStatus, RunSummary } from './run/run.js';
 export type { ExtraContextEntry, ExtraContextItem } from './run/extra-context.js';
 export type { RepoBinding } from './run/repo-binding.js';

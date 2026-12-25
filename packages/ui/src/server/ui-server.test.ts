@@ -164,8 +164,11 @@ describe('the UI server', () => {
     expect(started.status).toBe(201);
     const child = await settle(started.body.runId);
     expect(child.run).toMatchObject({ parent, from: 'wait', mode: 'reforge' });
-    const items = (await call<{ entry: { kind: string }; text?: string }[]>('GET', routes.extraContext(child.run.id))).body;
+    const items = (await call<{ entry: { kind: string; source?: string }; text?: string }[]>('GET', routes.extraContext(child.run.id))).body;
     expect(items.map(item => [item.entry.kind, item.text])).toEqual([['text', 'be brief'], ['file', 'uploaded text']]);
+    // The run records where the upload came from, not the staged temp path that is gone by now.
+    expect(items[1]?.entry.source).toBe('upload:upload.md');
+    expect(child.run.extraContext.find(entry => entry.kind === 'file')).toMatchObject({ source: 'upload:upload.md' });
     expect(existsSync(join(project.root, UPLOADS_DIR)) ? await readdir(join(project.root, UPLOADS_DIR)) : []).toEqual([]);
   });
 

@@ -96,7 +96,7 @@ An extra context entry (`extraContext[]`), in the order the agent gets them:
 | `kind` | `text` or `file` |
 | `addedBy` | The id of the run that added the entry (this run, or an ancestor for an inherited one) |
 | `note` | `text`: the text |
-| `source` | `file`: absolute path of the file the user first gave |
+| `source` | `file`: absolute path of the file the user first gave, or `upload:<name>` for a file uploaded through a client (the UI) whose staged copy is gone |
 | `path` | Absolute path of the entry's file in `extra-context/<addedBy>/` (`note.md` for a text) |
 
 Every agent node that runs again in the rerun gets every entry as a context path, labelled
