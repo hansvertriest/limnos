@@ -37,7 +37,7 @@ limnos/
     engine/      # client-agnostic library: YAML schema, loader, runner, context resolver,
                  # Agent SDK wrapper, public API + event stream
     cli/         # a thin client over the engine API: `limnos run <pipeline> --scope doc.md`
-    ui/          # a read-only web app (one possible client)
+    ui/          # a local web client: a server over the engine API + the browser app
   pipelines/     # pipeline YAML files (the library)
   context/       # md instruction / context files referenced by pipelines
   runs/          # run outputs, one folder per run (gitignored)

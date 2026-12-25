@@ -58,12 +58,34 @@ run <pipeline> [--input k=v]... [--repo name=path]... [--to <step>] [--quiet|--v
 rerun <run-id> --from <step>[:<slice>] [--snapshot | --pipeline <path>] [--input k=v]... [--context-text <text>]... [--context-file <path>]... [--to <step>] [--patch] [--dry-run [--json]] [--quiet|--verbose]
 list [--pipeline <name>] [--limit N] [--json]
 show <run-id> [--step <id>[:<slice>[/<sub-step>]]] [--repo <name>] [--transcript] [--json]
+ui [--port N] [--no-open]
 ```
+
+## The UI
+
+```sh
+npm run build
+npx limnos ui            # or: npm run ui
+```
+
+`limnos ui` starts a local server on `http://127.0.0.1:4317/` (the next free port if that one is
+taken; `--port` picks another, `--port 0` any) and opens it in your browser (`--no-open` doesn't).
+Like the other commands it uses the folder you start it in as the project root and `./runs/` for
+runs, so it sees the same runs as `limnos list`. It only listens on 127.0.0.1 and refuses requests
+from other web pages.
+
+Runs you start from the UI can be cancelled there; runs started from a terminal show up too (polled
+every few seconds) but are cancelled with Ctrl-C in their own terminal. **Ctrl-C** on `limnos ui`
+cancels the runs it started, then stops the server.
+
+The browser app is still being built; for now the server answers its JSON API (see
+[UI HTTP API](docs/ui-http-api.md)) and shows a placeholder page.
 
 ## Docs
 
 - [Pipeline YAML spec v1](docs/pipeline-yaml.md): every key, context, outputs, templates, branches
   and reruns.
 - [Run storage layout](docs/runs-layout.md): the `runs/<id>/` contract clients read.
+- [UI HTTP API](docs/ui-http-api.md): the routes and event stream the UI server offers its browser app.
 - [Pipeline library](pipelines/README.md): the pipelines in this repo and how to run them.
 - [AGENTS.md](AGENTS.md): architecture, code style and conventions for contributors and agents.
