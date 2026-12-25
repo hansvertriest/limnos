@@ -1,13 +1,14 @@
 /**
  * @mechanic rerun-preview
  * @responsibility Answer what a rerun request would do, without creating a run: per node reuse, run, patch or fresh, the expected restacks, and the fingerprint warnings of the reused nodes.
- * @hides A service behind planRerun. It takes the checked rerun (the planner's plan, bound the same way `rerun` binds it) and does a dry walk of the reuse phase through the real pipeline-runner, wired to a scratch store, a scratch event bus and a scratch workspace (detached worktrees, no branches), stopping before the first node that would execute. It reads the rows from the scratch run's nodes and the warnings from its Warning events, then removes all scratch, also on error.
+ * @hides A service behind engine-api's planRerun. Hides that the preview is rerun-planner's plan (through the same checks `rerun` runs) plus a dry walk of the reuse phase through the real pipeline-runner, wired to a scratch store, a scratch event bus and a scratch workspace outside the runs folder (detached worktrees, no branches), stopping before the first node that would execute; all scratch is removed afterwards, also on error. Because it uses the one real walker, its warnings are exactly the ones the real rerun records. Nodes inside a stack whose slicer runs again are flagged as depending on a regenerated slice list. In a patch, each row's action is the planner's treatment (patch or fresh), and the commits to replay per repo are read from the parent's repos (the patched nodes' recorded commit ranges, up to `to`).
  * @interface preview(rerun request) → rerun-preview-result, or the same validation errors that rerun would return.
- * @dependsOn pipeline-runner, run-store, event-bus, engine-event, rerun-plan, run-request, rerun-preview-result, validation-error, pipeline, step-run, extra-context
- * @rejected A second way to compute the warnings (context resolved from git trees). Two code paths can disagree, and then the UI promises warnings the rerun doesn't give.
+ * @dependsOn pipeline-runner, run-store, event-bus, engine-event, rerun-plan, run-request, rerun-preview-result, validation-error, pipeline, step-run, extra-context, input-binder, git-client, step-path-codec
+ * @rejected Computing reuse warnings a second way for the preview (resolving context from git trees): two code paths that can disagree, so the UI would promise warnings the rerun doesn't give. Also rejected: a structural-only preview, which hides the 'earlier step changed' warnings until money is spent.
  * @invariant Creates nothing in `runs/`, no branch in the user's repos, and leaves no worktree behind.
  */
 import type { EventSource } from '../events/event-bus.js';
+import type { GitClientFactory } from '../git/git-client.js';
 import type { Pipeline } from '../pipeline/pipeline.js';
 import type { BoundExtraContext } from '../run/extra-context.js';
 import type { RerunRequest } from '../run/run-request.js';
@@ -15,8 +16,10 @@ import type { StepRun } from '../run/step-run.js';
 import type { BoundRequest } from '../inputs/input-binder.js';
 import type { PipelineRunner, RerunOptions } from '../runner/pipeline-runner.js';
 import type { RunStore } from '../store/run-store.js';
+import { stepPathCodec } from '../step-path/step-path-codec.js';
 import type { Checked } from '../validation/validation-error.js';
-import type { PreviewAction, PreviewExtraContext, PreviewNode, PreviewWarning, RerunPreview } from './rerun-preview-result.js';
+import type { NodeTreatments, RerunPlan } from './rerun-plan.js';
+import type { PreviewAction, PreviewExtraContext, PreviewNode, PreviewReplay, PreviewWarning, RerunPreview } from './rerun-preview-result.js';
 
 /** A rerun that passed every check: what `rerun` would hand the runner. */
 export interface CheckedRerun {
@@ -44,6 +47,7 @@ export class RerunPreviewer {
   constructor(
     private readonly check: RerunChecker,
     private readonly scratch: ScratchRunnerFactory,
+    private readonly git: GitClientFactory,
   ) {}
 
   public async preview(request: RerunRequest): Promise<Checked<RerunPreview>> {
@@ -69,6 +73,7 @@ export class RerunPreviewer {
         stop();
       }
       const plan = rerun.plan;
+      const replay = plan.mode === 'patch' ? await this.replays(plan, pipeline, to) : undefined;
       return {
         ok: true,
         value: {
@@ -77,8 +82,9 @@ export class RerunPreviewer {
           from: plan.from,
           ...to !== undefined ? { to } : {},
           pipeline: { name: pipeline.name, file: rerun.pipelineFile, snapshot: plan.snapshot },
-          nodes: rows(pipeline, nodes, new Set(plan.reused.keys()), to, new Map(warnings.flatMap(w => w.path !== undefined ? [[w.path, w.warning]] : []))),
+          nodes: rows(pipeline, nodes, plan.treatments, new Set(plan.reused.keys()), to, new Map(warnings.flatMap(w => w.path !== undefined ? [[w.path, w.warning]] : []))),
           restore: plan.restore,
+          ...replay !== undefined ? { replay } : {},
           extraContext: plan.extraContext.map(previewEntry),
           warnings: warnings.map(w => w.warning.message),
         },
@@ -87,19 +93,46 @@ export class RerunPreviewer {
       await scratch.dispose();
     }
   }
+
+  /**
+   * In a patch: per repo, the parent commits each patched node up to `to` will replay, read from
+   * the parent's repo (its run branches share the source repo's objects).
+   */
+  private async replays(plan: RerunPlan, pipeline: Pipeline, to: string | undefined): Promise<Record<string, PreviewReplay[]>> {
+    const last = to !== undefined ? pipeline.steps.findIndex(step => step.id === to) : undefined;
+    const sources = new Map(plan.repos.map(repo => [repo.name, repo.path]));
+    const replay: Record<string, PreviewReplay[]> = {};
+    for (const previous of plan.treatments.previousResults()) {
+      const top = previous.path.split('/')[0] ?? previous.path;
+      if (last !== undefined && pipeline.steps.findIndex(step => step.id === top) > last) {
+        continue;
+      }
+      for (const [repo, range] of Object.entries(previous.commits)) {
+        const source = sources.get(repo);
+        if (source === undefined) {
+          continue;
+        }
+        const commits = await this.git(source).commitsBetween(range.from, range.to);
+        if (commits.length > 0) {
+          (replay[repo] ??= []).push({ path: previous.path, commits });
+        }
+      }
+    }
+    return replay;
+  }
 }
 
 /** One row per node of the dry walk, in run order: reused, or what the rerun does with it after the point. */
-function rows(pipeline: Pipeline, nodes: readonly StepRun[], reused: ReadonlySet<string>, to: string | undefined, warnings: ReadonlyMap<string, PreviewWarning>): PreviewNode[] {
+function rows(pipeline: Pipeline, nodes: readonly StepRun[], treatments: NodeTreatments, reused: ReadonlySet<string>, to: string | undefined, warnings: ReadonlyMap<string, PreviewWarning>): PreviewNode[] {
   const index = new Map(pipeline.steps.map((step, i) => [step.id, i]));
   const last = to !== undefined ? index.get(to) : undefined;
   return nodes.map((node): PreviewNode => {
     const top = node.path.split('/')[0] ?? node.path;
     const after = last !== undefined && (index.get(top) ?? 0) > last;
-    const action: PreviewAction = node.status === 'reused' ? 'reuse' : after ? 'skip' : 'run';
+    const action: PreviewAction = node.status === 'reused' ? 'reuse' : after ? 'skip' : treatmentOf(treatments, node.path);
     const warning = warnings.get(node.path);
     const step = pipeline.steps[index.get(top) ?? -1];
-    const regenerated = action === 'run' && node.path === top && step?.kind === 'stack' && !reused.has(step.foreach.slices.step);
+    const regenerated = (action === 'run' || action === 'patch' || action === 'fresh') && node.path === top && step?.kind === 'stack' && !reused.has(step.foreach.slices.step);
     return {
       path: node.path,
       kind: node.kind,
@@ -109,6 +142,12 @@ function rows(pipeline: Pipeline, nodes: readonly StepRun[], reused: ReadonlySet
       ...regenerated ? { slicesRegenerated: true } : {},
     };
   });
+}
+
+/** The planner's treatment of a node that runs again, found by step, slice id and sub-step. */
+function treatmentOf(treatments: NodeTreatments, path: string): PreviewAction {
+  const parsed = stepPathCodec.parseStorage(path);
+  return parsed.ok ? treatments.of(parsed.value).treatment : 'run';
 }
 
 function previewEntry(entry: BoundExtraContext): PreviewExtraContext {

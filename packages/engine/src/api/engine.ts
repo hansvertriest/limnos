@@ -19,7 +19,7 @@ import { AgentStepExecutor } from '../execution/agent-step-executor.js';
 import { CommandStepExecutor } from '../execution/command-step-executor.js';
 import { CancelRequest, ExecutorRegistry } from '../execution/step-executor.js';
 import { Fingerprinter } from '../fingerprint/fingerprinter.js';
-import { gitCli } from '../git/git-client.js';
+import { gitCli, type GitClientFactory } from '../git/git-client.js';
 import { InputBinder } from '../inputs/input-binder.js';
 import { PipelineLoader } from '../loader/pipeline-loader.js';
 import { OutputCollector } from '../output/output-collector.js';
@@ -179,8 +179,9 @@ class LimnosEngine implements Engine {
     private readonly store: RunStore,
     private readonly bus: EventBus,
     scratch: ScratchRunnerFactory,
+    git: GitClientFactory,
   ) {
-    this.previewer = new RerunPreviewer(request => this.checkRerun(request), scratch);
+    this.previewer = new RerunPreviewer(request => this.checkRerun(request), scratch, git);
   }
 
   public async loadPipeline(path: string): Promise<LoadResult> {
@@ -365,5 +366,5 @@ export function createEngine(config: EngineConfig): Engine {
       },
     };
   };
-  return new LimnosEngine(loader, new InputBinder(fileSystem, git, config.projectRoot), runner, new RerunPlanner(store, loader, config.projectRoot, fileSystem), store, bus, scratch);
+  return new LimnosEngine(loader, new InputBinder(fileSystem, git, config.projectRoot), runner, new RerunPlanner(store, loader, config.projectRoot, fileSystem), store, bus, scratch, git);
 }

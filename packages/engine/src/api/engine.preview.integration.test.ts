@@ -6,6 +6,8 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { EngineEvent } from '../events/engine-event.js';
 import type { StepExecutor } from '../execution/step-executor.js';
+import { gitCli } from '../git/git-client.js';
+import type { GitClientFactory } from '../git/git-client.js';
 import type { Run } from '../run/run.js';
 import type { RerunRequest } from '../run/run-request.js';
 import { git, tempRoot } from '../testing/temp-repos.js';
@@ -51,7 +53,10 @@ beforeEach(async () => {
     },
   };
   engine = createEngine({ projectRoot: project, runsDir: join(root.dir, 'runs'), overrides: { executors: { agent: slicer } } });
+  slicerExecutor = slicer;
 });
+
+let slicerExecutor: StepExecutor;
 
 afterEach(async () => {
   await root.remove();
@@ -207,5 +212,72 @@ describe('planRerun', () => {
       expect(planned.ok ? [] : planned.errors).toEqual(started.ok ? ['started'] : started.errors);
     }
     expect(await engine.listRuns()).toHaveLength(1);
+  });
+
+  it('previews a patch: patched and fresh nodes, the commits each repo replays, and it matches the real patch', async () => {
+    const parent = await parentRun();
+    const before = await outside();
+    const request: RerunRequest = { parent: parent.id, from: { step: 'build', slice: { index: 2 } }, mode: 'patch', extraContext: { texts: ['Name things better.'] } };
+    const p = await preview(request);
+    expect(p.mode).toBe('patch');
+    expect(p.nodes.map(node => `${node.path} ${node.action}`)).toEqual([
+      'prepare reuse', 'slice reuse', 'build patch',
+      'build/01-model/implement reuse', 'build/01-model/check reuse',
+      'build/02-api/implement patch', 'build/02-api/check patch',
+      'build/03-ui/implement patch', 'build/03-ui/check patch',
+      'report patch',
+    ]);
+    expect(await outside()).toEqual(before);
+
+    const { run } = await finish(await engine.rerun(request));
+    const nodes = (await engine.getRun(run.id))?.steps ?? [];
+    expect(nodes.map(s => `${s.path} ${s.status}`)).toEqual(asStatuses(p));
+    const replayed: Record<string, { path: string; commits: readonly string[] }[]> = {};
+    for (const node of nodes) {
+      for (const [repo, commits] of Object.entries(node.replayed ?? {})) {
+        if (commits.length > 0) {
+          (replayed[repo] ??= []).push({ path: node.path, commits });
+        }
+      }
+    }
+    expect(p.replay).toEqual(replayed);
+    expect(p.replay?.['a']?.map(r => r.path)).toEqual(['build/02-api/implement']);
+    expect(p.replay?.['b']?.map(r => r.path)).toEqual(['build/02-api/implement', 'build/03-ui/implement']);
+  });
+
+  it('previews a patch until `to`: nothing after it replays; a reforge lists no replay', async () => {
+    const parent = await parentRun();
+    const until = await preview({ parent: parent.id, from: { step: 'slice' }, to: 'slice', mode: 'patch', extraContext: { texts: ['Fewer slices.'] } });
+    expect(until.nodes.map(node => `${node.path} ${node.action}`)).toEqual(['prepare reuse', 'slice patch', 'build skip', 'report skip']);
+    expect(until.replay).toEqual({});
+    expect((await preview({ parent: parent.id, from: { step: 'build', slice: { index: 2 } } })).replay).toBeUndefined();
+  });
+
+  it('leaves nothing behind when it fails partway, after one repo\'s scratch worktree exists', async () => {
+    const parent = await parentRun();
+    const before = await outside();
+    let failing = false;
+    let worktreesOfA = '';
+    const flaky: GitClientFactory = path => {
+      const client = gitCli(path);
+      if (!failing || !path.startsWith(b)) {
+        return client;
+      }
+      return Object.assign(Object.create(client) as typeof client, {
+        addWorktree: () => {
+          worktreesOfA = git(a, 'worktree', 'list', '--porcelain');
+          return Promise.reject(new Error('addWorktree failed for b'));
+        },
+      });
+    };
+    const broken = createEngine({ projectRoot: project, runsDir: join(root.dir, 'runs'), overrides: { executors: { agent: slicerExecutor }, git: flaky } });
+    failing = true;
+    const planned = await broken.planRerun({ parent: parent.id, from: { step: 'report' } });
+    expect(planned.ok).toBe(false);
+    expect(planned.ok ? [] : planned.errors.map(e => e.code)).toEqual(['run-setup-failed']);
+    // a's scratch worktree existed when b failed, and is gone now.
+    expect(worktreesOfA.split('worktree ').length).toBe(git(a, 'worktree', 'list', '--porcelain').split('worktree ').length + 1);
+    expect(await outside()).toEqual(before);
+    expect(await broken.listRuns()).toHaveLength(1);
   });
 });

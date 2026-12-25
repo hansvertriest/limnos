@@ -165,6 +165,17 @@ export class TextFormatter implements OutputFormatter {
         lines.push(`    ${slice.key} @ ${short(slice.sha)}`);
       }
     }
+    if (preview.replay !== undefined) {
+      lines.push('', 'replay');
+      for (const [repo, nodes] of Object.entries(preview.replay)) {
+        for (const node of nodes) {
+          lines.push(`  ${repo}  ${node.path}  ${node.commits.length} commit${node.commits.length === 1 ? '' : 's'}: ${node.commits.map(short).join(' ')}`);
+        }
+      }
+      if (Object.keys(preview.replay).length === 0) {
+        lines.push('  no commits to replay');
+      }
+    }
     if (preview.extraContext.length > 0) {
       lines.push('', 'extra context');
       for (const entry of preview.extraContext) {
