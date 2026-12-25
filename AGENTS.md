@@ -18,6 +18,11 @@ Stack: TypeScript on Node, the Claude Agent SDK for TS, and zod for the YAML sch
   progress. Anyone can build their own client on it.
 - `packages/cli` and `packages/ui` are clients. They depend on the engine's public API only, never
   on its internals, and never on each other. The engine never depends on a client.
+- One exception: `limnos ui` in the CLI starts the UI server. The CLI loads `@limnos/ui` lazily
+  (a dynamic `import()` in `packages/cli/src/commands/ui-command.ts`, only when that command runs)
+  and declares it as an optional peer dependency. It uses only the UI's start function, through an
+  interface declared in the CLI; it never imports the UI's types or code at build time, and the UI
+  never depends on the CLI.
 - Run storage formats are part of the engine's contract, so clients can read them.
 
 ## Docs

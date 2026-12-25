@@ -17,5 +17,13 @@
   },
   "dependencies": {
     "@limnos/engine": "0.0.0"
+  },
+  "peerDependencies": {
+    "@limnos/ui": "0.0.0"
+  },
+  "peerDependenciesMeta": {
+    "@limnos/ui": {
+      "optional": true
+    }
   }
 }
