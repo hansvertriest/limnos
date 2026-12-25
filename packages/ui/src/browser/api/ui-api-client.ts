@@ -52,7 +52,36 @@ export class ApiFailure extends Error {
     }
     return fields;
   }
+
+  /**
+   * The validation errors put on a form's fields: each error goes to the longest field its path
+   * starts with (`inputs.scope` → `inputs.scope`, `extraContext.files[0]` → `extraContext`); the
+   * rest (and a non-422 failure's message) go to `general`.
+   */
+  public onFields(fields: readonly string[]): FieldErrors {
+    const byField = new Map<string, ValidationError[]>();
+    const general: string[] = this.errors.length === 0 ? [this.message] : [];
+    for (const error of this.errors) {
+      const field = fields
+        .filter(f => error.path === f || error.path.startsWith(`${f}.`) || error.path.startsWith(`${f}[`))
+        .sort((a, b) => b.length - a.length)[0];
+      if (field === undefined) {
+        general.push(error.path === '' ? error.message : `${error.path}: ${error.message}`);
+      } else {
+        byField.set(field, [...byField.get(field) ?? [], error]);
+      }
+    }
+    return { byField, general };
+  }
 }
+
+/** A form's validation errors: by field, and the ones no field holds. */
+export interface FieldErrors {
+  readonly byField: ReadonlyMap<string, readonly ValidationError[]>;
+  readonly general: readonly string[];
+}
+
+export const NO_ERRORS: FieldErrors = { byField: new Map(), general: [] };
 
 /** Unsubscribes from a stream. */
 export type Unsubscribe = () => void;

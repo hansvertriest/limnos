@@ -1,0 +1,167 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ApiFailure } from '../api/ui-api-client';
+import type { RerunBody, RerunPreview, StartedRun } from '../../contract/ui-api-contract';
+import {
+  Debouncer, PATCH_NEEDS_CONTEXT, PREVIEW_DELAY_MS, RerunForm, buildRerunBody, extraContextProblem, initialDraft, pointOf,
+} from './rerun-form';
+import type { RerunGateway } from './rerun-form';
+
+function preview(from: string): RerunPreview {
+  return {
+    parent: 'r1', mode: 'reforge', from, pipeline: { name: 'p', file: 'pipelines/p.yaml', snapshot: true },
+    nodes: [], restore: {}, extraContext: [], warnings: [],
+  };
+}
+
+/** A gateway whose answers the test settles by hand, in any order. */
+class FakeGateway implements RerunGateway {
+  public readonly asked: { body: RerunBody; files: readonly File[]; settle: (answer: RerunPreview | Error) => void }[] = [];
+  public readonly launched: RerunBody[] = [];
+  public launchAnswer: StartedRun | Error = { runId: 'r2' };
+
+  public planRerun(_runId: string, body: RerunBody, files: readonly File[]): Promise<RerunPreview> {
+    return new Promise((resolve, reject) => {
+      this.asked.push({ body, files, settle: answer => (answer instanceof Error ? reject(answer) : resolve(answer)) });
+    });
+  }
+
+  public rerun(_runId: string, body: RerunBody): Promise<StartedRun> {
+    this.launched.push(body);
+    return this.launchAnswer instanceof Error ? Promise.reject(this.launchAnswer) : Promise.resolve(this.launchAnswer);
+  }
+}
+
+describe('rerun-form request building', () => {
+  it('builds the body from the draft: snapshot by default, trimmed overrides, empty fields left out', () => {
+    expect(buildRerunBody(initialDraft('build:02'))).toEqual({ from: 'build:02', mode: 'reforge', snapshot: true });
+    const draft = {
+      ...initialDraft('plan', 'patch'), source: 'file' as const, pipelineFile: ' pipelines/next.yaml ',
+      inputs: { scope: ' docs/s.md ', other: '  ' }, to: 'report', note: '  revoke per device ',
+    };
+    expect(buildRerunBody(draft)).toEqual({
+      from: 'plan', mode: 'patch', pipeline: 'pipelines/next.yaml', inputs: { scope: 'docs/s.md' }, to: 'report', contextTexts: ['revoke per device'],
+    });
+    expect(buildRerunBody({ ...initialDraft('plan'), source: 'current' })).toEqual({ from: 'plan', mode: 'reforge' });
+  });
+
+  it('turns a node path into the point it reruns from', () => {
+    expect(pointOf('plan')).toBe('plan');
+    expect(pointOf('build/02-auth-api')).toBe('build:02');
+    expect(pointOf('build/02-auth-api/implement')).toBe('build:02');
+  });
+
+  it('a patch needs a note or a file; a reforge needs nothing', () => {
+    expect(extraContextProblem(initialDraft('plan'))).toBeUndefined();
+    expect(extraContextProblem(initialDraft('plan', 'patch'))).toBe(PATCH_NEEDS_CONTEXT);
+    expect(extraContextProblem({ ...initialDraft('plan', 'patch'), note: '   ' })).toBe(PATCH_NEEDS_CONTEXT);
+    expect(extraContextProblem({ ...initialDraft('plan', 'patch'), note: 'x' })).toBeUndefined();
+    expect(extraContextProblem({ ...initialDraft('plan', 'patch'), files: [new File(['a'], 'a.md')] })).toBeUndefined();
+  });
+});
+
+describe('rerun-form errors on fields', () => {
+  it('puts each 422 error on the longest matching field and keeps the rest general', () => {
+    const failure = new ApiFailure(422, 'bad', [
+      { code: 'unknown-step', path: 'from', message: 'no step' },
+      { code: 'file-not-found', path: 'inputs.scope', message: 'missing' },
+      { code: 'file-not-found', path: 'extraContext.files[0]', message: 'gone' },
+      { code: 'repo-mismatch', path: 'inputs', message: 'repos differ' },
+      { code: 'changed-step', path: 'steps[1]', message: 'changed' },
+    ]);
+    const { byField, general } = failure.onFields(['from', 'inputs', 'inputs.scope', 'extraContext']);
+    expect(byField.get('from')?.map(e => e.message)).toEqual(['no step']);
+    expect(byField.get('inputs.scope')?.map(e => e.message)).toEqual(['missing']);
+    expect(byField.get('inputs')?.map(e => e.message)).toEqual(['repos differ']);
+    expect(byField.get('extraContext')?.map(e => e.message)).toEqual(['gone']);
+    expect(general).toEqual(['steps[1]: changed']);
+    expect(new ApiFailure(500, 'boom').onFields(['from']).general).toEqual(['boom']);
+  });
+});
+
+describe('rerun-form preview', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('debounces: a burst of changes asks planRerun once, with the last request', () => {
+    const gateway = new FakeGateway();
+    const form = new RerunForm(gateway, 'r1', initialDraft('plan'), ['scope']);
+    form.setInput('scope', 'd');
+    form.setInput('scope', 'docs');
+    form.set('to', 'report');
+    vi.advanceTimersByTime(PREVIEW_DELAY_MS - 1);
+    expect(gateway.asked).toHaveLength(0);
+    vi.advanceTimersByTime(1);
+    expect(gateway.asked.map(a => a.body)).toEqual([{ from: 'plan', mode: 'reforge', snapshot: true, inputs: { scope: 'docs' }, to: 'report' }]);
+    expect(form.preview.value.kind).toBe('loading');
+  });
+
+  it('drops a stale answer: only the latest request sets the preview', async () => {
+    const gateway = new FakeGateway();
+    const form = new RerunForm(gateway, 'r1', initialDraft('plan'));
+    form.refresh();
+    form.set('from', 'build:02');
+    vi.advanceTimersByTime(PREVIEW_DELAY_MS);
+    expect(gateway.asked).toHaveLength(2);
+    gateway.asked[1]?.settle(preview('build:02'));
+    await vi.runAllTimersAsync();
+    gateway.asked[0]?.settle(preview('plan'));
+    await vi.runAllTimersAsync();
+    const state = form.preview.value;
+    expect(state.kind === 'ready' ? state.preview.from : state.kind).toBe('build:02');
+  });
+
+  it('shows 422s of the preview on their fields', async () => {
+    const gateway = new FakeGateway();
+    const form = new RerunForm(gateway, 'r1', initialDraft('plan'));
+    form.refresh();
+    gateway.asked[0]?.settle(new ApiFailure(422, 'bad', [{ code: 'invalid-value', path: 'to', message: 'before the point' }]));
+    await vi.runAllTimersAsync();
+    expect(form.preview.value.kind).toBe('invalid');
+    expect(form.errors.value.byField.get('to')?.[0]?.message).toBe('before the point');
+  });
+
+  it('does not ask for a patch preview without extra context, and refuses to launch it', async () => {
+    const gateway = new FakeGateway();
+    const form = new RerunForm(gateway, 'r1', initialDraft('plan', 'patch'));
+    form.refresh();
+    expect(gateway.asked).toHaveLength(0);
+    expect(form.preview.value.kind).toBe('waiting');
+    expect(await form.launch()).toBeUndefined();
+    expect(gateway.launched).toHaveLength(0);
+    expect(form.contextProblem).toBe(PATCH_NEEDS_CONTEXT);
+    expect(form.errors.value.byField.get('extraContext')?.[0]?.message).toBe(PATCH_NEEDS_CONTEXT);
+    form.set('note', 'sessions must be revocable');
+    expect(form.contextProblem).toBeUndefined();
+    vi.advanceTimersByTime(PREVIEW_DELAY_MS);
+    expect(gateway.asked[0]?.body).toMatchObject({ mode: 'patch', contextTexts: ['sessions must be revocable'] });
+  });
+
+  it('launches with the request and its files, and returns the new run id or the errors', async () => {
+    const gateway = new FakeGateway();
+    const form = new RerunForm(gateway, 'r1', initialDraft('build:02', 'patch'));
+    const file = new File(['x'], 'notes.md');
+    form.addFiles([file]);
+    expect(await form.launch()).toBe('r2');
+    expect(gateway.launched[0]).toEqual({ from: 'build:02', mode: 'patch', snapshot: true });
+    gateway.launchAnswer = new ApiFailure(422, 'bad', [{ code: 'file-not-found', path: 'extraContext.files[0]', message: 'gone' }]);
+    expect(await form.launch()).toBeUndefined();
+    expect(form.errors.value.byField.get('extraContext')?.[0]?.message).toBe('gone');
+    expect(form.launching.value).toBe(false);
+  });
+
+  it('a Debouncer runs only the last call, and cancel stops it', () => {
+    const debouncer = new Debouncer(100);
+    const calls: number[] = [];
+    debouncer.schedule(() => calls.push(1));
+    debouncer.schedule(() => calls.push(2));
+    vi.advanceTimersByTime(100);
+    debouncer.schedule(() => calls.push(3));
+    debouncer.cancel();
+    vi.advanceTimersByTime(100);
+    expect(calls).toEqual([2]);
+  });
+});
