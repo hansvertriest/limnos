@@ -7,7 +7,7 @@
  * @rejected The commands importing these helpers from cli-app: cli-app ⇄ commands became a module cycle.
  */
 import type { ParseArgsConfig } from 'node:util';
-import type { Engine } from '@limnos/engine';
+import type { Engine, EngineConfig } from '@limnos/engine';
 import type { OutputFormatter } from '../output/output-formatter.js';
 import type { ProgressRenderer } from '../output/progress-renderer.js';
 
@@ -34,6 +34,8 @@ export type CommandOptions = NonNullable<ParseArgsConfig['options']>;
 /** What a command gets to work with. */
 export interface CommandContext {
   readonly engine: Engine;
+  /** The config `engine` was built with, for a command that hands it on (`ui`). */
+  readonly config: EngineConfig;
   readonly formatter: OutputFormatter;
   readonly progress: ProgressRenderer;
   readonly out: (text: string) => void;
