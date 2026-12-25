@@ -62,6 +62,18 @@ export function ValidateScreen({ path }: { readonly path?: string | undefined })
   );
 }
 
+/**
+ * Whether an error's file is the pipeline being validated. The engine reports absolute paths and the
+ * user types one relative to the project root, which the browser doesn't know, so a file counts as
+ * the same when it ends with the typed path.
+ */
+function isSameFile(file: string, path: string): boolean {
+  const norm = (p: string): string => p.replace(/\\/g, '/').replace(/^(\.\/)+/, '');
+  const a = norm(file);
+  const b = norm(path);
+  return a === b || a.endsWith(`/${b}`);
+}
+
 async function validate(path: string): Promise<Checked> {
   try {
     return { kind: 'valid', entry: await api.validate(path) };
@@ -96,7 +108,7 @@ function Result({ path, checked }: { readonly path: string; readonly checked: Re
               <span class="c">{error.code}</span>
               {' '}
               <span class="fnt mono" style={{ fontSize: '11px' }}>
-                {error.file !== undefined && error.file !== path ? `${error.file} ` : ''}
+                {error.file !== undefined && !isSameFile(error.file, path) ? `${error.file} ` : ''}
                 {error.line !== undefined ? `line ${error.line}${error.column !== undefined ? `:${error.column}` : ''}` : ''}
               </span>
             </div>
