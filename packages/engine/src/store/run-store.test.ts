@@ -23,7 +23,7 @@ afterEach(async () => {
 function run(id: string, overrides: Partial<Run> = {}): Run {
   return {
     formatVersion: RUN_FORMAT_VERSION, id, pipeline: 'demo', pipelineFile: '/p.yaml', inputs: {}, repos: {},
-    status: 'running', startedAt: '2026-12-23T14:12:00Z', costUsd: 0, tokens: { input: 0, output: 0 }, warnings: [], ...overrides,
+    status: 'running', startedAt: '2026-12-23T14:12:00Z', costUsd: 0, tokens: { input: 0, output: 0 }, warnings: [], extraContext: [], ...overrides,
   };
 }
 
@@ -46,6 +46,39 @@ describe('RunStore', () => {
     await store.writeRun({ ...run(id), formatVersion: 99 });
     await expect(store.readRun(id)).rejects.toBeInstanceOf(UnknownFormatError);
     expect(await store.readRun('nope')).toBeUndefined();
+  });
+
+  it('reads a v1 run as a reforge without extra context', async () => {
+    const id = '20261223-1000-aaa';
+    const { extraContext: _dropped, ...v1 } = run(id, { parent: '20261222-0900-bbb', from: 'build' });
+    await mkdir(store.runDir(id), { recursive: true });
+    await writeFile(join(store.runDir(id), 'run.json'), JSON.stringify({ ...v1, formatVersion: 1 }));
+    expect(await store.readRun(id)).toMatchObject({ formatVersion: 1, mode: 'reforge', extraContext: [] });
+    expect((await store.listRuns())[0]).toMatchObject({ id, mode: 'reforge', hasExtraContext: false });
+  });
+
+  it('copies extra context into extra-context/<added-by>/: texts as note.md, files under their names', async () => {
+    const id = await store.createRun();
+    const parent = '20261222-0900-bbb';
+    await writeFile(join(root, 'notes.md'), 'use JWT');
+    await writeFile(join(root, 'note.md'), 'clash');
+    const stored = await store.snapshotExtraContext(id, [
+      { kind: 'text', addedBy: parent, note: 'first' },
+      { kind: 'file', addedBy: parent, source: '/orig/notes.md', from: join(root, 'notes.md') },
+      { kind: 'text', addedBy: id, note: 'second' },
+      { kind: 'text', addedBy: id, note: 'third' },
+      { kind: 'file', addedBy: id, source: join(root, 'note.md'), from: join(root, 'note.md') },
+    ]);
+    const dir = join(store.runDir(id), 'extra-context');
+    expect(stored.map(entry => entry.path)).toEqual([
+      join(dir, parent, 'note.md'), join(dir, parent, 'notes.md'), join(dir, id, 'note.md'), join(dir, id, 'note.md'), join(dir, id, '2-note.md'),
+    ]);
+    expect(stored[1]).toMatchObject({ kind: 'file', source: '/orig/notes.md' });
+    expect(await readFile(join(dir, id, 'note.md'), 'utf8')).toBe('second\n\n---\n\nthird\n');
+    await store.writeRun(run(id, { extraContext: stored }));
+    const items = await store.readExtraContext(id);
+    expect(items?.map(item => item.text)).toEqual(['first', 'use JWT', 'second', 'third', 'clash']);
+    expect((await store.listRuns())[0]?.hasExtraContext).toBe(true);
   });
 
   it('treats anything that is not a run id as an unknown run, even if it names a folder with a run in it', async () => {

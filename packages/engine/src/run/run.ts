@@ -1,16 +1,20 @@
 /**
  * @entity run
- * @holds A run's record (run.json): formatVersion, id (`20261223-1412-a3f`), pipeline name, input values, repo bindings, parent + from (reruns), to, status (running, succeeded, failed), timings, cost and token totals, warnings (e.g. changed earlier steps). A list view uses a summary of it (id, pipeline, status, parent, duration, cost).
+ * @holds A run's record (run.json): formatVersion (2), id (`20261223-1412-a3f`), pipeline name, input values, repo bindings, parent + from + mode (reruns), extra context, to, status (running, succeeded, failed), timings, cost and token totals, warnings (e.g. changed earlier steps, dropped slices). A list view uses a summary of it (id, pipeline, status, mode, parent, duration, cost).
  * @invariant formatVersion is written on every run; readers refuse a format they don't know.
  * @invariant A parent run is never changed by its reruns.
  * @invariant Status is written after every state change, so a crashed run is still readable.
- * @dependsOn repo-binding, step-path, step-run
+ * @dependsOn repo-binding, step-path, step-run, extra-context
  */
+import type { ExtraContextEntry } from './extra-context.js';
 import type { RepoBinding } from './repo-binding.js';
 import type { StepRun, TokenUsage } from './step-run.js';
 
 /** The version of the `runs/<id>/` layout this engine writes and reads. */
-export const RUN_FORMAT_VERSION = 1;
+export const RUN_FORMAT_VERSION = 2;
+
+/** Older layout versions this engine still reads (a v1 run reads as a reforge without extra context). */
+export const READABLE_FORMAT_VERSIONS: readonly number[] = [1, RUN_FORMAT_VERSION];
 
 export interface Run {
   readonly formatVersion: number;
@@ -23,6 +27,10 @@ export interface Run {
   readonly parent?: string;
   /** The rerun point in user form, e.g. `build:03`. */
   readonly from?: string;
+  /** Reruns: how the nodes from the point run again. */
+  readonly mode?: RerunMode;
+  /** The user's extra context, inherited entries first; empty for a run without any. */
+  readonly extraContext: readonly ExtraContextEntry[];
   readonly to?: string;
   readonly status: RunStatus;
   readonly startedAt: string;
@@ -33,6 +41,13 @@ export interface Run {
   readonly error?: string;
   readonly warnings: readonly string[];
 }
+
+/**
+ * How a rerun runs the nodes from its point: `reforge` runs them again from scratch, `patch`
+ * changes their previous result.
+ * @entity run
+ */
+export type RerunMode = 'reforge' | 'patch';
 
 /** @entity run */
 export type RunStatus = 'running' | 'succeeded' | 'failed';
@@ -51,6 +66,9 @@ export interface RunSummary {
   readonly pipeline: string;
   readonly status: RunStatus;
   readonly parent?: string;
+  readonly mode?: RerunMode;
+  /** Whether the run has extra context. */
+  readonly hasExtraContext: boolean;
   readonly startedAt: string;
   readonly durationMs?: number;
   readonly costUsd: number;
@@ -72,6 +90,8 @@ export function summarize(run: Run): RunSummary {
     pipeline: run.pipeline,
     status: run.status,
     ...run.parent !== undefined ? { parent: run.parent } : {},
+    ...run.mode !== undefined ? { mode: run.mode } : {},
+    hasExtraContext: run.extraContext.length > 0,
     startedAt: run.startedAt,
     ...run.durationMs !== undefined ? { durationMs: run.durationMs } : {},
     costUsd: run.costUsd,

@@ -1,4 +1,4 @@
-# Run storage layout (`formatVersion` 1)
+# Run storage layout (`formatVersion` 2)
 
 Every run lives in its own folder, `runs/<id>/`. This layout is a **client contract**: any client
 (the CLI, a UI, a dyffle exporter, a script) may read it without going through the engine. The
@@ -7,6 +7,10 @@ engine's `RunStore` (`packages/engine/src/store/run-store.ts`) is its only write
 A change to this layout bumps `formatVersion` (in `run.json`, `RUN_FORMAT_VERSION` in
 `run/run.ts`) and updates this document. The engine refuses to read a run with a version it doesn't
 know, and clients should do the same.
+
+The engine writes version 2 and still reads version 1. A v1 run reads as a v2 run without extra
+context (`extraContext: []`), and a v1 rerun reads as `mode: reforge`. What v2 added: the
+`extra-context/` folder and the `run.json` fields `mode` and `extraContext`.
 
 ## Run id
 
@@ -25,6 +29,10 @@ runs/<id>/
     pipeline.yaml
     <project-relative path of each referenced file>
   inputs/              copies of file inputs: <name><ext>
+  extra-context/       the user's extra context (reruns), one folder per run that added entries
+    <run-id>/
+      note.md          the texts that run added
+      <file name>      copies of the files that run added
   steps/               one folder per node (see below)
   workspace/
     <repo>/            a git worktree per repo, on the run's branches
@@ -37,6 +45,13 @@ runs/<id>/
 - **`inputs/`**: a file input is copied to `inputs/<name><ext>` (the source's extension), e.g.
   `inputs/scope.md`. A text input is not copied: its value lives in `run.json`, and it is written
   to `context/input-<name>.txt` of each node that uses it as context.
+- **`extra-context/`** holds the extra context the user gave a rerun (`limnos rerun
+  --context-text/--context-file`), including the entries the run inherited from its parent. Each
+  run that added entries has a folder named by its id: its texts go into one `note.md` (several
+  texts are separated by a line `---` with a blank line on each side), its files are copied under
+  their names (a clash gets a number prefix, `2-notes.md`). Inherited entries are copied from the
+  parent, so a run folder is complete on its own. The folder is written when the run is created
+  and never changed after.
 - **`workspace/<repo>/`** is a worktree of the source repo. The source checkout is never touched.
 
 ## Writes
@@ -52,7 +67,7 @@ runs/<id>/
 
 | Field | Type | Meaning |
 |---|---|---|
-| `formatVersion` | number | `1` |
+| `formatVersion` | number | `2` |
 | `id` | string | The run id |
 | `pipeline` | string | The pipeline's `name` |
 | `pipelineFile` | string | Absolute path of the pipeline file the run started from (the snapshot is in `pipeline/`) |
@@ -60,6 +75,8 @@ runs/<id>/
 | `repos` | object | Repo bindings by name (below) |
 | `parent` | string? | Reruns: the parent run's id |
 | `from` | string? | Reruns: the rerun point in user form, e.g. `build:03` |
+| `mode` | `reforge` \| `patch`? | Reruns: how the nodes from the point run again (`reforge`: from scratch) |
+| `extraContext` | array | The user's extra context, inherited entries first (below); `[]` for none |
 | `to` | string? | The step the run stops after |
 | `status` | `running` \| `succeeded` \| `failed` | |
 | `startedAt`, `finishedAt` | ISO string | `finishedAt` once finished |
@@ -68,6 +85,20 @@ runs/<id>/
 | `tokens` | `{ input, output }` | Token totals, same rule |
 | `error` | string? | Why the run failed; `the run was cancelled` after a cancel (Ctrl-C) |
 | `warnings` | string[] | E.g. reused steps whose fingerprint changed |
+
+An extra context entry (`extraContext[]`), in the order the agent gets them:
+
+| Field | Meaning |
+|---|---|
+| `kind` | `text` or `file` |
+| `addedBy` | The id of the run that added the entry (this run, or an ancestor for an inherited one) |
+| `note` | `text`: the text |
+| `source` | `file`: absolute path of the file the user first gave |
+| `path` | Absolute path of the entry's file in `extra-context/<addedBy>/` (`note.md` for a text) |
+
+Every agent node that runs again in the rerun gets every entry as a context path, labelled
+`Additional context from the user for rerun <addedBy>` (a file: `…: <file name>`). Reused nodes
+never get them.
 
 A repo binding (`repos.<name>`):
 

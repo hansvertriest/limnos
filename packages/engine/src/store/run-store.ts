@@ -1,9 +1,9 @@
 /**
  * @mechanic run-store
  * @responsibility Be the only reader and writer of the documented `runs/<id>/` layout.
- * @hides A repository (Repository pattern) over the file system. Hides the folder layout, file names, formatVersion, run-id generation, atomic writes (write-then-rename so a crash never leaves a half file), the pipeline/context/input snapshot, transcript appends, and copying a reused node from a parent run.
- * @interface createRun() → run id + folders; snapshot(pipeline files, inputs, root); write/read run, step-run, refs; nodeDirs(step-path) → output and context dirs; appendTranscript / appendLog / appendEvent; copyNode(parent, run, step-path) → the node's state with its paths moved into the run; listRuns(filter) → summaries; readOutput, readTranscript.
- * @dependsOn run, step-run, refs, step-path-codec, pipeline, engine-event, validation-error
+ * @hides A repository (Repository pattern) over the file system. Hides the folder layout, file names, formatVersion, run-id generation, atomic writes (write-then-rename so a crash never leaves a half file), the pipeline/context/input snapshot, the `extra-context/` folder (per run that added entries, its texts as `note.md` and copies of its files), transcript appends, and copying a reused node from a parent run. Layout version 2: it writes 2 and still reads 1, a v1 run reading as a reforge without extra context.
+ * @interface createRun() → run id + folders; snapshot(pipeline files, inputs, root); snapshotExtraContext(bound entries) → stored entries; readExtraContext(id) → entries with their text; write/read run, step-run, refs; nodeDirs(step-path) → output and context dirs; appendTranscript / appendLog / appendEvent; copyNode(parent, run, step-path) → the node's state with its paths moved into the run; listRuns(filter) → summaries; readOutput, readTranscript.
+ * @dependsOn run, step-run, refs, step-path-codec, pipeline, engine-event, validation-error, extra-context
  * @rejected Each component writing its own files: the layout is a public contract, and scattered writers break it silently.
  * @invariant The layout it writes is exactly the documented one; a layout change bumps formatVersion.
  */
@@ -13,8 +13,9 @@ import { copyFile, cp, mkdir, readdir, readFile, rename, rm, writeFile } from 'n
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import type { EngineEvent, LogStream } from '../events/engine-event.js';
 import type { Pipeline } from '../pipeline/pipeline.js';
+import type { BoundExtraContext, ExtraContextEntry, ExtraContextItem } from '../run/extra-context.js';
 import type { Refs } from '../run/refs.js';
-import { RUN_FORMAT_VERSION, summarize } from '../run/run.js';
+import { READABLE_FORMAT_VERSIONS, RUN_FORMAT_VERSION, summarize } from '../run/run.js';
 import type { InputValue, Run, RunSummary } from '../run/run.js';
 import type { StepRun } from '../run/step-run.js';
 import { stepPathCodec } from '../step-path/step-path-codec.js';
@@ -59,6 +60,10 @@ const TRANSCRIPT_FILE = 'transcript.jsonl';
 const STEPS_DIR = 'steps';
 const PIPELINE_DIR = 'pipeline';
 const PIPELINE_FILE = 'pipeline.yaml';
+const EXTRA_CONTEXT_DIR = 'extra-context';
+const NOTE_FILE = 'note.md';
+/** Separates the texts of one run in its `note.md`. */
+const NOTE_SEPARATOR = '\n\n---\n\n';
 const ID_ATTEMPTS = 20;
 /** The run id format `createRun` makes (`20261223-1412-a3f`). */
 const RUN_ID = /^\d{8}-\d{4}-[0-9a-f]{3}$/;
@@ -151,6 +156,57 @@ export class RunStore {
     return values;
   }
 
+  /**
+   * Copies extra context into `extra-context/<added-by>/`: the texts a run added go into one
+   * `note.md`, its files keep their names (a clash gets a number prefix). Returns the stored
+   * entries in the same order.
+   */
+  public async snapshotExtraContext(id: string, entries: readonly BoundExtraContext[]): Promise<ExtraContextEntry[]> {
+    const root = join(this.runDir(id), EXTRA_CONTEXT_DIR);
+    const notes = new Map<string, string[]>();
+    for (const entry of entries) {
+      if (entry.kind === 'text') {
+        notes.set(entry.addedBy, [...notes.get(entry.addedBy) ?? [], entry.note]);
+      }
+    }
+    for (const [addedBy, texts] of notes) {
+      const file = this.inside(root, join(addedBy, NOTE_FILE));
+      await mkdir(dirname(file), { recursive: true });
+      await writeFile(file, `${texts.join(NOTE_SEPARATOR)}\n`);
+    }
+    const taken = new Set<string>();
+    const stored: ExtraContextEntry[] = [];
+    for (const entry of entries) {
+      if (entry.kind === 'text') {
+        stored.push({ kind: 'text', addedBy: entry.addedBy, note: entry.note, path: this.inside(root, join(entry.addedBy, NOTE_FILE)) });
+        continue;
+      }
+      let name = basename(entry.source);
+      for (let n = 2; name === NOTE_FILE || taken.has(join(entry.addedBy, name)); n++) {
+        name = `${n}-${basename(entry.source)}`;
+      }
+      taken.add(join(entry.addedBy, name));
+      const copy = this.inside(root, join(entry.addedBy, name));
+      await copyInto(entry.from, copy);
+      stored.push({ kind: 'file', addedBy: entry.addedBy, source: entry.source, path: copy });
+    }
+    return stored;
+  }
+
+  /** The run's extra context with each entry's text, or undefined if there is no such run. */
+  public async readExtraContext(id: string): Promise<ExtraContextItem[] | undefined> {
+    const run = await this.readRun(id);
+    if (run === undefined) {
+      return undefined;
+    }
+    const items: ExtraContextItem[] = [];
+    for (const entry of run.extraContext) {
+      const text = entry.kind === 'text' ? entry.note : await readText(entry.path);
+      items.push({ entry, ...text !== undefined ? { text } : {} });
+    }
+    return items;
+  }
+
   public async writeRun(run: Run): Promise<void> {
     await writeJsonAtomic(join(this.runDir(run.id), RUN_FILE), run);
   }
@@ -161,10 +217,13 @@ export class RunStore {
       return undefined;
     }
     const run = await readJson<Run>(join(this.runDir(id), RUN_FILE));
-    if (run !== undefined && run.formatVersion !== RUN_FORMAT_VERSION) {
-      throw new UnknownFormatError(`run ${id} has format version ${String(run.formatVersion)}; this engine reads version ${RUN_FORMAT_VERSION}`);
+    if (run === undefined) {
+      return undefined;
     }
-    return run;
+    if (!READABLE_FORMAT_VERSIONS.includes(run.formatVersion)) {
+      throw new UnknownFormatError(`run ${id} has format version ${String(run.formatVersion)}; this engine reads versions ${READABLE_FORMAT_VERSIONS.join(' and ')}`);
+    }
+    return upgrade(run);
   }
 
   /** Summaries of every readable run, newest first. */
@@ -387,6 +446,14 @@ export class RunStore {
     }
     return path;
   }
+}
+
+/** A v1 run as v2 reads it: a rerun is a reforge, and there is no extra context. */
+function upgrade(run: Run): Run {
+  if (run.formatVersion === RUN_FORMAT_VERSION) {
+    return run;
+  }
+  return { ...run, ...run.parent !== undefined ? { mode: 'reforge' } : {}, extraContext: [] };
 }
 
 function timestamp(date: Date): string {

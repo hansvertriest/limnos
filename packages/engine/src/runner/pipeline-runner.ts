@@ -94,6 +94,7 @@ export class PipelineRunner {
         startedAt: this.now().toISOString(),
         costUsd: 0,
         tokens: { input: 0, output: 0 },
+        extraContext: [],
         warnings: [],
       };
       await this.store.writeRun(run);

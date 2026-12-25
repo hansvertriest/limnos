@@ -38,7 +38,7 @@ describe('TextFormatter', () => {
       node('build', 'failed', 1), node('build/01-model/implement', 'succeeded', 1.2), node('build/02-api/implement', 'failed', 1.4), node('build/03-ui/implement', 'skipped', 1.6),
     ];
     const run = {
-      formatVersion: 1, id: 'r1', pipeline: 'p', pipelineFile: '/p.yaml', inputs: {}, status: 'failed', startedAt: '2026-12-23T00:00:00Z', costUsd: 0, tokens: { input: 0, output: 0 }, warnings: [],
+      formatVersion: 2, id: 'r1', pipeline: 'p', pipelineFile: '/p.yaml', inputs: {}, status: 'failed', startedAt: '2026-12-23T00:00:00Z', costUsd: 0, tokens: { input: 0, output: 0 }, warnings: [], extraContext: [],
       repos: { a: { name: 'a', path: '/a', base: 'main', baseSha: 'abc1234', worktree: '/project/ws/a', branch: 'limnos/r1/run' } },
     } as const;
     const refs = { a: { branch: 'limnos/r1/run', sha: 'aaaaaaa', slices: { '02-api': { branch: 'limnos/r1/02-api', sha: 'ccccccc' }, '01-model': { branch: 'limnos/r1/01-model', sha: 'bbbbbbb' } } } };

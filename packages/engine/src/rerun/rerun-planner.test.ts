@@ -44,7 +44,7 @@ async function parentRun(overrides: { nodes?: (nodes: StepRun[]) => StepRun[]; s
       a: { name: 'a', path: '/repos/a', base: 'main', baseSha: 'a0', worktree: '/w/a', branch: `limnos/${PARENT}/run` },
       b: { name: 'b', path: '/repos/b', base: 'main', baseSha: 'b0', worktree: '/w/b', branch: `limnos/${PARENT}/run` },
     },
-    status: 'succeeded', startedAt: '2026-12-23T12:00:00Z', costUsd: 0, tokens: { input: 0, output: 0 }, warnings: [],
+    status: 'succeeded', startedAt: '2026-12-23T12:00:00Z', costUsd: 0, tokens: { input: 0, output: 0 }, warnings: [], extraContext: [],
   };
   await store.writeRun(run);
   const slices = await store.writeOutputFile(PARENT, 'slice', 'slices.json', JSON.stringify({ slices: overrides.slices ?? SLICES }));
