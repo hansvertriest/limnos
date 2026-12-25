@@ -45,7 +45,7 @@ export class ProgressRenderer {
       case 'BranchCreated':
         return quiet ? [] : [`${this.indent(event.path)}${this.paint('dim', `branch ${event.repo}  ${event.branch} @ ${short(event.sha)}`)}`];
       case 'StepStarted':
-        return quiet ? [] : [`${this.indent(event.path)}${this.paint('cyan', '▸')} ${event.path}  ${this.paint('dim', event.kind)}`];
+        return quiet ? [] : [`${this.indent(event.path)}${this.paint('cyan', '▸')} ${event.path}  ${this.paint('dim', event.patch === true ? `${event.kind}, patch` : event.kind)}`];
       case 'StepFinished':
         return quiet ? [] : [`${this.indent(event.path)}${this.paint('green', '✓')} ${event.path}  ${this.paint('dim', [seconds(event.durationMs), ...agentFacts(event)].join('  '))}`];
       case 'StepFailed':
@@ -60,6 +60,11 @@ export class ProgressRenderer {
         return [`${this.indent(event.path)}${this.paint('red', '✗')} ${event.path}  ${event.error}`];
       case 'Committed':
         return quiet ? [] : [`${this.indent(event.path)}  ${this.paint('dim', `↳ ${event.repo}  ${short(event.sha)}  ${event.message.split('\n')[0] ?? ''}`)}`];
+      case 'Replayed':
+        if (event.conflicted !== undefined) {
+          return [`${this.indent(event.path)}  ${this.paint('yellow', `⇄ ${event.repo}  replaying ${event.commits.length} commit(s) conflicted in ${event.conflicted.join(', ')}; handed to the agent`)}`];
+        }
+        return quiet ? [] : [`${this.indent(event.path)}  ${this.paint('dim', `⇄ ${event.repo}  replayed ${event.commits.length} commit(s)${event.tip !== undefined ? ` → ${short(event.tip)}` : ''}`)}`];
       case 'Warning':
         return [
           `${this.indent(event.path)}${this.paint('yellow', '!')} ${event.message}`,

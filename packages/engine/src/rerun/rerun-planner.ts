@@ -11,7 +11,7 @@ import type { FileSystem } from '../config/engine-config.js';
 import type { PipelineLoader } from '../loader/pipeline-loader.js';
 import type { DeepReadonly, Pipeline } from '../pipeline/pipeline.js';
 import type { BoundExtraContext } from '../run/extra-context.js';
-import type { RepoRestore, RestorePoint, RestoredSlice } from '../run/refs.js';
+import type { CommitRange, RepoRestore, RestorePoint, RestoredSlice } from '../run/refs.js';
 import type { RerunRequest } from '../run/run-request.js';
 import type { Run } from '../run/run.js';
 import type { StepRun } from '../run/step-run.js';
@@ -22,7 +22,7 @@ import { stepPathCodec } from '../step-path/step-path-codec.js';
 import type { NodePath } from '../step-path/step-path.js';
 import type { Checked, ValidationError, ValidationErrorCode } from '../validation/validation-error.js';
 import { NodeTreatments } from './rerun-plan.js';
-import type { CommitRange, PreviousResult, RerunPlan } from './rerun-plan.js';
+import type { PreviousResult, RerunPlan } from './rerun-plan.js';
 
 /** The part of run-store the planner reads. */
 export type PlannerStore = Pick<RunStore, 'readRun' | 'readStepRuns' | 'readRefs' | 'readRunFile' | 'snapshotDir'>;

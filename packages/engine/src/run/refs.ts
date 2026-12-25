@@ -42,3 +42,13 @@ export interface RestoredSlice {
   readonly path: string;
   readonly sha: string;
 }
+
+/**
+ * A node's own commits in one repo: from `from` (exclusive, the head before the node) to `to`
+ * (its last commit).
+ * @entity refs
+ */
+export interface CommitRange {
+  readonly from: string;
+  readonly to: string;
+}

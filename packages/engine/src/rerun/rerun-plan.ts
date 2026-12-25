@@ -9,23 +9,13 @@
 import type { Fingerprint } from '../fingerprint/fingerprint.js';
 import type { BoundExtraContext } from '../run/extra-context.js';
 import type { RepoSource } from '../run/repo-binding.js';
-import type { RestorePoint } from '../run/refs.js';
+import type { CommitRange, RestorePoint } from '../run/refs.js';
 import type { RerunMode, Run } from '../run/run.js';
 import type { StepRun } from '../run/step-run.js';
 import type { NodePath } from '../step-path/step-path.js';
 
 /** @entity rerun-plan */
 export type Treatment = 'run' | 'patch' | 'fresh';
-
-/**
- * A node's own commits in one repo of the parent: `from` (exclusive, the head before the node) to
- * `to` (its last commit).
- * @entity rerun-plan
- */
-export interface CommitRange {
-  readonly from: string;
-  readonly to: string;
-}
 
 /**
  * What a node produced in the parent run, so a patch can start from it.

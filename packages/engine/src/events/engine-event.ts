@@ -1,6 +1,6 @@
 /**
  * @entity engine-event
- * @holds A typed event: RunStarted (with a rerun's parent, point and mode, and the extra-context count)/Finished/Failed, StepStarted/Finished/Failed/Reused, SliceStarted/Finished/Failed, BranchCreated, Committed, Log, Message (agent text and tool activity), Warning. Each carries run id, sequence number, time and step-path; git events carry the repo name; StepFinished carries cost and turns. A reused slice emits only the StepReused events of its nodes, no Slice events.
+ * @holds A typed event: RunStarted/Finished/Failed, StepStarted/Finished/Failed/Reused, SliceStarted/Finished/Failed, BranchCreated, Committed, Replayed, Log, Message (agent text and tool activity), Warning. Each carries run id, sequence number, time and step-path; git events carry the repo name; StepFinished carries cost and turns. RunStarted carries the mode and the number of extra context entries; StepStarted carries `patch: true` for a patched node; Replayed carries repo, branch, the commits replayed and the new tip, or the conflicted files when the replay was left for the agent. A reused slice emits only the StepReused events of its nodes, no Slice events.
  * @invariant Plain data, JSON-serialisable: the same objects go to subscribers and events.jsonl.
  * @invariant Carries no presentation (no colours, no formatted text beyond the agent's own messages).
  * @dependsOn step-path, fingerprint, run
@@ -39,7 +39,13 @@ export type EventBody =
   }
   | { readonly type: 'RunFinished'; readonly durationMs: number; readonly costUsd: number }
   | { readonly type: 'RunFailed'; readonly error: string; readonly durationMs: number; readonly path?: string }
-  | { readonly type: 'StepStarted'; readonly path: string; readonly kind: 'agent' | 'command' | 'stack' }
+  | {
+    readonly type: 'StepStarted';
+    readonly path: string;
+    readonly kind: 'agent' | 'command' | 'stack';
+    /** A patched node: it changes its result from the parent instead of starting over. */
+    readonly patch?: true;
+  }
   | {
     readonly type: 'StepFinished';
     readonly path: string;
@@ -57,6 +63,19 @@ export type EventBody =
   | { readonly type: 'SliceFailed'; readonly path: string; readonly error: string }
   | { readonly type: 'BranchCreated'; readonly repo: string; readonly branch: string; readonly sha: string; readonly path?: string }
   | { readonly type: 'Committed'; readonly repo: string; readonly branch: string; readonly sha: string; readonly message: string; readonly path: string }
+  /**
+   * A patched node's own commits from the parent replayed onto the branch: the new `tip`, or, when
+   * the replay conflicted and was left in the worktree for the agent, the `conflicted` files.
+   */
+  | {
+    readonly type: 'Replayed';
+    readonly repo: string;
+    readonly branch: string;
+    readonly path: string;
+    readonly commits: readonly string[];
+    readonly tip?: string;
+    readonly conflicted?: readonly string[];
+  }
   | { readonly type: 'Log'; readonly path: string; readonly stream: LogStream; readonly text: string }
   | { readonly type: 'Message'; readonly path: string; readonly role: 'assistant' | 'tool'; readonly text: string }
   | {

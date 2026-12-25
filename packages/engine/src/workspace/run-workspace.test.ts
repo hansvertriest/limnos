@@ -256,6 +256,96 @@ describe('RunWorkspace', () => {
     });
   });
 
+  describe('replays', () => {
+    const ws = (repo: string) => join(root.dir, 'run/workspace', repo);
+    /** A parent's node: two commits on a side branch of repo a from main. */
+    async function parentRange(content: string): Promise<{ from: string; to: string; commits: string[] }> {
+      const a = join(root.dir, 'a');
+      const from = git(a, 'rev-parse', 'main');
+      git(a, 'checkout', '--quiet', '-b', 'parent');
+      await writeFile(join(a, 'shared.txt'), content);
+      git(a, 'add', '--all');
+      git(a, 'commit', '--quiet', '-m', 'parent one');
+      const one = git(a, 'rev-parse', 'HEAD');
+      await writeFile(join(a, 'more.txt'), 'more\n');
+      git(a, 'add', '--all');
+      git(a, 'commit', '--quiet', '-m', 'parent two');
+      const to = git(a, 'rev-parse', 'HEAD');
+      git(a, 'checkout', '--quiet', 'main');
+      return { from, to, commits: [one, to] };
+    }
+    const node = { step: 'implement' };
+
+    it('fast-forwards when the head is still where the range started, and the node\'s commit is its tip', async () => {
+      const range = await parentRange('parent\n');
+      await workspace.prepare();
+      const outcome = await workspace.replay(node, { a: range });
+      expect(outcome).toEqual({ replayed: { a: range.commits }, conflicts: [] });
+      expect(git(ws('a'), 'rev-parse', 'HEAD')).toBe(range.to);
+      expect(workspace.tips()['a']?.sha).toBe(range.to);
+      expect(events.filter(e => e.type === 'Replayed')).toMatchObject([{ repo: 'a', branch: 'limnos/r1/run', path: 'implement', commits: range.commits, tip: range.to }]);
+      expect(await workspace.commitStep(node, 'auto')).toEqual({ ok: true, commits: { a: range.to } });
+      expect(git(join(root.dir, 'a'), 'rev-parse', 'parent')).toBe(range.to);
+    });
+
+    it('cherry-picks onto a moved head keeping the messages, and commits the node\'s work on top', async () => {
+      const range = await parentRange('parent\n');
+      await workspace.prepare();
+      await writeFile(join(ws('a'), 'other.txt'), 'x');
+      await workspace.commitStep({ step: 'before' }, 'auto');
+      await workspace.replay(node, { a: range });
+      expect(git(ws('a'), 'log', '-2', '--format=%s')).toBe('parent two\nparent one');
+      await writeFile(join(ws('a'), 'work.txt'), 'w');
+      const result = await workspace.commitStep(node, 'auto');
+      const head = git(ws('a'), 'rev-parse', 'HEAD');
+      expect(result).toEqual({ ok: true, commits: { a: head } });
+      expect(git(ws('a'), 'log', '-1', '--format=%B')).toContain(`Replays ${range.commits.map(c => c.slice(0, 7)).join(', ')}`);
+      // The parent's commits are untouched.
+      expect(git(join(root.dir, 'a'), 'rev-parse', 'parent')).toBe(range.to);
+    });
+
+    it('leaves a conflict as one squashed apply, refuses to commit it unresolved, and concludes it once resolved', async () => {
+      const range = await parentRange('parent\n');
+      await workspace.prepare();
+      await writeFile(join(ws('a'), 'shared.txt'), 'new base\n');
+      await workspace.commitStep({ step: 'before' }, 'auto');
+      const start = git(ws('a'), 'rev-parse', 'HEAD');
+      const outcome = await workspace.replay(node, { a: range });
+      expect(outcome.conflicts).toEqual([{ repo: 'a', files: ['shared.txt'], commits: range.commits }]);
+      expect(git(ws('a'), 'rev-parse', 'HEAD')).toBe(start);
+      expect(events.filter(e => e.type === 'Replayed')).toMatchObject([{ repo: 'a', commits: range.commits, conflicted: ['shared.txt'] }]);
+
+      const refused = await workspace.commitStep(node, 'auto');
+      expect(refused).toEqual({ ok: false, error: 'the replay conflict is not resolved: a (shared.txt)' });
+      // Staged, but with the markers still in: still refused.
+      git(ws('a'), 'add', '--all');
+      expect((await workspace.commitStep(node, 'auto')).ok).toBe(false);
+
+      await writeFile(join(ws('a'), 'shared.txt'), 'new base and parent\n');
+      const done = await workspace.commitStep(node, 'auto');
+      const head = git(ws('a'), 'rev-parse', 'HEAD');
+      expect(done).toEqual({ ok: true, commits: { a: head } });
+      expect(git(ws('a'), 'rev-parse', 'HEAD^')).toBe(start);
+      expect(git(ws('a'), 'show', 'HEAD:more.txt')).toBe('more');
+      expect(git(ws('a'), 'log', '-1', '--format=%B')).toContain('Replays');
+    });
+
+    it('aborts a replay: every repo back on its head from before it', async () => {
+      const range = await parentRange('parent\n');
+      await workspace.prepare();
+      await writeFile(join(ws('a'), 'shared.txt'), 'new base\n');
+      await workspace.commitStep({ step: 'before' }, 'auto');
+      const start = git(ws('a'), 'rev-parse', 'HEAD');
+      await workspace.replay(node, { a: range });
+      await workspace.abortReplay(node);
+      expect(git(ws('a'), 'rev-parse', 'HEAD')).toBe(start);
+      expect(git(ws('a'), 'status', '--porcelain')).toBe('');
+      expect(workspace.tips()['a']?.sha).toBe(start);
+      // Nothing pending any more: a later commit is a normal one.
+      expect(await workspace.commitStep(node, 'auto')).toEqual({ ok: true, commits: {} });
+    });
+  });
+
   it('restores a rerun\'s branches under its own id at the recorded SHAs and opens the next slice on top', async () => {
     // Make two commits in a so there is a SHA other than main to restore.
     const a = join(root.dir, 'a');

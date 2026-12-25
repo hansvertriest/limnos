@@ -63,7 +63,7 @@ function logLine(event: EngineEvent): string | undefined {
     case 'RunFailed':
       return `run failed${event.path !== undefined ? ` at ${event.path}` : ''}: ${event.error}`;
     case 'StepStarted':
-      return `${event.path} started (${event.kind})`;
+      return `${event.path} started (${event.kind}${event.patch === true ? ', patch' : ''})`;
     case 'StepFinished':
       return `${event.path} succeeded in ${event.durationMs} ms`;
     case 'StepFailed':
@@ -80,6 +80,10 @@ function logLine(event: EngineEvent): string | undefined {
       return `${event.repo}: branch ${event.branch} at ${event.sha}`;
     case 'Committed':
       return `${event.repo}: ${event.path} committed ${event.sha} on ${event.branch}`;
+    case 'Replayed':
+      return event.conflicted !== undefined
+        ? `${event.repo}: ${event.path} replay of ${event.commits.length} commit(s) conflicted in ${event.conflicted.join(', ')}; left for the agent`
+        : `${event.repo}: ${event.path} replayed ${event.commits.length} commit(s) on ${event.branch}${event.tip !== undefined ? `, now at ${event.tip}` : ''}`;
     case 'Warning':
       return `warning${event.path !== undefined ? ` ${event.path}` : ''}: ${event.message}`;
     case 'Log':

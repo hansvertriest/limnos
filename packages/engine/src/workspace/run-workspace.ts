@@ -1,8 +1,8 @@
 /**
  * @mechanic run-workspace
  * @responsibility Own a run's workspace and branch layout across all its repos: worktrees, the run branch, slice branches, commits and the commit policy.
- * @hides A service per run, using git-client. A scratch mode for dry runs: worktrees detached at the restored tips, no branches, no commits, removed afterwards. Hides the workspace folder, branch naming (the run branch `limnos/<run-id>/run` and slice branches `limnos/<run-id>/<slice-key>`, side by side because git can't nest a branch under another), which branch each repo's worktree is on (its head: the run branch, then its latest slice branch, so after a stack every repo is on the top of its stack), branching a slice off that repo's previous slice branch (or its run branch), the commit message `limnos(<step>[/<slice>]): …`, the policy checks (commit none + changes = failure; changes in a repo the slice doesn't list = failure), and restoring a rerun's branches under the new run id at recorded SHAs.
- * @interface create(run id, workspace dir, repo sources) → workspace with its repo bindings; prepare(restore point?) → refs; openSlice(slice node, slice repos) → the slice branch and the repos it applies to; sliceBranch(slice node) → a restored slice's branch; commitStep(node, policy, allowed repos?) → commits per repo or a policy failure; tips() → refs; a scratch factory's dispose() removes its workspaces' worktrees. Refs are recorded through an injected callback before their events are published.
+ * @hides A service per run, using git-client. Hides the workspace folder, branch naming (the run branch `limnos/<run-id>/run` and slice branches `limnos/<run-id>/<slice-key>`, side by side because git can't nest a branch under another), which branch each repo's worktree is on (its head: the run branch, then its latest slice branch, so after a stack every repo is on the top of its stack), branching a slice off that repo's previous slice branch (or its run branch), the commit message `limnos(<step>[/<slice>]): …`, the policy checks (commit none + changes = failure; changes in a repo the slice doesn't list = failure), and restoring a rerun's branches under the new run id at recorded SHAs. Replaying a node's own commit range from the parent onto the current head per repo (a fast-forward when the head is still the parent's base, else cherry-picks keeping the original messages). On a conflict in a repo it switches that repo to one squashed, uncommitted three-way apply of the whole range, so there is a single conflict to resolve and no commit of the range is lost; the conflict stays in the worktree and is reported per repo (conflicted files, replayed commits). It owns the in-progress replay: commitStep concludes it as the node's commit (the replayed range plus the node's own work, its message naming the replayed commits) and refuses while any path is unresolved or holds conflict markers; abortReplay restores the head for a node that can't resolve it; and a detached scratch mode (no branches) for dry runs.
+ * @interface create(run id, workspace dir, repo sources) → workspace with its repo bindings; prepare(restore point?) → refs; openSlice(slice node, slice repos) → the slice branch and the repos it applies to; sliceBranch(slice node) → a restored slice's branch; replay(node, commit range per repo) → new tips per repo plus a replay conflict per conflicted repo (files, commits), left in the worktree; abortReplay(node) → heads restored; commitStep(node, policy, allowed repos?) → commits per repo (concluding a pending replay) or a policy failure (including unresolved conflicts); tips() → refs. A scratch factory's dispose() removes its workspaces' worktrees. Refs are recorded through an injected callback before their events are published.
  * @dependsOn git-client, repo-binding, refs, event-bus, step-path-codec, step-path
  * @rejected Git calls in the runners: branch naming and the per-repo stacking rule would live in three places and drift between run and rerun.
  * @invariant Never touches a repo's source checkout or its current branch.
@@ -11,7 +11,7 @@ import { join } from 'node:path';
 import type { EventPublisher } from '../events/event-bus.js';
 import type { GitClientFactory } from '../git/git-client.js';
 import type { RepoBinding, RepoSource } from '../run/repo-binding.js';
-import type { BranchRef, Refs, RepoRefs, RestorePoint } from '../run/refs.js';
+import type { BranchRef, CommitRange, Refs, RepoRefs, RestorePoint } from '../run/refs.js';
 import { stepPathCodec } from '../step-path/step-path-codec.js';
 import type { NodePath, SlicePosition } from '../step-path/step-path.js';
 
@@ -29,6 +29,33 @@ export interface SliceBranch {
   readonly branch: string;
   /** The repos the slice applies to, in binding order. */
   readonly repos: readonly string[];
+}
+
+/**
+ * A replay that conflicted in one repo: the range was switched to one squashed, uncommitted
+ * three-way apply, and these files still hold the conflict.
+ */
+export interface ReplayConflict {
+  readonly repo: string;
+  readonly files: readonly string[];
+  /** The parent's commits of the range, oldest first. */
+  readonly commits: readonly string[];
+}
+
+/** What a replay did: the commits replayed per repo, and a conflict per repo left for the agent. */
+export interface ReplayOutcome {
+  readonly replayed: Readonly<Record<string, readonly string[]>>;
+  readonly conflicts: readonly ReplayConflict[];
+}
+
+/** A node's replay until its commit concludes it (or it is aborted). */
+interface PendingReplay {
+  readonly path: string;
+  /** Each replayed repo's head SHA before the replay. */
+  readonly before: ReadonlyMap<string, string>;
+  readonly replayed: Readonly<Record<string, readonly string[]>>;
+  /** Repos left with an uncommitted squashed apply, with the files that conflicted (maybe none). */
+  readonly squashed: ReadonlyMap<string, readonly string[]>;
 }
 
 /** The branch a repo's worktree is on; `slice` is set when it is a slice branch. */
@@ -81,6 +108,7 @@ export class RunWorkspace {
   public readonly bindings: readonly RepoBinding[];
   private readonly refs = new Map<string, RepoRefs>();
   private readonly heads = new Map<string, Head>();
+  private pending: PendingReplay | undefined;
 
   constructor(
     private readonly request: WorkspaceRequest,
@@ -239,6 +267,94 @@ export class RunWorkspace {
   }
 
   /**
+   * Replays a node's own commits from the parent onto each repo's head: a fast-forward when the
+   * head is still where the range started, otherwise a cherry-pick per commit keeping its message.
+   * When a pick conflicts, that repo goes back to its head and gets the whole range as one
+   * squashed, uncommitted three-way apply, with the conflict left in the worktree. Only the new
+   * run's branches move; the parent's commits are never changed (r16). The node's commitStep
+   * concludes the replay, or abortReplay undoes it.
+   */
+  public async replay(node: NodePath, ranges: Readonly<Record<string, CommitRange>>): Promise<ReplayOutcome> {
+    this.refuseInScratch('replay commits');
+    const path = stepPathCodec.format(node, 'storage');
+    if (this.pending !== undefined) {
+      throw new Error(`a replay for \`${this.pending.path}\` is still pending`);
+    }
+    const before = new Map<string, string>();
+    const replayed: Record<string, readonly string[]> = {};
+    const squashed = new Map<string, readonly string[]>();
+    const events: { repo: string; branch: string; commits: readonly string[]; tip?: string; conflicted?: readonly string[] }[] = [];
+    this.pending = { path, before, replayed, squashed };
+    try {
+      for (const binding of this.bindings) {
+        const range = ranges[binding.name];
+        if (range === undefined) {
+          continue;
+        }
+        const git = this.git(binding.worktree);
+        const head = this.heads.get(binding.name) ?? { branch: binding.branch };
+        const start = this.headSha(binding.name);
+        before.set(binding.name, start);
+        const commits = await git.commitsBetween(range.from, range.to);
+        replayed[binding.name] = commits;
+        if (start === range.from) {
+          await git.fastForward(range.to);
+          this.setRef(binding.name, head.slice, { branch: head.branch, sha: range.to });
+          events.push({ repo: binding.name, branch: head.branch, commits, tip: range.to });
+          continue;
+        }
+        let conflict = false;
+        for (const sha of commits) {
+          const picked = await git.cherryPick(sha);
+          if (!picked.ok) {
+            await git.abortCherryPick();
+            conflict = true;
+            break;
+          }
+        }
+        if (conflict) {
+          await git.resetHard(start);
+          const files = await git.applyRange(range.from, range.to);
+          squashed.set(binding.name, files);
+          events.push({ repo: binding.name, branch: head.branch, commits, ...files.length > 0 ? { conflicted: files } : {} });
+          continue;
+        }
+        const tip = await git.headSha();
+        this.setRef(binding.name, head.slice, { branch: head.branch, sha: tip });
+        events.push({ repo: binding.name, branch: head.branch, commits, tip });
+      }
+    } catch (error) {
+      await this.abortReplay(node).catch(() => undefined);
+      throw error;
+    }
+    await this.request.recordRefs(this.tips());
+    for (const event of events) {
+      this.events.publish({ runId: this.request.runId, type: 'Replayed', ...event, path });
+    }
+    const conflicts = [...squashed].filter(([, files]) => files.length > 0).map(([repo, files]): ReplayConflict => ({ repo, files, commits: replayed[repo] ?? [] }));
+    return { replayed, conflicts };
+  }
+
+  /** Undoes a node's pending replay: every replayed repo back on its head from before it. */
+  public async abortReplay(node: NodePath): Promise<void> {
+    const pending = this.pending;
+    if (pending === undefined || pending.path !== stepPathCodec.format(node, 'storage')) {
+      return;
+    }
+    this.pending = undefined;
+    for (const [repo, sha] of pending.before) {
+      const binding = this.bindings.find(b => b.name === repo);
+      if (binding === undefined) {
+        continue;
+      }
+      await this.git(binding.worktree).resetHard(sha);
+      const head = this.heads.get(repo) ?? { branch: binding.branch };
+      this.setRef(repo, head.slice, { branch: head.branch, sha });
+    }
+    await this.request.recordRefs(this.tips());
+  }
+
+  /**
    * Applies a node's commit policy in every repo: `auto` commits each repo with changes on the
    * branch it is on, `none` fails if any repo has changes. With `allowed` (a slice's repos), changes
    * in any other repo fail the node. Commits the step made itself count as changes: they are adopted
@@ -247,6 +363,13 @@ export class RunWorkspace {
    */
   public async commitStep(node: NodePath, policy: CommitPolicy, allowed?: readonly string[]): Promise<CommitOutcome> {
     this.refuseInScratch('commit');
+    const pending = this.pending?.path === stepPathCodec.format(node, 'storage') ? this.pending : undefined;
+    if (pending !== undefined) {
+      const unresolved = await this.unresolved(pending);
+      if (unresolved.length > 0) {
+        return { ok: false, error: `the replay conflict is not resolved: ${unresolved.join('; ')}` };
+      }
+    }
     const changed: { binding: RepoBinding; files: string[]; adopted?: string }[] = [];
     for (const binding of this.bindings) {
       const git = this.git(binding.worktree);
@@ -259,7 +382,8 @@ export class RunWorkspace {
         changed.push({ binding, files, ...self.sha !== undefined ? { adopted: self.sha } : {} });
       }
     }
-    if (policy === 'none' && changed.length > 0) {
+    // A pending squashed replay is the node's own result, committed whatever the policy.
+    if (policy === 'none' && changed.some(({ binding }) => pending?.squashed.has(binding.name) !== true)) {
       return { ok: false, error: `the step has \`git.commit: none\` but changed files in ${describe(changed)}` };
     }
     const outside = allowed === undefined ? [] : changed.filter(({ binding }) => !allowed.includes(binding.name));
@@ -267,10 +391,11 @@ export class RunWorkspace {
       const slice = node.slice !== undefined ? `slice ${stepPathCodec.sliceKey(node.slice)}` : 'the slice';
       return { ok: false, error: `changed files in ${describe(outside)}, a repo ${slice} doesn't list (it lists ${allowed?.join(', ') ?? ''})` };
     }
+    const replayedTips = this.replayedTips(pending);
     if (changed.length === 0) {
-      return { ok: true, commits: {} };
+      this.pending = undefined;
+      return { ok: true, commits: replayedTips };
     }
-    const message = this.commitMessage(node);
     const commits: { repo: string; branch: string; sha: string; message: string }[] = [];
     for (const { binding, files, adopted } of changed) {
       const head = this.heads.get(binding.name) ?? { branch: binding.branch };
@@ -279,6 +404,7 @@ export class RunWorkspace {
         commits.push({ repo: binding.name, branch: head.branch, sha: adopted, message: ADOPTED_MESSAGE });
       }
       if (files.length > 0) {
+        const message = this.commitMessage(node, pending?.replayed[binding.name]);
         const sha = await this.git(binding.worktree).commitAll(message);
         this.setRef(binding.name, head.slice, { branch: head.branch, sha });
         commits.push({ repo: binding.name, branch: head.branch, sha, message });
@@ -289,7 +415,35 @@ export class RunWorkspace {
     for (const commit of commits) {
       this.events.publish({ runId: this.request.runId, type: 'Committed', ...commit, path });
     }
-    return { ok: true, commits: Object.fromEntries(commits.map(({ repo, sha }) => [repo, sha])) };
+    this.pending = undefined;
+    return { ok: true, commits: { ...replayedTips, ...Object.fromEntries(commits.map(({ repo, sha }) => [repo, sha])) } };
+  }
+
+  /** `repo (file, file)` for every squashed repo with unmerged paths or conflict markers left. */
+  private async unresolved(pending: PendingReplay): Promise<string[]> {
+    const left: string[] = [];
+    for (const [repo, files] of pending.squashed) {
+      const binding = this.bindings.find(b => b.name === repo);
+      const paths = binding === undefined ? [] : await this.git(binding.worktree).unresolvedPaths(files);
+      if (paths.length > 0) {
+        left.push(`${repo} (${paths.join(', ')})`);
+      }
+    }
+    return left;
+  }
+
+  /** The tips of the repos a replay already committed (fast-forwards and picks): the node's commits there. */
+  private replayedTips(pending: PendingReplay | undefined): Record<string, string> {
+    if (pending === undefined) {
+      return {};
+    }
+    const tips: Record<string, string> = {};
+    for (const repo of Object.keys(pending.replayed)) {
+      if (!pending.squashed.has(repo) && (pending.replayed[repo]?.length ?? 0) > 0) {
+        tips[repo] = this.headSha(repo);
+      }
+    }
+    return tips;
   }
 
   /**
@@ -380,11 +534,12 @@ export class RunWorkspace {
     this.refs.set(repo, slice === undefined ? { ...current, sha: ref.sha } : { ...current, slices: { ...current.slices, [slice]: ref } });
   }
 
-  /** `limnos(<step>[/<slice-key>]): …` plus the run id in the body. */
-  private commitMessage(node: NodePath): string {
+  /** `limnos(<step>[/<slice-key>]): …` plus the run id and any replayed commits in the body. */
+  private commitMessage(node: NodePath, replayed?: readonly string[]): string {
     const scope = node.slice !== undefined ? `${node.step}/${stepPathCodec.sliceKey(node.slice)}` : node.step;
     const subject = node.subStep !== undefined ? `changes from ${node.subStep}` : `changes from step ${node.step}`;
-    return `limnos(${scope}): ${subject}\n\nLimnos run ${this.request.runId}`;
+    const replay = replayed !== undefined && replayed.length > 0 ? `\n\nReplays ${replayed.map(sha => sha.slice(0, 7)).join(', ')}` : '';
+    return `limnos(${scope}): ${subject}${replay}\n\nLimnos run ${this.request.runId}`;
   }
 }
 
