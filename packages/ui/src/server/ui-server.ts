@@ -1,14 +1,15 @@
 /**
  * @mechanic ui-server
  * @responsibility Start and stop the local UI: build one engine, serve the browser bundle and mount the API and event stream on one localhost port.
- * @hides A composition root (Node `http`, no framework). Hides building the engine from the config the CLI hands over, binding to 127.0.0.1 only, port choice and fallback to the next free port, opening the browser, serving the prebuilt static bundle with no CDN, the localhost guard in front of every request, and shutdown: close() cancels the runs this server owns through live-run-registry, waits for them to end, then closes the streams and the server.
- * @interface startUiServer({ config, port?, open?, staticDir?, pollMs?, heartbeatMs? }) → { url, port, close() }. Called by the CLI's `ui` command.
+ * @hides A composition root (Node `http`, no framework). Hides building the engine from the config the CLI hands over, binding to 127.0.0.1 by default or to the opt-in `host` (e.g. 0.0.0.0 for the LAN, which also lets the guard accept the machine's LAN IPv4 addresses, hostname and `<hostname>.local`), port choice and fallback to the next free port, opening the browser, serving the prebuilt static bundle with no CDN, the localhost guard in front of every request, and shutdown: close() cancels the runs this server owns through live-run-registry, waits for them to end, then closes the streams and the server.
+ * @interface startUiServer({ config, host?, port?, open?, staticDir?, pollMs?, heartbeatMs? }) → { url, port, lanUrls?, close() }. Called by the CLI's `ui` command.
  * @dependsOn engine-api, ui-http-api, run-event-stream, live-run-registry
  * @rejected A dev server (Vite) or Express in production: a second toolchain and dependency tree for a single-user localhost tool that serves one bundle and a dozen routes.
  */
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
 import type { IncomingMessage, Server, ServerResponse } from 'node:http';
+import { hostname, networkInterfaces } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { createEngine } from '@limnos/engine';
 import type { EngineConfig } from '@limnos/engine';
@@ -22,11 +23,14 @@ import { UploadStager } from './upload-stager.js';
 /** The UI's default port; taken ports fall back to the next ones. */
 export const DEFAULT_PORT = 4317;
 const PORT_ATTEMPTS = 10;
-const HOST = '127.0.0.1';
+/** The default bind address: this machine only. */
+export const DEFAULT_HOST = '127.0.0.1';
 
 export interface UiServerOptions {
   /** The engine config, exactly as the CLI builds it (runs folder and project root). */
   readonly config: EngineConfig;
+  /** The address to bind; defaults to {@link DEFAULT_HOST}. A non-loopback one (0.0.0.0, a LAN IP) opens the UI to the LAN. */
+  readonly host?: string;
   /** 0 picks any free port; a taken port falls back to the next ones. Defaults to {@link DEFAULT_PORT}. */
   readonly port?: number;
   /** Open the UI in the default browser once it listens. */
@@ -40,6 +44,8 @@ export interface UiServerOptions {
 export interface UiServer {
   readonly url: string;
   readonly port: number;
+  /** Present only when bound beyond loopback: the URLs other devices on the LAN can open. */
+  readonly lanUrls?: readonly string[];
   /** Cancels the runs this server started and waits for them, then closes the streams and the server. */
   close(): Promise<void>;
 }
@@ -52,6 +58,8 @@ export async function startUiServer(options: UiServerOptions): Promise<UiServer>
   const streams = new RunEventStream(engine, registry, views, { pollMs: options.pollMs ?? 2000, heartbeatMs: options.heartbeatMs ?? 15000 });
   const files = new StaticFiles(options.staticDir ?? fileURLToPath(new URL('../../static', import.meta.url)));
 
+  const host = options.host ?? DEFAULT_HOST;
+  const lan = !isLoopback(host);
   const guard = new LocalhostGuard();
   const server = createServer((request, response) => {
     void dispatch(request, response).catch((error: unknown) => {
@@ -67,16 +75,19 @@ export async function startUiServer(options: UiServerOptions): Promise<UiServer>
       sendJson(response, 403, { message: 'requests must come from the Limnos UI itself' });
       return;
     }
-    const url = new URL(request.url ?? '/', `http://${HOST}`);
+    const url = new URL(request.url ?? '/', 'http://limnos.invalid');
     if (await streams.handle(request, response, url) || await api.handle(request, response, url)) {
       return;
     }
     await files.serve(url.pathname, response);
   };
 
-  const port = await listen(server, options.port ?? DEFAULT_PORT);
-  guard.listenOn(port);
-  const url = `http://${HOST}:${port}/`;
+  const port = await listen(server, host, options.port ?? DEFAULT_PORT);
+  const names = lan ? lanNames(host) : [];
+  // A wildcard bind is reachable on loopback too; any other address only on itself.
+  const urlName = isWildcard(host) ? DEFAULT_HOST : urlHost(host);
+  guard.listenOn(port, [...names, urlName]);
+  const url = `http://${urlName}:${port}/`;
   if (options.open === true) {
     openBrowser(url);
   }
@@ -84,6 +95,7 @@ export async function startUiServer(options: UiServerOptions): Promise<UiServer>
   return {
     url,
     port,
+    ...lan ? { lanUrls: names.map(name => `http://${name}:${port}/`) } : {},
     close: () => {
       closing ??= (async () => {
         await registry.cancelAll();
@@ -98,14 +110,14 @@ export async function startUiServer(options: UiServerOptions): Promise<UiServer>
   };
 }
 
-/** Listens on 127.0.0.1, trying the next ports when one is taken; resolves to the port it got. */
-async function listen(server: Server, first: number): Promise<number> {
+/** Listens on `host`, trying the next ports when one is taken; resolves to the port it got. */
+async function listen(server: Server, host: string, first: number): Promise<number> {
   for (let attempt = 0; ; attempt++) {
     const port = first === 0 ? 0 : first + attempt;
     try {
       await new Promise<void>((resolve, reject) => {
         server.once('error', reject);
-        server.listen(port, HOST, () => {
+        server.listen(port, host, () => {
           server.off('error', reject);
           resolve();
         });
@@ -118,6 +130,43 @@ async function listen(server: Server, first: number): Promise<number> {
       }
     }
   }
+}
+
+function isLoopback(host: string): boolean {
+  return host === 'localhost' || host === '::1' || /^127\./.test(host);
+}
+
+function isWildcard(host: string): boolean {
+  return host === '0.0.0.0' || host === '::';
+}
+
+/** An address as it appears in a URL or Host header: IPv6 in brackets. */
+function urlHost(host: string): string {
+  return host.includes(':') ? `[${host}]` : host;
+}
+
+/**
+ * The names a LAN client may use to reach this machine: the bound address itself (unless a
+ * wildcard), every non-internal IPv4 address, the hostname and `<hostname>.local`.
+ */
+function lanNames(host: string): string[] {
+  const names = new Set<string>();
+  if (!isWildcard(host)) {
+    names.add(urlHost(host));
+  }
+  for (const addresses of Object.values(networkInterfaces())) {
+    for (const address of addresses ?? []) {
+      if (address.family === 'IPv4' && !address.internal) {
+        names.add(address.address);
+      }
+    }
+  }
+  const name = hostname().toLowerCase();
+  if (name !== '') {
+    names.add(name);
+    names.add(name.endsWith('.local') ? name : `${name}.local`);
+  }
+  return [...names];
 }
 
 function openBrowser(url: string): void {

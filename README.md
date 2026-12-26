@@ -58,7 +58,7 @@ run <pipeline> [--input k=v]... [--repo name=path]... [--to <step>] [--quiet|--v
 rerun <run-id> --from <step>[:<slice>] [--snapshot | --pipeline <path>] [--input k=v]... [--context-text <text>]... [--context-file <path>]... [--to <step>] [--patch] [--dry-run [--json]] [--quiet|--verbose]
 list [--pipeline <name>] [--limit N] [--json]
 show <run-id> [--step <id>[:<slice>[/<sub-step>]]] [--repo <name>] [--transcript] [--json]
-ui [--port N] [--no-open]
+ui [--host <addr>] [--port N] [--no-open]
 ```
 
 ## The UI
@@ -71,8 +71,14 @@ npx limnos ui            # or: npm run ui
 `limnos ui` starts a local server on `http://127.0.0.1:4317/` (the next free port if that one is
 taken; `--port` picks another, `--port 0` any) and opens it in your browser (`--no-open` doesn't).
 Like the other commands it uses the folder you start it in as the project root and `./runs/` for
-runs, so it sees the same runs as `limnos list`. It only listens on 127.0.0.1 and refuses requests
-from other web pages.
+runs, so it sees the same runs as `limnos list`. By default it only listens on 127.0.0.1 and refuses
+requests from other web pages.
+
+To open it from another device on your network, start it with `--host 0.0.0.0` (or one of your LAN
+IPs). It then also answers to your machine's LAN IPv4 addresses, its hostname and `<hostname>.local`,
+prints those URLs, and warns you: **anyone on the network can start paid agent runs**, as there is no
+login. Requests with any other `Host` or `Origin` are still refused (no DNS rebinding, no cross-site
+posts).
 
 Runs you start from the UI can be cancelled there; runs started from a terminal show up too (polled
 every few seconds) but are cancelled with Ctrl-C in their own terminal. **Ctrl-C** on `limnos ui`

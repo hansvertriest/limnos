@@ -38,14 +38,34 @@ describe('limnos ui', () => {
     const running = app.main(['ui', '--port', '4400', '--no-open']);
     await new Promise(resolve => setTimeout(resolve, 10));
     expect(output()).toContain('Limnos UI on http://127.0.0.1:4400/');
+    expect(output()).not.toContain('on the LAN');
     interrupt();
     expect(await running).toBe(EXIT_OK);
     expect(closed).toBe(true);
     expect(calls).toEqual([{ config: { projectRoot: '/project', runsDir: '/project/runs' }, port: 4400, open: false }]);
   });
 
+  it('passes --host through and warns with the LAN URLs when the server is open to the LAN', async () => {
+    const calls: { host?: string }[] = [];
+    const { app, output, interrupt } = setup(() => Promise.resolve({
+      startUiServer: options => {
+        calls.push(options);
+        return Promise.resolve({ url: 'http://127.0.0.1:4317/', lanUrls: ['http://192.168.1.20:4317/', 'http://box.local:4317/'], close: () => Promise.resolve() });
+      },
+    }));
+    const running = app.main(['ui', '--host', '0.0.0.0', '--no-open']);
+    await new Promise(resolve => setTimeout(resolve, 10));
+    interrupt();
+    expect(await running).toBe(EXIT_OK);
+    expect(calls[0]?.host).toBe('0.0.0.0');
+    expect(output()).toContain('on the LAN: http://192.168.1.20:4317/');
+    expect(output()).toContain('on the LAN: http://box.local:4317/');
+    expect(output()).toContain('anyone who can reach it can start paid agent runs');
+  });
+
   it('rejects a bad port and reports a missing ui package', async () => {
     expect(await setup(() => Promise.reject(new Error('nope'))).app.main(['ui', '--port', 'x'])).toBe(EXIT_USAGE);
+    expect(await setup(() => Promise.reject(new Error('nope'))).app.main(['ui', '--host', ' '])).toBe(EXIT_USAGE);
     const missing = setup(() => Promise.reject(new Error('Cannot find package')));
     expect(await missing.app.main(['ui'])).toBe(EXIT_FAILED);
     expect(missing.output()).toContain('the UI package is not available');

@@ -10,7 +10,13 @@ built, and the rules its code keeps.
 npm run build                          # engine, ui (server + browser bundle), cli
 npm run dev:browser -w @limnos/ui      # rebuild the bundle on change; reload the page
 npx limnos ui --no-open                # serve it on http://127.0.0.1:4317/
+npx limnos ui --host 0.0.0.0           # also serve it to the LAN (prints the URLs)
 ```
+
+`--host` binds another address. A non-loopback one opens the UI to the LAN: the localhost guard then
+also accepts the machine's non-internal IPv4 addresses, `os.hostname()` and `<hostname>.local` (with
+the port) as `Host` and `Origin`, and refuses every other. There is no login, so anyone who can reach
+it can start paid runs; the CLI prints a warning saying so.
 
 The bundle is Preact with `@preact/signals`, bundled by esbuild (`packages/ui/scripts/build-browser.mjs`)
 into `static/assets/main.js` and `main.css`. Nothing is loaded from a CDN.

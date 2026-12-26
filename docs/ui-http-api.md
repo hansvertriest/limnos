@@ -12,10 +12,12 @@ which is described in [UI](ui.md).
 
 ## Access
 
-- The server listens on `127.0.0.1` only.
+- The server listens on `127.0.0.1`, unless `limnos ui --host <addr>` binds another address.
 - **Localhost guard:** a request whose `Host` is not `127.0.0.1:<port>` or `localhost:<port>`, or
   that carries an `Origin` other than `http://127.0.0.1:<port>` / `http://localhost:<port>`, gets
-  `403`. That keeps other web pages (and DNS rebinding) from starting paid runs.
+  `403`. That keeps other web pages (and DNS rebinding) from starting paid runs. With a non-loopback
+  `--host`, the machine's non-internal IPv4 addresses, its hostname and `<hostname>.local` (each with
+  the port) join the accepted set, for `Host` and `Origin` alike.
 - Everything outside `/api` serves the static browser bundle (`index.html` for any path that names
   no file).
 

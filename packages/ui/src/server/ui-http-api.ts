@@ -232,14 +232,19 @@ export class UiHttpApi {
  * The localhost guard: a request is the server's own only when its Host is the server's address
  * and its Origin (sent by browsers on cross-site and on every POST) is absent or the server's own.
  * That stops another web page from starting runs, and DNS rebinding from reaching the API.
+ * When the server is opened to the LAN, the machine's own LAN names (IPs, hostname) join the set;
+ * any other Host or Origin is still refused.
  * @mechanic ui-http-api
  */
 export class LocalhostGuard {
   private hosts: ReadonlySet<string> = new Set();
 
-  /** The port the server listens on; nothing is allowed before it is known. */
-  public listenOn(port: number): void {
-    this.hosts = new Set([`127.0.0.1:${port}`, `localhost:${port}`]);
+  /**
+   * The port the server listens on, and the extra host names (no port) it answers to on the LAN;
+   * nothing is allowed before it is known.
+   */
+  public listenOn(port: number, lanNames: readonly string[] = []): void {
+    this.hosts = new Set(['127.0.0.1', 'localhost', ...lanNames].map(name => `${name.toLowerCase()}:${port}`));
   }
 
   public allows(request: IncomingMessage): boolean {
