@@ -64,6 +64,8 @@ export class GatedExecutor implements StepExecutor {
   private closed = false;
   private readonly waiting = new Set<() => void>();
   public readonly commands: string[] = [];
+  /** What an agent step writes into its output dir, by file name: each declared output found here. */
+  public readonly files = new Map<string, string>();
 
   public close(): void {
     this.closed = true;
@@ -93,7 +95,16 @@ export class GatedExecutor implements StepExecutor {
         return { ok: false, error: 'cancelled', durationMs: 1 };
       }
     }
-    return invocation.kind === 'agent' ? { ok: true, finalMessage: 'done', durationMs: 1 } : { ok: true, exitCode: 0, durationMs: 1 };
+    if (invocation.kind === 'agent') {
+      for (const file of invocation.outputs) {
+        const text = this.files.get(file);
+        if (text !== undefined) {
+          await writeFile(join(invocation.outputDir, file), text);
+        }
+      }
+      return { ok: true, finalMessage: 'done', durationMs: 1 };
+    }
+    return { ok: true, exitCode: 0, durationMs: 1 };
   }
 }
 

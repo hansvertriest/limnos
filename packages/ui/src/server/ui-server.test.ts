@@ -9,7 +9,7 @@ import { createEngine } from '@limnos/engine';
 import type { EngineConfig } from '@limnos/engine';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { routes } from '../contract/ui-api-contract.js';
-import type { ApiError, BuddyFrame, BuddyView, FixesMarkdown, RunFixes, NodeLog, PipelineEntry, PrReview, RunListFrame, RunReview, RunStreamFrame, RunView, SpeechStatus, StartedRun, StreamFrame, StreamTopic } from '../contract/ui-api-contract.js';
+import type { ApiError, BuddyFrame, BuddyView, FixesMarkdown, RunFixes, NodeLog, NodeOutput, OutputReview, PipelineEntry, PrReview, RunListFrame, RunReview, RunStreamFrame, RunView, SpeechStatus, StartedRun, StepProvenance, StepReviewList, StreamFrame, StreamTopic } from '../contract/ui-api-contract.js';
 import { FakeBuddyAgent, says } from '../testing/fake-buddy-agent.js';
 import { GatedExecutor, SseReader, testProject } from '../testing/ui-test-kit.js';
 import type { SseFrame, TestProject } from '../testing/ui-test-kit.js';
@@ -40,6 +40,20 @@ steps:
     git: { commit: none }
 `;
 
+/** An agent step with an md and a slices output, for the Steps group. */
+const STEPS_PIPELINE = `name: ui-steps
+inputs:
+  a: { type: git, base: main }
+steps:
+  - id: scope
+    kind: agent
+    prompt: Scope run {{run.id}} please
+    git: { commit: none }
+    outputs:
+      - { name: scope, file: scope.md, type: md }
+      - { name: slices, file: slices.json, type: slices }
+`;
+
 beforeEach(async () => {
   project = await testProject();
   executor = new GatedExecutor();
@@ -67,6 +81,18 @@ async function call<T>(method: string, path: string, body?: unknown, headers: Re
 async function startDemo(): Promise<string> {
   const started = await call<StartedRun>('POST', routes.runs(), { pipeline: 'pipelines/ui-demo.yaml', repos: { a: 'a' }, inputs: { note: 'hey' } });
   expect(started.status).toBe(201);
+  return started.body.runId;
+}
+
+/** A finished run of {@link STEPS_PIPELINE}: its `scope` step wrote a two-line `scope.md` and a slice list. */
+async function startSteps(): Promise<string> {
+  await writeFile(join(project.root, 'pipelines/ui-steps.yaml'), STEPS_PIPELINE);
+  executor.files.set('scope.md', '# Scope\nOnly the API.\n');
+  executor.files.set('slices.json', JSON.stringify({ slices: [{ id: 'api', title: 'API', description: 'The API.' }] }));
+  const started = await call<StartedRun>('POST', routes.runs(), { pipeline: 'pipelines/ui-steps.yaml', repos: { a: 'a' } });
+  expect(started.status).toBe(201);
+  const view = await settle(started.body.runId);
+  expect(view.run.status).toBe('succeeded');
   return started.body.runId;
 }
 
@@ -590,6 +616,116 @@ describe('the UI server', () => {
     expect((await SseReader.open(`${base}${routes.buddyEvents('no-such-run', 'a')}`)).status).toBe(404);
     expect((await fetch(`${base}/api/runs/${runId}/review/%E0%A4%A/buddy/events`)).status).toBe(400);
     expect((await fetch(`${base}/api/runs/${runId}/review/%E0%A4%A/buddy`)).status).toBe(400);
+    reader.close();
+  });
+
+  it('lists a run\'s steps with their outputs, and a step\'s provenance with the prompt as written; 404 for an unknown node', async () => {
+    const runId = await startSteps();
+    const list = await call<StepReviewList>('GET', routes.steps(runId));
+    expect(list.status).toBe(200);
+    expect(list.body.entries).toMatchObject([{ type: 'node', path: 'scope', label: 'scope', kind: 'agent', status: 'succeeded', fixes: 0 }]);
+    const node = list.body.entries[0];
+    expect(node?.type === 'node' ? node.outputs.map(output => [output.name, output.type]) : []).toEqual([['scope', 'md'], ['slices', 'slices'], ['summary', 'summary']]);
+    expect(list.body.progress).toEqual({ viewed: 0, present: 3 });
+    const made = await call<StepProvenance>('GET', routes.step(runId, 'scope'));
+    expect(made.status).toBe(200);
+    expect(made.body).toMatchObject({ runId, path: 'scope', kind: 'agent', prompt: 'Scope run {{run.id}} please', promptAsWritten: true });
+    const output = await call<NodeOutput>('GET', routes.output(runId, 'scope', 'scope'));
+    expect(output.body).toMatchObject({ text: '# Scope\nOnly the API.\n', type: 'md', hash: expect.any(String) as unknown });
+    expect((await call<ApiError>('GET', routes.step(runId, 'nope'))).status).toBe(404);
+    expect((await call<ApiError>('GET', routes.steps('no-such-run'))).status).toBe(404);
+  });
+
+  it('keeps a step\'s output review: line comments, edits, removal, the overall comment and viewed marks; 400 for what it refuses, 404 for an unknown node', async () => {
+    const runId = await startSteps();
+    const added = await call<OutputReview>('POST', routes.stepComments(runId, 'scope'), { output: 'scope', line: 2, text: 'Why only the API?' });
+    expect(added.status).toBe(200);
+    expect(added.body.comments).toMatchObject([{ output: 'scope', line: 2, text: 'Why only the API?' }]);
+    const id = added.body.comments[0]?.id ?? '';
+    const edited = await call<OutputReview>('PATCH', routes.stepComment(runId, 'scope', id), { text: 'And the UI?' });
+    expect(edited.body.comments).toMatchObject([{ id, text: 'And the UI?' }]);
+    const overall = await call<OutputReview>('PUT', routes.stepOverall(runId, 'scope'), { text: 'Too narrow' });
+    expect(overall.body.overall).toBe('Too narrow');
+    const viewed = await call<OutputReview>('PUT', routes.stepViewed(runId, 'scope'), { output: 'scope', viewed: true });
+    expect(viewed.body.viewed).toEqual(['scope']);
+    expect((await call<StepReviewList>('GET', routes.steps(runId))).body.progress).toEqual({ viewed: 1, present: 3 });
+    expect((await call<OutputReview>('GET', routes.stepReview(runId, 'scope'))).body).toMatchObject({ path: 'scope', overall: 'Too narrow', viewed: ['scope'], comments: [{ id }] });
+    expect((await call<OutputReview>('DELETE', routes.stepComment(runId, 'scope', id))).body.comments).toEqual([]);
+    expect((await call<OutputReview>('PUT', routes.stepViewed(runId, 'scope'), { output: 'scope', viewed: false })).body.viewed).toEqual([]);
+
+    // A slices output takes no line comments; a line past the end is refused; bad bodies are 400 too.
+    expect((await call<ApiError>('POST', routes.stepComments(runId, 'scope'), { output: 'slices', line: 1, text: 'x' })).status).toBe(400);
+    expect((await call<ApiError>('POST', routes.stepComments(runId, 'scope'), { output: 'scope', line: 99, text: 'x' })).status).toBe(400);
+    expect((await call<ApiError>('POST', routes.stepComments(runId, 'scope'), { output: 'scope', line: 1.5, text: 'x' })).status).toBe(400);
+    expect((await call<ApiError>('PUT', routes.stepViewed(runId, 'scope'), { output: 'scope', viewed: 'yes' })).status).toBe(400);
+    expect((await call<ApiError>('GET', routes.stepReview(runId, 'nope'))).status).toBe(404);
+    expect((await call<ApiError>('POST', routes.stepComments(runId, 'nope'), { output: 'scope', line: 1, text: 'x' })).status).toBe(404);
+    expect((await call<ApiError>('PUT', routes.stepOverall(runId, 'nope'), { text: 'x' })).status).toBe(404);
+  });
+
+  it('runs a step\'s Review Buddy over HTTP: greeting, a message about an output line, and comments from another tab on its stream', async () => {
+    const runId = await startSteps();
+    const key = '~steps/scope';
+    buddyAgent.then(says('Hi, this step scoped the API.'), says('Line 2 says so.'));
+    const { status, reader } = await SseReader.open(`${base}${routes.buddyEvents(runId, key)}`);
+    expect(status).toBe(200);
+    const until = async (done: (frame: BuddyFrame) => boolean): Promise<BuddyFrame> => {
+      for (;;) {
+        const frame = await reader.next();
+        if (frame === undefined) {
+          throw new Error('the stream ended');
+        }
+        if (done(frame.data as BuddyFrame)) {
+          return frame.data as BuddyFrame;
+        }
+      }
+    };
+    expect(await until(frame => frame.type === 'snapshot')).toMatchObject({ view: { runId, subject: { kind: 'step', path: 'scope', label: 'scope' }, entries: [] } });
+    expect((await call<BuddyView>('POST', routes.buddyStart(runId, key))).status).toBe(200);
+    await until(frame => frame.type === 'status' && frame.status === 'idle');
+    expect(buddyAgent.turns[0]?.prompt).toContain('Only the API.');
+
+    const sent = await call<BuddyView>('POST', routes.buddyMessages(runId, key), { text: 'Why?', context: { output: 'scope', line: 2, file: 'README.md' } });
+    expect(sent.status).toBe(202);
+    expect(sent.body.entries.at(-1)).toMatchObject({ kind: 'user', text: 'Why?', context: { output: 'scope', line: 2 } });
+    expect((sent.body.entries.at(-1) as { context?: object }).context).not.toHaveProperty('file');
+    await until(frame => frame.type === 'status' && frame.status === 'idle');
+    expect((await call<BuddyView>('GET', routes.buddy(runId, key))).body.entries.at(-1)).toMatchObject({ kind: 'buddy', text: 'Line 2 says so.' });
+
+    // A comment made elsewhere (another tab) reaches the open stream with the whole output review.
+    await call<OutputReview>('POST', routes.stepComments(runId, 'scope'), { output: 'scope', line: 1, text: 'Title?' });
+    const comments = await until(frame => frame.type === 'comments');
+    expect(comments).toMatchObject({ type: 'comments', count: 1, review: { path: 'scope', comments: [{ line: 1, text: 'Title?' }] } });
+    expect((await call<ApiError>('GET', routes.buddy(runId, '~steps/nope'))).status).toBe(404);
+    expect((await SseReader.open(`${base}${routes.buddyEvents(runId, '~steps/nope')}`)).status).toBe(404);
+    reader.close();
+  });
+
+  it('follows a step\'s buddy as a stream topic keyed by its subject key, next to a PR\'s', async () => {
+    const runId = await startSteps();
+    buddyAgent.then(says('Hi.'));
+    const topics: StreamTopic[] = [{ kind: 'buddy', runId, pr: '~steps/scope' }, { kind: 'buddy', runId, pr: 'a' }, { kind: 'buddy', runId, pr: '~steps/nope' }];
+    const { reader } = await SseReader.open(`${base}${routes.stream(topics)}`);
+    const frames: StreamFrame[] = [];
+    while (!frames.some(frame => frame.type === 'frame' && frame.topic === `buddy:${runId}:~steps/scope` && frame.event === 'snapshot')
+      || !frames.some(frame => frame.type === 'frame' && frame.topic === `buddy:${runId}:a` && frame.event === 'snapshot')
+      || !frames.some(frame => frame.type === 'closed' && frame.missing)) {
+      const frame = await reader.next();
+      expect(frame).toBeDefined();
+      frames.push(frame?.data as StreamFrame);
+    }
+    const step = frames.find(frame => frame.type === 'frame' && frame.topic === `buddy:${runId}:~steps/scope`);
+    expect(step).toMatchObject({ event: 'snapshot', data: { type: 'snapshot', view: { subject: { kind: 'step', path: 'scope' } } } });
+    expect(frames.find(frame => frame.type === 'closed')).toEqual({ type: 'closed', topic: `buddy:${runId}:~steps/nope`, missing: true });
+    await call<OutputReview>('PUT', routes.stepOverall(runId, 'scope'), { text: 'Fine' });
+    for (;;) {
+      const frame = (await reader.next())?.data as StreamFrame | undefined;
+      expect(frame).toBeDefined();
+      if (frame?.type === 'frame' && frame.event === 'comments') {
+        expect(frame).toMatchObject({ topic: `buddy:${runId}:~steps/scope`, data: { count: 0, review: { overall: 'Fine' } } });
+        break;
+      }
+    }
     reader.close();
   });
 
