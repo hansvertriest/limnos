@@ -429,10 +429,22 @@ async function viewerFrame(page, pr, view = 'diff') {
 async function reviewReady(page, pr, view = 'diff') {
   await page.waitForSelector(`.rvk .rvki.on[data-pr="${pr}"]`, { state: 'attached', timeout: WAIT });
   const frame = await viewerFrame(page, pr, view);
-  // eslint-disable-next-line no-undef -- runs in the frame
-  await frame.waitForFunction(diff => diff ? document.querySelector('.dv-file[data-path]') !== null : document.querySelector('#lm, body *') !== null && document.querySelector('.sk') === null, view === 'diff', { timeout: WAIT }).catch(() => {
+  // Rendered, or failed: dyffle's pages say so in `#pin .empty` (the map) or an error banner (the diff view).
+  /* eslint-disable no-undef -- runs in the frame */
+  const state = await frame.waitForFunction(diff => {
+    const failure = diff ? document.querySelector('#banner.err') : [...document.querySelectorAll('#pin .empty')].find(el => /Could not load/.test(el.textContent ?? ''));
+    if (failure) {
+      return `failed: ${failure.textContent?.trim()}`;
+    }
+    const shown = diff ? document.querySelector('.dv-file[data-path]') !== null : document.querySelector('#pin > *') !== null && document.querySelector('.sk') === null;
+    return shown ? 'ok' : false;
+  }, view === 'diff', { timeout: WAIT }).then(handle => handle.jsonValue(), () => {
     throw new Error(`dyffle's ${view} page of ${pr} did not render in the frame`);
   });
+  /* eslint-enable no-undef */
+  if (state !== 'ok') {
+    throw new Error(`dyffle's ${view} page of ${pr} ${state}`);
+  }
   await page.waitForSelector('.bdo .bdm.b, .bdp', { timeout: WAIT });
 }
 

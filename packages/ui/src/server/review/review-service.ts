@@ -63,6 +63,8 @@ export interface ViewerIndex {
   readonly json: string;
   readonly title: string;
   readonly headSha: string;
+  /** When this index was built (ISO), which dyffle's pages show as "updated …". */
+  readonly generatedAt: string;
   readonly checks: ReviewChecks;
   /** Changes whenever the page should reload: the commits or the checks moved. */
   readonly version: string;
@@ -77,7 +79,7 @@ export class ReviewService {
   private readonly gitData = new Map<string, Promise<GitData>>();
   private readonly built = new Map<string, Promise<PrReview>>();
   private readonly support = new Map<string, Promise<Support>>();
-  private readonly viewerJson = new Map<string, Promise<{ readonly json: string; readonly files: ReadonlySet<string>; readonly symbols: number }>>();
+  private readonly viewerJson = new Map<string, Promise<{ readonly json: string; readonly files: ReadonlySet<string>; readonly symbols: number; readonly generatedAt: string }>>();
   private readonly projects = new ProjectSupport();
 
   constructor(
@@ -163,6 +165,7 @@ export class ReviewService {
       json: built.json,
       title: await this.title(pr),
       headSha: pr.headSha,
+      generatedAt: built.generatedAt,
       checks,
       version: [pr.baseSha, pr.headSha, checks.status].join(':'),
       stats: {
@@ -196,7 +199,7 @@ export class ReviewService {
     }
   }
 
-  private viewerData(pr: Pr, data: GitData, checks: ReviewChecks): Promise<{ readonly json: string; readonly files: ReadonlySet<string>; readonly symbols: number }> {
+  private viewerData(pr: Pr, data: GitData, checks: ReviewChecks): Promise<{ readonly json: string; readonly files: ReadonlySet<string>; readonly symbols: number; readonly generatedAt: string }> {
     const ready = checks.status === 'ready' && data.diff.length > 0;
     const key = [pr.binding.path, pr.baseSha, pr.headSha, ready ? 'merged' : 'diff'].join('\0');
     let built = this.viewerJson.get(key);
@@ -206,10 +209,10 @@ export class ReviewService {
         const index = ready ? await this.jobs.result(this.request(pr)) : undefined;
         if (index !== undefined) {
           const symbols = index.nodes.filter(node => node.change !== undefined && node.kind !== 'file').length;
-          return { json: JSON.stringify(index), files: new Set([...changed, ...index.files.map(file => file.path)]), symbols };
+          return { json: JSON.stringify(index), files: new Set([...changed, ...index.files.map(file => file.path)]), symbols, generatedAt: new Date().toISOString() };
         }
         const plain = diffOnlyIndex(data.diff, { title: await this.title(pr), baseRef: pr.baseBranch, baseCommit: pr.baseSha, headCommit: pr.headSha, root: pr.binding.path });
-        return { json: JSON.stringify(plain), files: new Set(changed), symbols: 0 };
+        return { json: JSON.stringify(plain), files: new Set(changed), symbols: 0, generatedAt: new Date().toISOString() };
       })();
       built.catch(() => this.viewerJson.delete(key));
       remember(this.viewerJson, key, built, KEEP_VIEWER_INDEXES);

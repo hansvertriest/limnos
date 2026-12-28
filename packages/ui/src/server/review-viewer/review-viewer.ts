@@ -12,7 +12,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { gzipSync } from 'node:zlib';
-import type { ReviewService } from '../review/review-service.js';
+import type { ReviewService, ViewerIndex } from '../review/review-service.js';
 import { PR_REVIEW_KEY } from './review-comments.js';
 import type { ReviewComments } from './review-comments.js';
 
@@ -27,6 +27,9 @@ const MAX_REVIEW_BYTES = 1 << 20;
 /** JSON bodies larger than this are gzipped when the browser accepts it. */
 const GZIP_FROM_BYTES = 16 * 1024;
 const FONT_LINKS = /<link\b[^>]*fonts\.g[^>]*>\s*/g;
+/** Where the classic map, served as dyffle watch, opens on its Changes list. */
+const CHANGES_LIST_START = "useIndex(data, w ? { type: 'changes' } : undefined)";
+const HIDE_CHANGES_BUTTON = '<style>#changesBtn{display:none!important}</style>';
 const PAGE_DIRS: Readonly<Record<ViewerPage, string>> = { classic: 'viewer', diff: 'diffview' };
 
 /** Whether a Host header is one this server answers to (the API's guard decides). */
@@ -148,17 +151,7 @@ export class ReviewViewer {
         json(request, response, index.json);
         return;
       case 'views.json':
-        json(request, response, JSON.stringify({
-          views: [{
-            key: PR_REVIEW_KEY,
-            kind: 'branch',
-            index: 0,
-            title: index.title,
-            stats: index.stats,
-            comments: this.comments.comments(runId, key).comments.length,
-            sha: index.headSha,
-          }],
-        }));
+        json(request, response, JSON.stringify({ views: prViews(index, this.comments.comments(runId, key).comments.length) }));
         return;
       case 'source.json': {
         const path = url.searchParams.get('path') ?? '';
@@ -274,6 +267,10 @@ export class ReviewViewer {
       const root = dirname(createRequire(import.meta.url).resolve('dyffle/package.json'));
       // The frame's policy allows no network: the web fonts go, and the page falls back on the system's.
       html = readFileSync(join(root, PAGE_DIRS[which], 'index.html'), 'utf8').replace(FONT_LINKS, '');
+      if (which === 'classic') {
+        // A PR is one dyffle: the map opens on it, not on dyffle watch's list of branch, commits and uncommitted changes.
+        html = html.replace(CHANGES_LIST_START, CHANGES_LIST_START.replace("w ? { type: 'changes' } : undefined", 'undefined')).replace('</head>', `${HIDE_CHANGES_BUTTON}</head>`);
+      }
       this.pages.set(which, html);
     }
     return html;
@@ -284,6 +281,19 @@ export class ReviewViewer {
     const own = Buffer.from(this.token);
     return given.length === own.length && timingSafeEqual(given, own);
   }
+}
+
+/**
+ * The PR as dyffle watch's list of dyffles: the classic map reads a `branch` and an `uncommitted`
+ * entry (and any `commit`s). A PR has one dyffle, so both are it, under its one review key; the
+ * page opens on the PR and hides that list, so the second entry is only there for the page's code.
+ */
+function prViews(index: ViewerIndex, comments: number): readonly Record<string, unknown>[] {
+  const pr = { key: PR_REVIEW_KEY, index: 0, stats: index.stats, generatedAt: index.generatedAt, sha: index.headSha };
+  return [
+    { ...pr, kind: 'branch', title: index.title, comments },
+    { ...pr, kind: 'uncommitted', title: 'This PR', comments },
+  ];
 }
 
 /** Also sent with the page, so it has no origin even when opened outside its frame. */

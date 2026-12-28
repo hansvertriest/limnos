@@ -107,7 +107,12 @@ describe('the review viewer', () => {
     expect(csp).toContain(`connect-src http://127.0.0.1:${port}/review-viewer/t0ken/${runId}/a%3A2/;`);
     expect(csp).toContain(`frame-ancestors http://127.0.0.1:${port}`);
     expect(diff.headers.get('access-control-allow-origin')).toBe('null');
-    expect(await (await fetch(at('a:2'))).text()).toContain('id="diffLink"');
+    const classic = await (await fetch(at('a:2'))).text();
+    expect(classic).toContain('id="diffLink"');
+    // The map opens on the PR, not on dyffle watch's Changes list, and hides that list's button.
+    expect(classic).not.toContain("useIndex(data, w ? { type: 'changes' } : undefined)");
+    expect(classic).toContain('useIndex(data, undefined)');
+    expect(classic).toContain('#changesBtn{display:none!important}');
   });
 
   it('serves PR 2 as a diff-only index of its own changes, and the files\' text at its head', async () => {
@@ -123,7 +128,12 @@ describe('the review viewer', () => {
     expect(first.pr?.headCommit).toBe(index.pr?.baseCommit);
 
     const views = await (await fetch(at('a:2', 'views.json'))).json() as { views: { key: string; stats: { files: number } }[] };
-    expect(views.views).toMatchObject([{ key: 'live', kind: 'branch', index: 0, title: 'a · 2. API', stats: { files: 2, additions: 2, deletions: 1 }, comments: 0 }]);
+    // The classic map reads a branch and an uncommitted entry: both are the PR, under its one review key.
+    expect(views.views).toMatchObject([
+      { key: 'live', kind: 'branch', index: 0, title: 'a · 2. API', stats: { files: 2, additions: 2, deletions: 1 }, comments: 0 },
+      { key: 'live', kind: 'uncommitted', index: 0, title: 'This PR' },
+    ]);
+    expect(views.views.every(view => typeof (view as { generatedAt?: unknown }).generatedAt === 'string')).toBe(true);
     expect(await (await fetch(`${at('a:2', 'source.json')}?key=live&path=app.txt`)).json()).toEqual({ key: 'live', path: 'app.txt', text: 'two\n' });
     // Only the PR's files: slice 1's file is not in PR 2.
     expect((await fetch(`${at('a:2', 'source.json')}?key=live&path=model.txt`)).status).toBe(404);
