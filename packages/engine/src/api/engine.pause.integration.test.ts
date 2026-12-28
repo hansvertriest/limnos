@@ -390,3 +390,181 @@ describe('pausing a stack', () => {
     ]);
   });
 });
+
+describe('pausing after a chosen step', () => {
+  async function launch(engine: Engine, pauseAfter: string, pipeline = 'command-demo', to?: string): Promise<StartResult> {
+    return engine.startRun({
+      pipeline: `pipelines/${pipeline}.yaml`, inputs: pipeline === 'command-demo' ? { brief: 'brief.md' } : {}, repos: { a, b }, pauseAfter,
+      ...to !== undefined ? { to } : {},
+    });
+  }
+
+  function codes(result: StartResult): string[] {
+    return result.ok ? [] : result.errors.map(e => `${e.code} ${e.path ?? ''}`);
+  }
+
+  function pauses(events: readonly EngineEvent[]): string[] {
+    return events.filter(e => e.type.startsWith('Pause') || e.type === 'RunPaused')
+      .map(e => `${e.type}${'after' in e && e.after !== undefined ? ` ${e.after}` : ''}${'before' in e ? ` ${e.before}` : ''}`);
+  }
+
+  it('pauses a new run after a top-level step, with the request written at creation', async () => {
+    const engine = engineAs();
+    let seen: unknown;
+    before = async node => {
+      if (node === 'write-a') {
+        const details = await engine.getRun(id);
+        seen = { request: details?.pauseRequest?.after, summary: (await engine.listRuns())[0] };
+      }
+    };
+    const handle = handleOf(await launch(engine, 'list'));
+    const id = handle.runId;
+    const { run, events } = await follow(handle);
+    expect(run).toMatchObject({ status: 'paused', pausedBefore: 'write-b' });
+    expect(seen).toMatchObject({ request: 'list', summary: { pauseAfter: 'list' } });
+    expect((seen as { summary: { pauseRequested?: boolean } }).summary.pauseRequested).toBeUndefined();
+    expect(await statuses(engine, id)).toEqual(['write-a succeeded', 'list succeeded', 'write-b pending', 'check pending']);
+    expect(pauses(events)).toEqual(['PauseRequested list', 'RunPaused write-b']);
+    expect(events.findIndex(e => e.type === 'PauseRequested')).toBeLessThan(events.findIndex(e => e.type === 'StepStarted'));
+    expectContinuous(await journal(id));
+    expect(existsSync(join(project, 'runs', id, 'pause-request.json'))).toBe(false);
+    // Nothing about the target goes into run.json.
+    expect(JSON.parse(await readFile(join(project, 'runs', id, 'run.json'), 'utf8'))).not.toHaveProperty('pauseAfter');
+  });
+
+  it('pauses after a whole stack, before the step after it', async () => {
+    const engine = engineAs();
+    const { run } = await follow(handleOf(await launch(engine, 'build', 'stack-demo')));
+    expect(run).toMatchObject({ status: 'paused', pausedBefore: 'report' });
+    expect((await statuses(engine, run.id)).filter(s => s.startsWith('build/')).every(s => s.endsWith('succeeded'))).toBe(true);
+  });
+
+  it('pauses after one slice of a stack, by index or by id', async () => {
+    const engine = engineAs();
+    const byIndex = handleOf(await launch(engine, 'build:2', 'stack-demo'));
+    const { run, events } = await follow(byIndex);
+    expect(run).toMatchObject({ status: 'paused', pausedBefore: 'build/03-ui/implement' });
+    expect(pauses(events)).toEqual(['PauseRequested build:02', 'RunPaused build/03-ui/implement']);
+    expect(await statuses(engine, run.id)).toEqual([
+      'prepare succeeded', 'slice succeeded', 'build pending',
+      'build/01-model/implement succeeded', 'build/01-model/check succeeded',
+      'build/02-api/implement succeeded', 'build/02-api/check succeeded',
+      'build/03-ui/implement pending', 'build/03-ui/check pending', 'report pending',
+    ]);
+
+    const { run: byId } = await follow(handleOf(await launch(engine, 'build:model', 'stack-demo')));
+    expect(byId).toMatchObject({ status: 'paused', pausedBefore: 'build/02-api/implement' });
+  });
+
+  it('finishes when the target is the last node', async () => {
+    const engine = engineAs();
+    const { run, events } = await follow(handleOf(await launch(engine, 'check')));
+    expect(run.status).toBe('succeeded');
+    expect(pauses(events)).toEqual(['PauseRequested check']);
+    expect(existsSync(join(project, 'runs', run.id, 'pause-request.json'))).toBe(false);
+  });
+
+  it('refuses a target equal to or after `to`, an unknown step and a sub-step, before creating a run', async () => {
+    const engine = engineAs();
+    expect(codes(await launch(engine, 'list', 'command-demo', 'list'))).toEqual(['invalid-value pauseAfter']);
+    expect(codes(await launch(engine, 'check', 'command-demo', 'list'))).toEqual(['invalid-value pauseAfter']);
+    expect(codes(await launch(engine, 'nope'))).toEqual(['unknown-step pauseAfter']);
+    expect(codes(await launch(engine, 'build:01/implement', 'stack-demo'))).toEqual(['invalid-step-path pauseAfter']);
+    expect(codes(await launch(engine, 'list:01'))).toEqual(['invalid-step-path pauseAfter']);
+    expect(await engine.listRuns()).toEqual([]);
+  });
+
+  it('warns about a slice the list does not have and pauses before the first slice', async () => {
+    const engine = engineAs();
+    const { run, events } = await follow(handleOf(await launch(engine, 'build:missing', 'stack-demo')));
+    expect(run).toMatchObject({ status: 'paused', pausedBefore: 'build/01-model/implement' });
+    expect(events.filter(e => e.type === 'Warning').map(e => 'message' in e ? e.message : '').join('\n')).toContain('no slice `build:missing`');
+    expect(await statuses(engine, run.id)).toEqual([
+      'prepare succeeded', 'slice succeeded', 'build pending',
+      'build/01-model/implement pending', 'build/01-model/check pending',
+      'build/02-api/implement pending', 'build/02-api/check pending',
+      'build/03-ui/implement pending', 'build/03-ui/check pending', 'report pending',
+    ]);
+    // Resuming runs the whole stack: the target was used up by the pause.
+    const { run: resumed } = await follow(handleOf(await engine.resumeRun(run.id)));
+    expect(resumed.status).toBe('succeeded');
+  });
+
+  it('lets Pause now replace the target', async () => {
+    const engine = engineAs();
+    let id = '';
+    pauseDuring('write-a', () => id, () => engine);
+    const handle = handleOf(await launch(engine, 'write-b'));
+    id = handle.runId;
+    const { run, events } = await follow(handle);
+    expect(run).toMatchObject({ status: 'paused', pausedBefore: 'list' });
+    expect(pauses(events)).toEqual(['PauseRequested write-b', 'PauseRequested', 'RunPaused list']);
+    expectContinuous(await journal(id));
+  });
+
+  it('lets cancelPause withdraw the target, so the run finishes', async () => {
+    const engine = engineAs();
+    let id = '';
+    before = async node => {
+      if (node === 'write-a') {
+        expect((await engine.cancelPause(id)).ok).toBe(true);
+      }
+    };
+    const handle = handleOf(await launch(engine, 'list'));
+    id = handle.runId;
+    const { run, events } = await follow(handle);
+    expect(run.status).toBe('succeeded');
+    expect(pauses(events)).toEqual(['PauseRequested list', 'PauseCancelled']);
+  });
+
+  it('resumes a run paused at its target to completion', async () => {
+    const engine = engineAs();
+    const { run: first } = await follow(handleOf(await launch(engine, 'write-a')));
+    expect(first).toMatchObject({ status: 'paused', pausedBefore: 'list' });
+    const { run, events } = await follow(handleOf(await engine.resumeRun(first.id)));
+    expect(run).toMatchObject({ id: first.id, status: 'succeeded' });
+    expect(pauses(events)).toEqual([]);
+    expect(await statuses(engine, run.id)).toEqual(['write-a succeeded', 'list succeeded', 'write-b succeeded', 'check succeeded']);
+    expectContinuous(await journal(run.id));
+  });
+
+  describe('in a rerun', () => {
+    async function parent(engine: Engine, pipeline = 'command-demo'): Promise<Run> {
+      const { run } = await follow(await start(engine, pipeline));
+      expect(run.status).toBe('succeeded');
+      return run;
+    }
+
+    it('pauses after the rerun point itself', async () => {
+      const engine = engineAs();
+      const first = await parent(engine);
+      const { run } = await follow(handleOf(await engine.rerun({ parent: first.id, from: { step: 'write-b' }, pauseAfter: 'write-b' })));
+      expect(run).toMatchObject({ status: 'paused', pausedBefore: 'check' });
+      expect(await statuses(engine, run.id)).toEqual(['write-a reused', 'list reused', 'write-b succeeded', 'check pending']);
+    });
+
+    it('pauses after a slice at or after a slice point', async () => {
+      const engine = engineAs();
+      const first = await parent(engine, 'stack-demo');
+      const { run } = await follow(handleOf(await engine.rerun({ parent: first.id, from: { step: 'build', slice: { index: 2 } }, pauseAfter: 'build:02' })));
+      expect(run).toMatchObject({ status: 'paused', pausedBefore: 'build/03-ui/implement' });
+    });
+
+    it('refuses a target before the point, equal to `to` or after it', async () => {
+      const engine = engineAs();
+      const first = await parent(engine);
+      const refused = async (pauseAfter: string, to?: string) => codes(await engine.rerun({ parent: first.id, from: { step: 'write-b' }, pauseAfter, ...to !== undefined ? { to } : {} }));
+      expect(await refused('list')).toEqual(['invalid-value pauseAfter']);
+      expect(await refused('write-b', 'write-b')).toEqual(['invalid-value pauseAfter']);
+      expect(await refused('check', 'write-b')).toEqual(['invalid-value pauseAfter']);
+      expect(await engine.listRuns()).toHaveLength(1);
+    });
+
+    it('refuses a slice before a slice point', async () => {
+      const engine = engineAs();
+      const first = await parent(engine, 'stack-demo');
+      const result = await engine.rerun({ parent: first.id, from: { step: 'build', slice: { index: 2 } }, pauseAfter: 'build:model' });
+      expect(codes(result)).toEqual(['invalid-value pauseAfter']);
+    });
+  });
+});

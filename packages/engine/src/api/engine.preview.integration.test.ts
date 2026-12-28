@@ -253,6 +253,23 @@ describe('planRerun', () => {
     expect((await preview({ parent: parent.id, from: { step: 'build', slice: { index: 2 } } })).replay).toBeUndefined();
   });
 
+  it('marks the row a pause target pauses after: a step, a slice\'s last node, or the stack of a regenerated list', async () => {
+    const parent = await parentRun();
+    const marked = (p: RerunPreview) => p.nodes.filter(node => node.pausesAfter === true).map(node => node.path);
+    const slice = await preview({ parent: parent.id, from: { step: 'build', slice: { index: 2 } }, pauseAfter: 'build:3' });
+    expect(slice.pauseAfter).toBe('build:03');
+    expect(marked(slice)).toEqual(['build/03-ui/check']);
+    expect(marked(await preview({ parent: parent.id, from: { step: 'build', slice: { index: 2 } }, pauseAfter: 'build' }))).toEqual(['build']);
+    const regenerated = await preview({ parent: parent.id, from: { step: 'slice' }, pauseAfter: 'build:api' });
+    expect(regenerated.pauseAfter).toBe('build:api');
+    expect(marked(regenerated)).toEqual(['build']);
+    const plain = await preview({ parent: parent.id, from: { step: 'slice' } });
+    expect(plain.pauseAfter).toBeUndefined();
+    expect(marked(plain)).toEqual([]);
+    const refused = await engine.planRerun({ parent: parent.id, from: { step: 'build' }, pauseAfter: 'slice' });
+    expect(refused.ok ? [] : refused.errors.map(e => e.code)).toEqual(['invalid-value']);
+  });
+
   it('leaves nothing behind when it fails partway, after one repo\'s scratch worktree exists', async () => {
     const parent = await parentRun();
     const before = await outside();

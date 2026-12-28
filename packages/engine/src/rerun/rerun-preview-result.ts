@@ -1,6 +1,6 @@
 /**
  * @entity rerun-preview-result
- * @holds Exported type returned by planRerun: the parent, mode, point and pipeline used; one row per node in run order with its action (reuse, run, patch, fresh, skip) and for reused nodes their fingerprint warning with the changed components; per repo the branch tips restored and, in a patch, the commits that will be replayed; the extra context the rerun will carry; and a flag on nodes that depend on a slice list that is regenerated.
+ * @holds Exported type returned by planRerun: the parent, mode, point and pipeline used; one row per node in run order with its action (reuse, run, patch, fresh, skip) and for reused nodes their fingerprint warning with the changed components; per repo the branch tips restored and, in a patch, the commits that will be replayed; the extra context the rerun will carry; a flag on nodes that depend on a slice list that is regenerated; and the pause target, with a mark on the row the run pauses after (on the stack's row when it names a slice of a regenerated list).
  * @invariant Producing it creates no run, no branch and no file in the runs folder.
  * @invariant Its warnings equal the ones the same request records when run, as long as nothing on disk changes in between.
  * @dependsOn refs, run, fingerprint
@@ -32,6 +32,8 @@ export interface PreviewNode {
    * nodes) are unknown until that step has run, so they have no rows.
    */
   readonly slicesRegenerated?: true;
+  /** The row the run pauses after (`pauseAfter`): the step's row, a slice's last sub-node, or the stack's row when the slice has no rows. */
+  readonly pausesAfter?: true;
 }
 
 /** @entity rerun-preview-result */
@@ -66,6 +68,8 @@ export interface RerunPreview {
   /** The point in user form (`build:02`). */
   readonly from: string;
   readonly to?: string;
+  /** The checked pause target in canonical user form (`build:02`), when the rerun pauses after a chosen node. */
+  readonly pauseAfter?: string;
   /** The pipeline the rerun uses: the current file or the parent's snapshot. */
   readonly pipeline: { readonly name: string; readonly file: string; readonly snapshot: boolean };
   /** Every known node in run order. */

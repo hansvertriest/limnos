@@ -1,9 +1,9 @@
 /**
  * @mechanic rerun-preview
  * @responsibility Answer what a rerun request would do, without creating a run: per node reuse, run, patch or fresh, the expected restacks, and the fingerprint warnings of the reused nodes.
- * @hides A service behind engine-api's planRerun. Hides that the preview is rerun-planner's plan (through the same checks `rerun` runs) plus a dry walk of the reuse phase through the real pipeline-runner, wired to a scratch store, a scratch event bus and a scratch workspace outside the runs folder (detached worktrees, no branches), stopping before the first node that would execute; all scratch is removed afterwards, also on error. Because it uses the one real walker, its warnings are exactly the ones the real rerun records. Nodes inside a stack whose slicer runs again are flagged as depending on a regenerated slice list. In a patch, each row's action is the planner's treatment (patch or fresh), and the commits to replay per repo are read from the parent's repos (the patched nodes' recorded commit ranges, up to `to`).
- * @interface preview(rerun request) → rerun-preview-result, or the same validation errors that rerun would return.
- * @dependsOn pipeline-runner, run-store, event-bus, engine-event, rerun-plan, run-request, rerun-preview-result, validation-error, pipeline, step-run, extra-context, input-binder, git-client, step-path-codec
+ * @hides A service behind engine-api's planRerun. Hides that the preview is rerun-planner's plan (through the same checks `rerun` runs) plus a dry walk of the reuse phase through the real pipeline-runner, wired to a scratch store, a scratch event bus and a scratch workspace outside the runs folder (detached worktrees, no branches), stopping before the first node that would execute; all scratch is removed afterwards, also on error. Because it uses the one real walker, its warnings are exactly the ones the real rerun records. Nodes inside a stack whose slicer runs again are flagged as depending on a regenerated slice list. A checked pause target marks the row the run pauses after, chosen by pause-target. In a patch, each row's action is the planner's treatment (patch or fresh), and the commits to replay per repo are read from the parent's repos (the patched nodes' recorded commit ranges, up to `to`).
+ * @interface preview(rerun request) → rerun-preview-result (with the pause target and the row it pauses after), or the same validation errors that rerun would return.
+ * @dependsOn pipeline-runner, run-store, event-bus, engine-event, rerun-plan, run-request, rerun-preview-result, validation-error, pipeline, step-run, extra-context, input-binder, git-client, step-path-codec, pause-target
  * @rejected Computing reuse warnings a second way for the preview (resolving context from git trees): two code paths that can disagree, so the UI would promise warnings the rerun doesn't give. Also rejected: a structural-only preview, which hides the 'earlier step changed' warnings until money is spent.
  * @invariant Creates nothing in `runs/`, no branch in the user's repos, and leaves no worktree behind.
  */
@@ -14,6 +14,7 @@ import type { BoundExtraContext } from '../run/extra-context.js';
 import type { RerunRequest } from '../run/run-request.js';
 import type { StepRun } from '../run/step-run.js';
 import type { BoundRequest } from '../inputs/input-binder.js';
+import { pauseTarget } from '../runner/pause-target.js';
 import type { PipelineRunner, RerunOptions } from '../runner/pipeline-runner.js';
 import type { RunStore } from '../store/run-store.js';
 import { stepPathCodec } from '../step-path/step-path-codec.js';
@@ -74,6 +75,9 @@ export class RerunPreviewer {
       }
       const plan = rerun.plan;
       const replay = plan.mode === 'patch' ? await this.replays(plan, pipeline, to) : undefined;
+      const rowsOf = rows(pipeline, nodes, plan.treatments, new Set(plan.reused.keys()), to, new Map(warnings.flatMap(w => w.path !== undefined ? [[w.path, w.warning]] : [])));
+      const pauseAfter = plan.pauseAfter;
+      const mark = pauseAfter !== undefined ? pauseTarget.row(pauseAfter, rowsOf.map(row => row.path)) : undefined;
       return {
         ok: true,
         value: {
@@ -81,8 +85,9 @@ export class RerunPreviewer {
           mode: plan.mode,
           from: plan.from,
           ...to !== undefined ? { to } : {},
+          ...pauseAfter !== undefined ? { pauseAfter } : {},
           pipeline: { name: pipeline.name, file: rerun.pipelineFile, snapshot: plan.snapshot },
-          nodes: rows(pipeline, nodes, plan.treatments, new Set(plan.reused.keys()), to, new Map(warnings.flatMap(w => w.path !== undefined ? [[w.path, w.warning]] : []))),
+          nodes: rowsOf.map(row => row.path === mark ? { ...row, pausesAfter: true } : row),
           restore: plan.restore,
           ...replay !== undefined ? { replay } : {},
           extraContext: plan.extraContext.map(previewEntry),
