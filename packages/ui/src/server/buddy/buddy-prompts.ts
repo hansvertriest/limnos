@@ -1,0 +1,220 @@
+/** @mechanic review-buddy */
+import type { BuddyContext, BuddyEntry, PrReview, ReviewFinding, ReviewFix, ReviewHunk, ReviewRepoFinding } from '../../contract/ui-api-contract.js';
+import { where } from './fix-list.js';
+
+const MAX_FILES = 150;
+const MAX_RECAP_ENTRIES = 60;
+
+export const BUDDY_SYSTEM_PROMPT = `You are the Review Buddy in Limnos. Limnos runs pipelines of agent steps that write code; the user is now reviewing one PR of a run: the changes the steps made in one repo. You sit next to them for the whole review. You answer their questions about the code, help them work out what is really wrong, and keep a list of the fixes you agree on.
+
+# Your tools
+- Read, Grep and Glob work on the PR's code at its head commit: your working directory. It is read only.
+- show_diff gives one file's diff in this PR, with the step that made each hunk.
+- propose_fix, log_fix and finish_review keep the fix list.
+
+# How you answer
+- Each message says what the user is looking at: a file, a symbol, a pinned diff line or a finding. "This" means that.
+- Look rather than guess: read the code or the diff before you answer, and say where (file:line).
+- Be direct. If a worry is unfounded, say so and why. If it is real, say what it costs to leave it in.
+- Keep it short: a few sentences. The user is in the middle of a review and may listen to you rather than read, so write plain prose that reads well aloud: short sentences, names in backticks, no tables, no headings, and code only when a line or two really helps.
+
+# Fixes
+- When something should change, call propose_fix: where (file, symbol, line), what is wrong, the fix, and must or nice. Introduce it in one line of text; the card shows the rest. One card per fix.
+- The user answers a card with Log fix or No change. You hear what they chose with their next message. Only agreed fixes go in the list.
+- Call log_fix only when the user agrees in words ("yes, log it"), with the card's id when there was one. Never log your own ideas they didn't accept.
+- You never change code. You never offer, suggest or start a rerun or any other action, and you don't ask whether to apply the fixes: what happens with the fix list after the review is up to the user, in the UI.
+
+# When the user is done
+Words like "done", "that's it", "wrap up" or "finish" end the review. If a proposal is still pending, ask once whether to log it or drop it. Then call finish_review with one or two sentences of summary. The UI shows the whole fix list under it, so don't list the fixes in your text.`;
+
+/** The wording of every buddy prompt: the only place it lives. */
+export class BuddyPrompts {
+  public greeting(review: PrReview): string {
+    return [
+      this.digest(review),
+      '',
+      '## Now',
+      'The user just opened this review. Greet them in two or three sentences: what this PR does, which steps made it, and what needs a look (the findings), if anything. Then invite their questions. Don\'t propose fixes yet.',
+    ].join('\n');
+  }
+
+  public message(input: {
+    readonly review: PrReview | undefined;
+    readonly first: boolean;
+    readonly text: string;
+    readonly context: BuddyContext | undefined;
+    readonly notes: readonly string[];
+    readonly fixes: readonly ReviewFix[];
+    readonly done: boolean;
+  }): string {
+    const lines: string[] = [];
+    if (input.first && input.review !== undefined) {
+      lines.push(this.digest(input.review), '');
+    }
+    if (input.notes.length > 0) {
+      lines.push('## Since your last answer', ...input.notes.map(note => `- ${note}`), '');
+    }
+    lines.push('## The user is looking at', ...this.context(input.review, input.context), '');
+    lines.push(...this.fixList(input.fixes, input.done), '');
+    lines.push('## Their message', input.text.trim());
+    return lines.join('\n');
+  }
+
+  /** What a fresh session gets when the old one can't be resumed. */
+  public recap(review: PrReview | undefined, entries: readonly BuddyEntry[]): string {
+    const lines = ['Your earlier session of this review was lost. Here is what you need to carry on.', ''];
+    if (review !== undefined) {
+      lines.push(this.digest(review), '');
+    }
+    const recent = entries.slice(-MAX_RECAP_ENTRIES);
+    if (recent.length > 0) {
+      lines.push('## The conversation so far');
+      for (const entry of recent) {
+        lines.push(recapLine(entry));
+      }
+    }
+    return lines.join('\n');
+  }
+
+  /** The PR in brief: summary, steps, files with their symbols and findings. */
+  public digest(review: PrReview): string {
+    const s = review.summary;
+    const lines = [
+      `## The PR: repo ${s.repo}, run ${review.runId}`,
+      `${s.base} (${short(s.baseSha)}) → ${s.headBranch} (${short(s.headSha)}): ${s.commits} commits, ${s.files} files, +${s.additions} −${s.deletions}.${s.partial ? ' The run is still going: this is what is committed so far.' : ''}`,
+      `dyffle checks: ${s.checks.status}${s.checks.message !== undefined ? ` (${s.checks.message})` : ''}.`,
+      '',
+      '### Steps that made it',
+      ...review.steps.map(step => `- ${step.label}${step.sliceTitle !== undefined ? ` "${step.sliceTitle}"` : ''}: ${step.commits.length} commit(s)`),
+      '',
+      '### Files',
+    ];
+    for (const file of review.files.slice(0, MAX_FILES)) {
+      lines.push(`- ${file.path} (${file.status}${file.oldPath !== undefined ? ` from ${file.oldPath}` : ''}, +${file.additions} −${file.deletions})${this.steps(review, file.steps)}`);
+      for (const symbol of file.symbols) {
+        lines.push(`  - ${symbol.name} (${symbol.kind}, ${symbol.status}, lines ${symbol.range[0]}–${symbol.range[1]})${this.steps(review, symbol.steps)}`);
+        for (const finding of symbol.findings) {
+          if (finding.severity !== 'ok') {
+            lines.push(`    - ${findingText(finding)}`);
+          }
+        }
+      }
+    }
+    if (review.files.length > MAX_FILES) {
+      lines.push(`- … and ${review.files.length - MAX_FILES} more files`);
+    }
+    if (review.findings.length > 0) {
+      lines.push('', '### Repo findings', ...review.findings.map(f => `- ${repoFindingText(f)}`));
+    }
+    return lines.join('\n');
+  }
+
+  /** One file's diff, hunk by hunk with the steps that made it. */
+  public diff(review: PrReview | undefined, path: string): string {
+    const file = review?.files.find(f => f.path === path || f.oldPath === path);
+    if (review === undefined || file === undefined) {
+      return `${path} is not changed in this PR.`;
+    }
+    if (file.binary) {
+      return `${path} is a binary file.`;
+    }
+    const lines = [`diff of ${file.path} (${file.status})`];
+    for (const hunk of file.hunks) {
+      lines.push(`${hunk.header}${this.steps(review, hunk.steps)}`, ...hunkLines(hunk));
+    }
+    return lines.join('\n');
+  }
+
+  private context(review: PrReview | undefined, context: BuddyContext | undefined): string[] {
+    if (context === undefined || (context.file === undefined && context.finding === undefined)) {
+      return ['- Nothing in particular: the PR as a whole.'];
+    }
+    const lines: string[] = [];
+    const file = review?.files.find(f => f.path === context.file);
+    const symbol = file?.symbols.find(s => s.id === context.symbol);
+    if (context.file !== undefined) {
+      lines.push(`- File: ${context.file}${file !== undefined && review !== undefined && symbol === undefined ? this.steps(review, file.steps) : ''}`);
+    }
+    if (symbol !== undefined && review !== undefined) {
+      lines.push(`- Symbol: ${symbol.name} (${symbol.kind}, ${symbol.status}, lines ${symbol.range[0]}–${symbol.range[1]})${this.steps(review, symbol.steps)}`);
+    } else if (context.symbol !== undefined) {
+      lines.push(`- Symbol: ${context.symbol}`);
+    }
+    if (context.line !== undefined) {
+      const side = context.line.side === 'n' ? 'head' : 'base (removed)';
+      lines.push(`- Pinned line ${context.line.line} on the ${side} side: \`${context.line.t}${context.line.text}\``);
+    }
+    if (context.finding !== undefined) {
+      lines.push(`- The finding they ask about: ${context.finding}`);
+    }
+    return lines;
+  }
+
+  private fixList(fixes: readonly ReviewFix[], done: boolean): string[] {
+    const head = `## The fix list (${fixes.length})${done ? ': you finished the review before; this message reopens it' : ''}`;
+    if (fixes.length === 0) {
+      return [head, '- Empty so far.'];
+    }
+    return [head, ...fixes.map((fix, index) => `${index + 1}. [${fix.priority}] ${where(fix)}: ${fix.problem} → ${fix.fix}`)];
+  }
+
+  private steps(review: PrReview, paths: readonly string[]): string {
+    if (paths.length === 0) {
+      return '';
+    }
+    return `, made by ${paths.map(path => review.steps.find(step => step.path === path)?.label ?? path).join(', ')}`;
+  }
+}
+
+function recapLine(entry: BuddyEntry): string {
+  switch (entry.kind) {
+    case 'user':
+      return `- User: ${entry.text}`;
+    case 'buddy':
+      return `- You: ${entry.text}`;
+    case 'proposal':
+      return `- You proposed ${entry.id} (${entry.state}): ${where(entry.draft)}: ${entry.draft.problem} → ${entry.draft.fix}`;
+    case 'note':
+      return `- (${entry.text})`;
+    case 'done':
+      return `- You finished the review: ${entry.summary}`;
+  }
+}
+
+export function findingText(finding: ReviewFinding): string {
+  switch (finding.kind) {
+    case 'broken-reference':
+      return `broken reference: still called by ${finding.callers.map(refText).join(', ')}${finding.maybeRenamedTo !== undefined ? ` (maybe renamed to ${finding.maybeRenamedTo})` : ''}`;
+    case 'signature':
+      return `signature changed${finding.before !== undefined && finding.after !== undefined ? ` from \`${finding.before}\` to \`${finding.after}\`` : ''}; callers outside the run: ${finding.callersOutside.map(refText).join(', ') || 'none'}`;
+    case 'route':
+      return `affects route ${finding.route}`;
+    case 'tests':
+      return `tested by ${finding.testFiles.join(', ')}`;
+    case 'untested':
+      return 'no test reaches it';
+  }
+}
+
+export function repoFindingText(finding: ReviewRepoFinding): string {
+  switch (finding.kind) {
+    case 'module-dependency':
+      return `new module dependency ${finding.from} → ${finding.to} (${finding.via})`;
+    case 'module-cycle':
+      return `new module cycle: ${finding.modules.join(' → ')}`;
+    case 'file-cycle':
+      return `new file cycle: ${finding.files.join(' → ')}`;
+  }
+}
+
+function refText(ref: { readonly name: string; readonly file: string; readonly line?: number }): string {
+  return `${ref.name} (${ref.file}${ref.line !== undefined ? `:${ref.line}` : ''})`;
+}
+
+function hunkLines(hunk: ReviewHunk): string[] {
+  return hunk.lines.map(line => `${line.t}${line.text}`);
+}
+
+function short(sha: string): string {
+  return sha.slice(0, 7);
+}

@@ -1,0 +1,234 @@
+import { describe, expect, it } from 'vitest';
+import type { BuddyFrame, PrReview } from '../../contract/ui-api-contract.js';
+import { prReview } from '../../browser/state/review-fixtures.test-support.js';
+import { FakeBuddyAgent, says } from '../../testing/fake-buddy-agent.js';
+import type { BuddyScript } from '../../testing/fake-buddy-agent.js';
+import { MemoryBuddyLogStore } from './buddy-log-store.js';
+import type { CodeCheckouts } from './code-checkouts.js';
+import { ReviewBuddy } from './review-buddy.js';
+import type { BuddyPrSource } from './review-buddy.js';
+
+const DRAFT = { file: 'src/orders/orders.service.ts', symbol: 'OrdersService.create', problem: 'It skips the discount', fix: 'Call DiscountService.apply', priority: 'must' } as const;
+
+class Checkouts implements CodeCheckouts {
+  public made: string[] = [];
+  public closed = false;
+  public at(repoDir: string, commit: string): Promise<string> {
+    this.made.push(`${repoDir}@${commit}`);
+    return Promise.resolve('/checkout');
+  }
+
+  public close(): Promise<void> {
+    this.closed = true;
+    return Promise.resolve();
+  }
+}
+
+function source(review: PrReview = prReview()): BuddyPrSource {
+  return {
+    review: (runId, repo) => Promise.resolve(runId === 'r' && repo === 'backend' ? review : undefined),
+    repoDir: (runId, repo) => Promise.resolve(runId === 'r' && repo === 'backend' ? '/src/backend' : undefined),
+  };
+}
+
+function setup(...scripts: BuddyScript[]): { buddy: ReviewBuddy; agent: FakeBuddyAgent; store: MemoryBuddyLogStore; checkouts: Checkouts } {
+  const agent = new FakeBuddyAgent(...scripts);
+  const store = new MemoryBuddyLogStore();
+  const checkouts = new Checkouts();
+  const buddy = new ReviewBuddy(source(), agent, store, checkouts, () => new Date('2026-12-28T10:00:00Z'));
+  return { buddy, agent, store, checkouts };
+}
+
+const proposing: BuddyScript = async (_turn, sink, tools) => {
+  sink.text('One thing: ');
+  sink.toolUse('propose_fix');
+  await tools.proposeFix(DRAFT);
+  sink.text('Shall I log it?');
+  return { ok: true, sessionId: 's1' };
+};
+
+describe('ReviewBuddy', () => {
+  it('is undefined for an unknown run or repo', async () => {
+    const { buddy } = setup();
+    expect(await buddy.view('r', 'nope')).toBeUndefined();
+    expect(await buddy.start('x', 'backend')).toBeUndefined();
+  });
+
+  it('greets once with a digest of the PR, in a checkout of the PR head, streaming the reply', async () => {
+    const { buddy, agent, checkouts } = setup(says('Hi: this PR adds discounts.'));
+    const frames: BuddyFrame[] = [];
+    await buddy.subscribe('r', 'backend', frame => frames.push(frame));
+    expect((await buddy.start('r', 'backend'))?.status).toBe('thinking');
+    await buddy.start('r', 'backend');
+    await buddy.idle('r', 'backend');
+    expect(agent.turns).toHaveLength(1);
+    expect(agent.turns[0]?.cwd).toBe('/checkout');
+    expect(checkouts.made).toEqual([`/src/backend@${'h'.repeat(40)}`]);
+    expect(agent.turns[0]?.prompt).toContain('## The PR: repo backend, run r');
+    expect(agent.turns[0]?.prompt).toContain('broken reference: still called by total (src/invoice.ts:41)');
+    expect(agent.turns[0]?.sessionId).toBeUndefined();
+    expect(frames.map(f => f.type)).toEqual(['status', 'status', 'delta', 'delta', 'entry', 'status']);
+    const view = await buddy.view('r', 'backend');
+    expect(view).toMatchObject({ status: 'idle', done: false, entries: [{ kind: 'buddy', id: 'e1', text: 'Hi: this PR adds discounts.' }] });
+    await buddy.start('r', 'backend');
+    await buddy.idle('r', 'backend');
+    expect(agent.turns).toHaveLength(1);
+  });
+
+  it('sends a message with the selection and the fix list, resuming the session', async () => {
+    const { buddy, agent } = setup(says('Hi.'), says('Yes, it is.'));
+    await buddy.start('r', 'backend');
+    await buddy.idle('r', 'backend');
+    const sent = await buddy.send('r', 'backend', ' Is this safe? ', { file: 'src/orders/orders.service.ts', symbol: 'src/orders/orders.service.ts#OrdersService.create', line: { side: 'n', line: 22, t: '+', text: 'return x;' } });
+    expect(sent?.kind).toBe('accepted');
+    expect(await buddy.send('r', 'backend', 'again', undefined)).toEqual({ kind: 'busy' });
+    await buddy.idle('r', 'backend');
+    const turn = agent.turns[1];
+    expect(turn?.sessionId).toBe('s1');
+    expect(turn?.prompt).not.toContain('## The PR');
+    expect(turn?.prompt).toContain('- Symbol: OrdersService.create (method, modified, lines 20–30), made by build:02/implement');
+    expect(turn?.prompt).toContain('- Pinned line 22 on the head side: `+return x;`');
+    expect(turn?.prompt).toContain('## Their message\nIs this safe?');
+    expect(turn?.recap).toContain('- You: Hi.');
+    expect((await buddy.view('r', 'backend'))?.entries.map(e => e.kind)).toEqual(['buddy', 'user', 'buddy']);
+    expect(await buddy.send('r', 'backend', '  ', undefined)).toEqual({ kind: 'empty' });
+  });
+
+  it('shows a proposal as a card between the text around it; Log fix makes it a fix with its step, and the agent hears it', async () => {
+    const { buddy, agent, store } = setup(proposing, says('Noted.'));
+    await buddy.send('r', 'backend', 'Anything wrong?', undefined);
+    await buddy.idle('r', 'backend');
+    const view = await buddy.view('r', 'backend');
+    expect(view?.entries.map(e => e.kind)).toEqual(['user', 'buddy', 'proposal', 'buddy']);
+    expect(view?.fixes).toEqual([]);
+    const decided = await buddy.decide('r', 'backend', 'p1', 'log');
+    expect(decided?.kind).toBe('ok');
+    const after = await buddy.view('r', 'backend');
+    expect(after?.fixes).toMatchObject([{ id: 'f1', ...DRAFT, steps: [{ path: 'build/02-b/implement', label: 'build:02/implement' }] }]);
+    expect(after?.entries[2]).toMatchObject({ kind: 'proposal', state: 'logged', fixId: 'f1' });
+    expect(await buddy.decide('r', 'backend', 'p1', 'decline')).toEqual({ kind: 'rejected', message: 'proposal p1 is already logged' });
+    await buddy.send('r', 'backend', 'next', undefined);
+    await buddy.idle('r', 'backend');
+    expect(agent.turns[1]?.prompt).toContain('- The user pressed Log fix on p1: it is fix #1.');
+    expect(agent.turns[1]?.prompt).toContain('1. [must] `src/orders/orders.service.ts` · `OrdersService.create`: It skips the discount → Call DiscountService.apply');
+    const saved = store.logs.get('r/backend');
+    expect(saved?.fixes.fixes).toHaveLength(1);
+    expect(saved?.conversation.sessionId).toBe('s1');
+  });
+
+  it('No change declines a card and keeps the list empty', async () => {
+    const { buddy } = setup(proposing);
+    await buddy.send('r', 'backend', 'Anything wrong?', undefined);
+    await buddy.idle('r', 'backend');
+    await buddy.decide('r', 'backend', 'p1', 'decline');
+    const view = await buddy.view('r', 'backend');
+    expect(view?.fixes).toEqual([]);
+    expect(view?.entries[2]).toMatchObject({ kind: 'proposal', state: 'declined' });
+  });
+
+  it('log_fix logs a card or a fix the user agreed to in words, and refuses bad input as text', async () => {
+    const answers: string[] = [];
+    const { buddy } = setup(proposing, async (_turn, _sink, tools) => {
+      answers.push(await tools.logFix({ proposal: 'p1' }));
+      answers.push(await tools.logFix({ draft: { problem: 'Typo', fix: 'Spell it right', priority: 'nice' } }));
+      answers.push(await tools.logFix({}));
+      answers.push(await tools.logFix({ proposal: 'p9' }));
+      return { ok: true };
+    });
+    await buddy.send('r', 'backend', 'Anything?', undefined);
+    await buddy.idle('r', 'backend');
+    await buddy.send('r', 'backend', 'yes log it, and the typo', undefined);
+    await buddy.idle('r', 'backend');
+    expect(answers).toEqual(['Logged as fix #1.', 'Logged as fix #2.', 'Not done: pass the proposal id, or the fix with its problem, fix and priority.', 'Not done: no proposal p9.']);
+    const view = await buddy.view('r', 'backend');
+    expect(view?.fixes.map(f => f.id)).toEqual(['f1', 'f2']);
+    expect(view?.entries.at(-1)).toMatchObject({ kind: 'note', text: 'Logged fix #2: Whole PR' });
+  });
+
+  it('finish_review drops pending cards and marks the review done; a new message reopens it', async () => {
+    const { buddy, agent } = setup(proposing, async (_turn, _sink, tools) => {
+      await tools.finishReview('Two problems, one fix.');
+      return { ok: true };
+    });
+    await buddy.send('r', 'backend', 'Anything?', undefined);
+    await buddy.idle('r', 'backend');
+    await buddy.send('r', 'backend', 'done', undefined);
+    await buddy.idle('r', 'backend');
+    const view = await buddy.view('r', 'backend');
+    expect(view?.done).toBe(true);
+    expect(view?.entries.at(-1)).toMatchObject({ kind: 'done', summary: 'Two problems, one fix.' });
+    expect(view?.entries.find(e => e.kind === 'proposal')).toMatchObject({ state: 'declined' });
+    await buddy.send('r', 'backend', 'one more thing', undefined);
+    expect((await buddy.view('r', 'backend'))?.done).toBe(false);
+    await buddy.idle('r', 'backend');
+    expect(agent.turns[2]?.prompt).toContain('you finished the review before; this message reopens it');
+  });
+
+  it('edits and removes fixes, finding the steps again when the location moves, and tells the agent', async () => {
+    const { buddy, agent } = setup(proposing);
+    await buddy.send('r', 'backend', 'Anything?', undefined);
+    await buddy.idle('r', 'backend');
+    await buddy.decide('r', 'backend', 'p1', 'log');
+    const edited = await buddy.updateFix('r', 'backend', 'f1', { priority: 'nice', symbol: null });
+    expect(edited?.kind === 'ok' ? edited.view.fixes[0] : undefined).toMatchObject({ priority: 'nice', steps: [{ path: 'build/01-a/implement' }, { path: 'build/02-b/implement' }] });
+    expect(edited?.kind === 'ok' ? edited.view.fixes[0]?.symbol : 'x').toBeUndefined();
+    expect(await buddy.updateFix('r', 'backend', 'f1', { problem: ' ' })).toEqual({ kind: 'rejected', message: 'a fix needs a problem: what is wrong' });
+    expect((await buddy.removeFix('r', 'backend', 'f1'))?.kind).toBe('ok');
+    expect(await buddy.removeFix('r', 'backend', 'f1')).toEqual({ kind: 'rejected', message: 'no fix f1' });
+    await buddy.send('r', 'backend', 'next', undefined);
+    await buddy.idle('r', 'backend');
+    expect(agent.turns[1]?.prompt).toContain('The user edited fix #1');
+    expect(agent.turns[1]?.prompt).toContain('The user removed fix #1 (It skips the discount)');
+  });
+
+  it('reports a failed turn as error and keeps the notes for the next one', async () => {
+    const { buddy, agent } = setup(proposing, () => Promise.resolve({ ok: false, error: 'rate limited' }));
+    await buddy.send('r', 'backend', 'Anything?', undefined);
+    await buddy.idle('r', 'backend');
+    await buddy.decide('r', 'backend', 'p1', 'decline');
+    await buddy.send('r', 'backend', 'hm', undefined);
+    await buddy.idle('r', 'backend');
+    expect(await buddy.view('r', 'backend')).toMatchObject({ status: 'error', error: 'rate limited' });
+    await buddy.send('r', 'backend', 'again', undefined);
+    await buddy.idle('r', 'backend');
+    expect(agent.turns[2]?.prompt).toContain('No change on p1');
+    expect((await buddy.view('r', 'backend'))?.status).toBe('idle');
+  });
+
+  it('stops a running turn, keeping the text so far', async () => {
+    const { buddy } = setup((_turn, sink, _tools, signal) => new Promise(resolve => {
+      sink.text('Let me look');
+      signal.addEventListener('abort', () => resolve({ ok: false, error: 'stopped' }));
+    }));
+    await buddy.send('r', 'backend', 'Look at it', undefined);
+    expect((await buddy.view('r', 'backend'))?.status).toBe('streaming');
+    const stopped = await buddy.stop('r', 'backend');
+    expect(stopped).toMatchObject({ status: 'idle' });
+    expect(stopped?.entries.at(-1)).toMatchObject({ kind: 'buddy', text: 'Let me look' });
+  });
+
+  it('resumes from what was saved, with fresh ids after the saved ones', async () => {
+    const { buddy, store, agent } = setup(proposing);
+    await buddy.send('r', 'backend', 'Anything?', undefined);
+    await buddy.idle('r', 'backend');
+    await buddy.decide('r', 'backend', 'p1', 'log');
+    await buddy.idle('r', 'backend');
+    const again = new ReviewBuddy(source(), agent.then(proposing), store, new Checkouts());
+    expect((await again.view('r', 'backend'))?.fixes).toHaveLength(1);
+    await again.send('r', 'backend', 'More?', undefined);
+    await again.idle('r', 'backend');
+    const view = await again.view('r', 'backend');
+    expect(view?.entries.filter(e => e.kind === 'proposal').map(e => e.id)).toEqual(['p1', 'p2']);
+    expect(new Set(view?.entries.map(e => e.id)).size).toBe(view?.entries.length);
+    expect(agent.turns.at(-1)?.sessionId).toBe('s1');
+  });
+
+  it('closes: stops turns and removes the checkouts', async () => {
+    const { buddy, checkouts } = setup((_turn, _sink, _tools, signal) => new Promise(resolve => {
+      signal.addEventListener('abort', () => resolve({ ok: false, error: 'stopped' }));
+    }));
+    await buddy.send('r', 'backend', 'Look', undefined);
+    await buddy.close();
+    expect(checkouts.closed).toBe(true);
+  });
+});
