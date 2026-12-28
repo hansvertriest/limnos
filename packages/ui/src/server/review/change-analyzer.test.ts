@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { ReviewProgress } from '../../contract/ui-api-contract.js';
 import type { ChangeAnalyzer } from './change-analyzer.js';
+import { ReviewCache } from './review-cache.js';
 
 const built = fileURLToPath(new URL('../../../dist/server/review/change-analyzer.js', import.meta.url));
 
@@ -48,6 +49,6 @@ describe('the worker analyzer', () => {
     expect(index.checks?.signatureChanges.map(change => change.id)).toEqual(['src/a.ts#a']);
     expect(progress.map(p => p.phase)).toEqual(expect.arrayContaining(['base', 'change']));
     expect(git('worktree', 'list').split('\n')).toHaveLength(1);
-    expect(existsSync(join(dir, 'cache', `change-${base}-${head}.json`))).toBe(true);
+    expect(existsSync(new ReviewCache(join(dir, 'cache')).changePath(base, head))).toBe(true);
   });
 });
