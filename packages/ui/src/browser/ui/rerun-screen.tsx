@@ -4,6 +4,7 @@ import type { InputSpec, NodeView, Pipeline, RerunMode, RerunPreview, RunView } 
 import {
   displayNode, pathParts, previewActionDisplay, shortSha, sliceDisplay, slicesOf,
 } from '../presentation/node-presentation';
+import { plural } from '../presentation/review-presentation';
 import { api, fixNotes, router } from '../services';
 import { RerunForm, initialDraft, pointOf, rerunCommandLine } from '../state/rerun-form';
 import type { PipelineSource, PreviewState, RerunDraft } from '../state/rerun-form';
@@ -336,7 +337,7 @@ function PreviewBody({ preview, draft }: { readonly preview: RerunPreview; reado
     <>
       <div class="pv">
         <div class="pvb">
-          <div class="hd"><span>Reused · tempered</span><span>{reused.length} nodes</span></div>
+          <div class="hd"><span>Reused from the parent</span><span>{plural(reused.length, 'node')}</span></div>
           {reused.length === 0 ? <div class="it">nothing: every node runs</div> : reused.map(node => item(node, node.reusedFrom !== undefined && node.reusedFrom !== preview.parent ? `from ${node.reusedFrom}` : undefined))}
           <div class="hd" style={{ marginTop: '10px' }}><span>Branches restored at</span></div>
           {Object.entries(preview.restore).map(([repo, restore]) => {
@@ -348,7 +349,7 @@ function PreviewBody({ preview, draft }: { readonly preview: RerunPreview; reado
         {patch
           ? (
             <div class="pvb patch">
-              <div class="hd"><span><Hammer /> Patched on top of</span><span>{of('patch').length} steps</span></div>
+              <div class="hd"><span><Hammer /> Patched on top of</span><span>{plural(of('patch').length, 'step')}</span></div>
               {of('patch').length === 0 ? <div class="it">none</div> : of('patch').map(node => item(node, node.kind === 'agent' ? 'its earlier result' : undefined))}
               {of('run').length > 0 && <><div class="hd" style={{ marginTop: '10px' }}><span>Run again on the patched code</span><span>{of('run').length}</span></div>{of('run').map(node => item(node))}</>}
               {of('fresh').length > 0 && <><div class="hd" style={{ marginTop: '10px' }}><span>Built fresh · no result in the parent</span><span>{of('fresh').length}</span></div>{of('fresh').map(node => item(node))}</>}

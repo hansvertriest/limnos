@@ -3,7 +3,7 @@ import type { PrReview, PrSummary, ReviewFile, ReviewHunk, ReviewSymbol } from '
 import { displayNode, displayRun, shortSha } from '../presentation/node-presentation';
 import {
   GROUPINGS, changeGroups, checksView, findingView, noChangesReason, repoFindingView, statusLetter, stepLabel, symbolMark, symbolOrder,
-  changeListCounts, plural, prCounts, prIntro, symbolWhere,
+  changeListCounts, echoesFile, plural, prCounts, prIntro, symbolWhere,
 } from '../presentation/review-presentation';
 import type { ChangeGroup, FindingView } from '../presentation/review-presentation';
 import type { Route } from '../router/ui-router';
@@ -223,7 +223,7 @@ function PrBody({ state }: { readonly state: ReviewState }) {
   return (
     <>
       {strip}
-      <div class={`rvx${picked ? ' pick' : ''}`}>
+      <div class={`rvx${picked ? ' pick' : ''}${buddy.state.value?.open === true ? ' bdg' : ''}`}>
         <ChangeList state={state} pr={pr} groups={groups} />
         <div class="rvp">
           {state.pane === 'checks' ? <ChecksPane state={state} pr={pr} /> : <Pane state={state} pr={pr} groups={groups} />}
@@ -288,7 +288,7 @@ function ChangeList({ state, pr, groups }: { readonly state: ReviewState; readon
           {group.files.map(entry => (
             <div key={entry.file.path}>
               <FileRow state={state} file={entry.file} />
-              {entry.symbols.map(symbol => <SymbolRow key={symbol.id} state={state} symbol={symbol} />)}
+              {entry.symbols.filter(symbol => !echoesFile(symbol, entry.file)).map(symbol => <SymbolRow key={symbol.id} state={state} symbol={symbol} />)}
             </div>
           ))}
         </div>

@@ -61,6 +61,24 @@ class FakeBuddyApi implements BuddyApi {
 const review: ReviewContext = { runId: 'r', repo: 'backend', file: file('src/a.ts'), line: null, steps: [] };
 
 describe('buddy-store', () => {
+  it('opens with the review on a wide screen, as the pill on a narrower one, then as the user left it', async () => {
+    const narrow = new BuddyStore(new FakeBuddyApi(), () => review, () => false);
+    narrow.open('r', 'backend');
+    await Promise.resolve();
+    expect(narrow.state.value?.open).toBe(false);
+    narrow.ask(null);
+    expect(narrow.state.value?.open).toBe(true);
+    narrow.setOpen(true);
+    narrow.open('r', 'frontend');
+    expect(narrow.state.value?.open).toBe(true);
+    const wide = new BuddyStore(new FakeBuddyApi(), () => review, () => true);
+    wide.open('r', 'backend');
+    expect(wide.state.value?.open).toBe(true);
+    wide.setOpen(false);
+    wide.open('r', 'frontend');
+    expect(wide.state.value?.open).toBe(false);
+  });
+
   it('finishes the review on the server, without a message to the buddy', async () => {
     const api = new FakeBuddyApi();
     const store = new BuddyStore(api, () => review);

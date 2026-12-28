@@ -1,11 +1,20 @@
 import { describe, expect, it } from 'vitest';
 import {
-  changeGroups, changeListCounts, checksView, findingView, noChangesReason, plural, prCounts, prIntro, repoFindingView, reviewBadge, reviewSummary,
+  changeGroups, changeListCounts, echoesFile, checksView, findingView, noChangesReason, plural, prCounts, prIntro, repoFindingView, reviewBadge, reviewSummary,
   summaryParts, symbolMark, symbolOrder,
 } from './review-presentation';
 import { prReview, runReview, summary, symbol } from '../state/review-fixtures.test-support';
 
 describe('review-presentation', () => {
+  it('hides a symbol that only repeats its file name', () => {
+    const f = { ...prReview().files[0], path: 'src/orders/orders.service.ts' } as Parameters<typeof echoesFile>[1];
+    expect(echoesFile(symbol('m', { name: 'orders.service' }), f)).toBe(true);
+    expect(echoesFile(symbol('m', { name: 'orders.service.ts' }), f)).toBe(true);
+    expect(echoesFile(symbol('m', { name: 'src/orders/orders.service.ts' }), f)).toBe(true);
+    expect(echoesFile(symbol('m', { name: 'OrdersService' }), f)).toBe(false);
+    expect(echoesFile(symbol('m', { name: 'orders.service', parent: 'x' }), f)).toBe(false);
+  });
+
   it('words counts in the right number', () => {
     expect(plural(1, 'file')).toBe('1 file');
     expect(plural(0, 'file')).toBe('0 files');

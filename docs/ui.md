@@ -127,10 +127,14 @@ that resolves outside it, through `..` or a symlink (`server/buddy/checkout-read
 no write or shell tools. `buddy` in `services.ts` is the `BuddyStore`; the review screen opens it with the PR and it follows
 `GET …/review/:repo/buddy/events` (see [Review Buddy](ui-http-api.md#review-buddy)).
 
-- **Overlay.** A floating panel at the bottom right of the review, open when the review opens. The
-  header shows a status dot and word (**ready**, **thinking…**, **answering…**, **error**,
-  **offline**), **Stop** while a turn runs, and **▾** to collapse it to a **Buddy** pill (with the
-  fix count). Collapsing is kept across PRs, so switching tabs doesn't pop it open again.
+- **Overlay.** A floating panel at the bottom right of the review. On a screen of at least 1280 px
+  it is open when the review opens, and the review gets a right gutter as wide as the panel, so it
+  never covers the commits' made-by column or the end of diff lines. On a narrower screen (a phone
+  included) it starts collapsed as the **Buddy** button (with the fix count) and opens on a tap,
+  **ask buddy**, or the rerun button sending you to the Fixes tab. The header shows a status dot and
+  word (**ready**, **thinking…**, **answering…**, **error**, **offline**), **Stop** while a turn
+  runs, and a **Hide** button that collapses it to the Buddy button. Open or hidden is then kept
+  across PRs, so switching tabs doesn't pop it open again.
 - **Chat tab.** The buddy greets with a summary of the PR (once per PR; the server decides). Replies
   stream in as Markdown. The composer shows **About:** the selection a message goes with (symbol or
   file, the pinned line, a finding asked about; **the whole PR** without one) and stores it with the
@@ -154,8 +158,8 @@ no write or shell tools. `buddy` in `services.ts` is the `BuddyStore`; the revie
 - **States.** Connecting (before the first snapshot), thinking (three dots), error (the reason, send
   again to retry), offline (the server can't be reached; the stream reconnects), and a failed call
   (send, decide, edit) shown as a dismissable line.
-- **Phone.** Under 640 px the overlay is a bottom sheet over 75 % of the height; the pill sits at the
-  bottom.
+- **Phone.** Under 640 px the overlay, once opened, is a bottom sheet over 75 % of the height; the
+  Buddy button sits at the bottom.
 - **Voice.** The header's word follows the voice phase while a voice session is on (its
   `data-voice` attribute carries the phase); see [Voice](#voice). A message that came in by voice
   carries `voice: true` and its bubble starts with 🎙.

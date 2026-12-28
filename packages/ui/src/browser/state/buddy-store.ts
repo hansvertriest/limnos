@@ -1,7 +1,7 @@
 /**
  * @mechanic buddy-view-store
  * @responsibility Hold one PR's Review Buddy in the browser: follow its stream, start it when the review opens, send messages with the review's selection, answer fix cards, edit and remove fixes, and expose whether the review is done.
- * @hides A reducer behind a small reactive store (Preact signals). Hides the buddy stream (snapshot, entries, reply deltas, status, fixes), asking the server to greet once per PR, building the context of a message from review-store's selection and the finding asked about, the overlay's open/collapsed state and tab, and turning failed calls into one message the overlay shows.
+ * @hides A reducer behind a small reactive store (Preact signals). Hides the buddy stream (snapshot, entries, reply deltas, status, fixes), asking the server to greet once per PR, building the context of a message from review-store's selection and the finding asked about, the overlay's open/collapsed state (open by default only on a screen of at least 1280 px, then as the user left it) and tab, and turning failed calls into one message the overlay shows.
  * @interface open(runId, repo), close(); send(), stop(), finish(), decide(proposal, decision), updateFix(id, patch), removeFix(id); setOpen, setTab, compose(text), ask(finding?); the `state`, `done` and `fixes` signals.
  * @dependsOn ui-api-client, ui-api-contract, buddy-view-state, review-store
  * @rejected Reply text in component state: the review head (fix count, done) and the voice conversation read the same conversation.
@@ -17,6 +17,13 @@ import type { ReviewContext } from './review-reducer';
 
 export type BuddyApi = Pick<UiApiClient, 'startBuddy' | 'sendBuddy' | 'stopBuddy' | 'finishBuddy' | 'decideProposal' | 'updateFix' | 'removeFix' | 'streamBuddy'>;
 
+/** From this width the open overlay has a gutter of its own next to the review; below it, it starts as the pill. */
+export const WIDE_PX = 1280;
+
+function wideScreen(): boolean {
+  return globalThis.matchMedia?.(`(min-width: ${WIDE_PX}px)`).matches ?? true;
+}
+
 /** The Review Buddy of the open PR, folded by {@link BuddyReducer}. */
 export class BuddyStore {
   private readonly current = signal<BuddyState | null>(null);
@@ -24,12 +31,17 @@ export class BuddyStore {
   private readonly doneState = computed(() => reviewDone(this.current.value));
   private readonly fixesState = computed(() => fixesOf(this.current.value));
   private unsubscribe: (() => void) | undefined;
-  /** Whether the user collapsed the overlay; kept across PRs, so switching repos doesn't pop it open again. */
-  private collapsed = false;
+  /**
+   * Whether the user collapsed (true) or opened (false) the overlay; kept across PRs, so switching repos
+   * doesn't pop it open again. Until they choose, it opens only on a wide screen.
+   */
+  private collapsed: boolean | undefined;
 
   constructor(
     private readonly api: BuddyApi,
     private readonly review: () => ReviewContext | null,
+    /** Whether the screen has room for the overlay next to the review (≥ {@link WIDE_PX}); true without a window. */
+    private readonly wide: () => boolean = wideScreen,
   ) {}
 
   public get state(): ReadonlySignal<BuddyState | null> {
@@ -52,7 +64,7 @@ export class BuddyStore {
       return;
     }
     this.close();
-    this.current.value = this.reducer.initial(runId, repo, !this.collapsed);
+    this.current.value = this.reducer.initial(runId, repo, this.collapsed === undefined ? this.wide() : !this.collapsed);
     this.unsubscribe = this.api.streamBuddy(runId, repo, frame => this.dispatchFor(runId, repo, { type: 'frame', frame }));
     void this.call(runId, repo, () => this.api.startBuddy(runId, repo));
   }

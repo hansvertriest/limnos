@@ -417,6 +417,12 @@ font-family:var(--sans);font-size:13px;line-height:1.4;color:var(--tx);backgroun
 #lm .bdp{position:fixed;right:18px;bottom:18px;display:flex;gap:8px;align-items:center;padding:8px 14px;border-radius:18px;background:var(--pn);border:1px solid var(--ln2);box-shadow:0 6px 20px rgba(0,0,0,.25);z-index:20;font-size:12.5px}
 #lm .bdh{display:flex;gap:8px;align-items:center;padding:10px 12px;border-bottom:1px solid var(--ln)}
 #lm .bdx{padding:2px 6px;border-radius:4px}
+#lm .bdcol{display:inline-flex;gap:5px;align-items:center;padding:4px 10px;font-size:12px}
+#lm .bdcol span{font-size:14px;line-height:1}
+/* The open overlay's own gutter on a wide screen, so it never covers the review (made-by column, diff ends). */
+@media (min-width:1280px){
+  #lm .rvx.bdg{padding-right:calc(min(420px,100vw - 36px) + 30px)}
+}
 #lm .bdx:hover{background:var(--rs)}
 #lm .bdd{width:8px;height:8px;border-radius:50%;background:var(--ok);flex:none}
 #lm .bdd.thinking{background:var(--tm);animation:lmb 1.4s ease-in-out infinite}

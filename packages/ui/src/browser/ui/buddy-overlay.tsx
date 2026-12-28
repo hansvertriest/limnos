@@ -43,7 +43,9 @@ export function BuddyOverlay() {
         {spoken === 'speaking'
           ? <button class="kd bdx" onClick={() => voice.stopTalking()} title="Stop reading aloud">Stop</button>
           : isBusy(state) && <button class="kd bdx" onClick={() => void buddy.stop()} title="Stop the buddy's turn">Stop</button>}
-        <button class="bdx" onClick={() => buddy.setOpen(false)} title="Collapse" aria-label="Collapse the buddy">▾</button>
+        <button class="sec bdcol" onClick={() => buddy.setOpen(false)} title="Collapse to the Buddy button" aria-label="Collapse the buddy">
+          <span aria-hidden="true">⌄</span> Hide
+        </button>
       </div>
       <div class="bdt">
         <button class={state.tab === 'chat' ? 'on' : ''} onClick={() => buddy.setTab('chat')}>Chat</button>
