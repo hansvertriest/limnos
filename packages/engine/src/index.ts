@@ -6,7 +6,8 @@ export type { PreviewAction, PreviewExtraContext, PreviewNode, PreviewReplay, Pr
 export type { EngineEvent, EventBody, EventEnvelope, EventType, LogStream } from './events/engine-event.js';
 export type { EventFilter, EventListener } from './events/event-bus.js';
 export type { ExtraContextFile, ExtraContextRequest, RerunRequest, RunRequest } from './run/run-request.js';
-export type { InputValue, PauseRequest, RerunMode, Run, RunDetails, RunOwner, RunStatus, RunSummary } from './run/run.js';
+export type { PauseRequest } from './run/pause-request.js';
+export type { InputValue, RerunMode, Run, RunDetails, RunOwner, RunStatus, RunSummary } from './run/run.js';
 export type { RecoveredRun, RecoverOptions } from './runner/orphan-recovery.js';
 export type { ExtraContextEntry, ExtraContextItem } from './run/extra-context.js';
 export type { RepoBinding } from './run/repo-binding.js';

@@ -1,12 +1,13 @@
 /**
  * @entity run
- * @holds A run's record (run.json): formatVersion (3), id (`20261223-1412-a3f`), pipeline name, input values, repo bindings, parent + from + mode (reruns), extra context, to, status (running, paused, succeeded, failed), for a paused run the node it paused before, timings, cost and token totals, warnings (e.g. changed earlier steps, dropped slices), and the owner (pid and host of the process that executes it). A list view uses a summary of it (id, pipeline, status, mode, parent, duration, cost).
+ * @holds A run's record (run.json): formatVersion (3), id (`20261223-1412-a3f`), pipeline name, input values, repo bindings, parent + from + mode (reruns), extra context, to, status (running, paused, succeeded, failed), for a paused run the node it paused before, timings, cost and token totals, warnings (e.g. changed earlier steps, dropped slices), and the owner (pid and host of the process that executes it). A list view uses a summary of it (id, pipeline, status, mode, parent, duration, cost); the summary and the details also carry the run's pending pause request, read from its file.
  * @invariant formatVersion is written on every run; readers refuse a format they don't know.
  * @invariant A parent run is never changed by its reruns.
  * @invariant Status is written after every state change, so a crashed run is still readable.
- * @dependsOn repo-binding, step-path, step-run, extra-context
+ * @dependsOn repo-binding, step-path, step-run, extra-context, pause-request
  */
 import type { ExtraContextEntry } from './extra-context.js';
+import type { PauseRequest } from './pause-request.js';
 import type { RepoBinding } from './repo-binding.js';
 import type { StepRun, TokenUsage } from './step-run.js';
 
@@ -74,15 +75,6 @@ export type RerunMode = 'reforge' | 'patch';
 export type RunStatus = 'running' | 'paused' | 'succeeded' | 'failed';
 
 /**
- * A pending request to pause a running run (`pause-request.json`): the runner pauses before the
- * next node. Written by whichever process asks, read by the one that executes the run.
- * @entity run
- */
-export interface PauseRequest {
-  readonly requestedAt: string;
-}
-
-/**
  * Who is taking a paused run up right now (`claim.json`): a resume or a cancel holds it from
  * reading the run until it has written the run's new status, so only one of them acts on it.
  * @entity run
@@ -113,8 +105,10 @@ export interface RunSummary {
   readonly costUsd: number;
   /** A paused run: the node it resumes with. */
   readonly pausedBefore?: string;
-  /** A running run with a pending pause request. */
+  /** A running run with a pending plain pause request: it pauses before its next node. */
   readonly pauseRequested?: true;
+  /** A running run with a pending targeted pause request: the node it pauses after (user form). */
+  readonly pauseAfter?: string;
 }
 
 /**
@@ -129,7 +123,8 @@ export interface RunDetails {
 }
 
 /** Narrows a run to its list view. */
-export function summarize(run: Run, pauseRequested = false): RunSummary {
+export function summarize(run: Run, pauseRequest?: PauseRequest): RunSummary {
+  const pending = run.status === 'running' ? pauseRequest : undefined;
   return {
     id: run.id,
     pipeline: run.pipeline,
@@ -141,6 +136,7 @@ export function summarize(run: Run, pauseRequested = false): RunSummary {
     ...run.durationMs !== undefined ? { durationMs: run.durationMs } : {},
     costUsd: run.costUsd,
     ...run.pausedBefore !== undefined ? { pausedBefore: run.pausedBefore } : {},
-    ...pauseRequested && run.status === 'running' ? { pauseRequested: true as const } : {},
+    ...pending !== undefined && pending.after === undefined ? { pauseRequested: true as const } : {},
+    ...pending?.after !== undefined ? { pauseAfter: pending.after } : {},
   };
 }
