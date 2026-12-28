@@ -217,10 +217,10 @@ export interface NodeLog {
 export interface NodeOutput {
   readonly name: string;
   readonly text: string;
-  /** Its type (step-review); set once the route reads outputs through step-review. */
-  readonly type?: StepOutputType;
-  /** sha-256 of its bytes (hex); set once the route reads outputs through step-review. */
-  readonly hash?: string;
+  /** Its type, from the snapshot's output spec (step-review). */
+  readonly type: StepOutputType;
+  /** sha-256 of its bytes (hex), the hash a viewed mark is stamped with. */
+  readonly hash: string;
 }
 
 /** `GET …/context`: a file the engine wrote for the node's context. */

@@ -3,7 +3,7 @@
  * @responsibility Start and stop the local UI: build one engine, serve the browser bundle and mount the API and event stream on one localhost port.
  * @hides A composition root (Node `http`, no framework). Hides sweeping what an earlier server left (dyffle trees of dead servers, old temp checkouts, runs its killed process left `running`, through the engine's recoverOrphanedRuns) at start, building the engine from the config the CLI hands over, binding to 127.0.0.1 by default or to the opt-in `host` (e.g. 0.0.0.0 for the LAN, which also lets the guard accept the machine's LAN IPv4 addresses, hostname and `<hostname>.local`), port choice and fallback to the next free port, opening the browser, serving the prebuilt static bundle with no CDN, the localhost guard in front of every request (speech routes included) except dyffle's pages, which the review viewer guards with its token and the Host check, building the speech adapters from the speech settings it is given, and shutdown: close() cancels the runs this server owns through live-run-registry, waits for them to end, stops the Review Buddy's turns (its checkouts under `.limnos/review-checkouts` stay, for resume), stops the dyffle worker and removes this server's dyffle trees, then closes the streams and the server.
  * @interface startUiServer({ config, host?, port?, open?, staticDir?, pollMs?, heartbeatMs?, speech? }) → { url, port, lanUrls?, close() }. Called by the CLI's `ui` command.
- * @dependsOn engine-api, ui-http-api, run-event-stream, live-run-registry, pr-review, review-viewer, review-comments, review-buddy, buddy-pipeline-context, suggested-pipeline, buddy-agent, buddy-log-store, buddy-event-stream, event-mux, speech-adapters, speech-http-api, speech-settings
+ * @dependsOn engine-api, ui-http-api, run-event-stream, live-run-registry, pr-review, review-viewer, review-comments, review-buddy, step-review, step-output-review, buddy-pipeline-context, suggested-pipeline, buddy-agent, buddy-log-store, buddy-event-stream, event-mux, speech-adapters, speech-http-api, speech-settings
  * @rejected A dev server (Vite) or Express in production: a second toolchain and dependency tree for a single-user localhost tool that serves one bundle and a dozen routes.
  */
 import { spawn } from 'node:child_process';
@@ -32,6 +32,8 @@ import { defaultChangeAnalyzer } from './review/change-analyzer.js';
 import type { ChangeAnalyzer } from './review/change-analyzer.js';
 import { REVIEW_CACHE_DIR, REVIEW_TREES_DIR, ReviewCache } from './review/review-cache.js';
 import { ReviewService } from './review/review-service.js';
+import { StepOutputReview } from './review/step-output-review.js';
+import { StepReview } from './review/step-review.js';
 import { ReviewComments } from './review-viewer/review-comments.js';
 import { ReviewViewer } from './review-viewer/review-viewer.js';
 import { OpenAiTtsSynthesizer } from './speech/openai-tts-synthesizer.js';
@@ -96,6 +98,12 @@ export async function startUiServer(options: UiServerOptions): Promise<UiServer>
   const jobs = new AnalysisJobs(options.reviewAnalyzer ?? defaultChangeAnalyzer(), cache, Date.now, trees);
   const reviews = new ReviewService(engine, jobs);
   const comments = new ReviewComments(join(options.config.projectRoot, REVIEWS_DIR));
+  const runPipelines = new RunPipelines(engine);
+  const logs = new FileBuddyLogStore(join(options.config.projectRoot, REVIEWS_DIR));
+  // A run's PRs with the nodes that made them, so a step's provenance names the PRs its readers changed.
+  const prSteps = async (runId: string) => (await reviews.list(runId))?.prs.map(pr => ({ id: pr.id, steps: pr.steps })) ?? [];
+  const stepReview = new StepReview(engine, runPipelines, { prSteps });
+  const outputReview = new StepOutputReview(logs, stepReview, engine);
   const buddy = new ReviewBuddy(
     {
       review: (runId, pr) => reviews.review(runId, pr),
@@ -105,19 +113,26 @@ export async function startUiServer(options: UiServerOptions): Promise<UiServer>
       },
       prs: async runId => (await reviews.prs(runId))?.map(pr => pr.id),
       comments: (runId, key) => ({ text: comments.promptText(runId, key), count: comments.comments(runId, key).comments.length }),
-      pipelines: new RunPipelines(engine),
+      pipelines: runPipelines,
       pipelineFixes: new SuggestedPipelines(engine, options.config.projectRoot),
     },
     options.buddyAgent ?? new SdkBuddyAgent(),
-    new FileBuddyLogStore(join(options.config.projectRoot, REVIEWS_DIR)),
+    logs,
     new HeadCheckouts(join(options.config.projectRoot, REVIEW_CHECKOUTS_DIR)),
+    undefined,
+    {
+      steps: stepReview,
+      reviews: outputReview,
+      // A step's buddy may read the run's repos as the run left them: their worktrees.
+      repos: async runId => Object.values((await engine.getRun(runId))?.run.repos ?? {}).map(repo => repo.worktree),
+    },
   );
   const heartbeatMs = options.heartbeatMs ?? 15000;
   const guard = new LocalhostGuard();
   // Comments saved in dyffle's page reach the PR's buddy: its count at once, the text with the next turn.
   const stopComments = comments.subscribe(saved => void buddy.commentsSaved(saved.runId, saved.pr));
   const viewer = new ReviewViewer(reviews, comments, host => guard.knowsHost(host), { heartbeatMs, ...options.pollMs !== undefined ? { pollMs: options.pollMs } : {} });
-  const api = new UiHttpApi(engine, registry, views, new UploadStager(options.config.projectRoot), reviews, buddy, viewer);
+  const api = new UiHttpApi(engine, registry, views, new UploadStager(options.config.projectRoot), reviews, buddy, viewer, stepReview, outputReview);
   const streams = new RunEventStream(engine, registry, views, { pollMs: options.pollMs ?? 2000, heartbeatMs });
   const buddyStreams = new BuddyEventStream(buddy, heartbeatMs);
   const mux = new EventMux(streams, buddyStreams, viewer, heartbeatMs);
