@@ -1,9 +1,9 @@
 /**
  * @mechanic fix-rerun
- * @responsibility Own the Rerun with fixes panel of a PR review: say when it may open, pick the default point from the fixes, take the fix list as editable extra context, require an explicit mode, and launch through the rerun form.
- * @hides A controller over one rerun-form. Hides the gate (the run has ended, the review is done, at least one fix), Reforge-only mode (a fix list with a pipeline change: Patch is refused, Reforge is chosen and the form runs with the suggested pipeline folder; a suggested pipeline that couldn't be built blocks launch), the default point (the earliest node any fix concerns, as the server tied it: a code fix's nodes, an output fix's node, a pipeline fix's step; a failed node when the run failed or the node a paused run paused before, in run order, as the point it reruns from), the point choices, loading every fix list of the run (`run-fixes.md`, a section per started step, then per PR) into the note, the PRs whose review isn't finished, holding the point and note until a mode is chosen (no preview before that), the command line (`--context-file <run-fixes.md>` while the note is unedited) and handing an edited note to the full form.
- * @interface rerunGate({status, done, fixes}) → gate; defaultPoint(nodes, fixes, status, pausedBefore?); pointChoices(nodes); new FixRerun(gateway, runId, repo, point, debouncer?, suggest?) → load(), setPoint, setNote, chooseMode, launch() → new run id; its `point`, `mode`, `note`, `fixes`, `allFixes`, `unfinished`, `suggested`, `suggestedPipeline`, `patchBlocked`, `form`, `canLaunch` and `commandLine`; FixNoteHandoff.
- * @dependsOn rerun-form, ui-api-client, ui-api-contract
+ * @responsibility Own the Rerun with fixes panel of a run's review: say when it may open, pick the default point from the fixes, take every subject's fix list as editable extra context, require an explicit mode, and launch through the rerun form.
+ * @hides A controller over one rerun-form. Hides the gate (the run has ended, the open subject's review is done, the run has at least one fix; the same for a step subject as for a PR), Reforge-only mode (a fix list with a pipeline change: Patch is refused, Reforge is chosen and the form runs with the suggested pipeline folder; a suggested pipeline that couldn't be built blocks launch), the default point (the earliest node any fix concerns, as the server tied it: a code fix's nodes, an output fix's node, a pipeline fix's step; a failed node when the run failed or the node a paused run paused before, in run order, as the point it reruns from), the point choices, loading every fix list of the run (`run-fixes.md`, a section per started step, then per PR) into the note, the subjects (steps and PRs) whose review started but isn't finished, holding the point and note until a mode is chosen (no preview before that), the command line (`--context-file <run-fixes.md>` while the note is unedited) and handing an edited note to the full form.
+ * @interface rerunGate({status, done, fixes}) → gate; defaultPoint(nodes, fixes, status, pausedBefore?); pointChoices(nodes); new FixRerun(gateway, runId, subject, point, debouncer?, suggest?) → load(), setPoint, setNote, chooseMode, launch() → new run id; its `point`, `mode`, `note`, `fixes`, `allFixes`, `unfinished`, `suggested`, `suggestedPipeline`, `patchBlocked`, `form`, `canLaunch` and `commandLine`; UnfinishedReview; FixNoteHandoff keyed by subject key.
+ * @dependsOn rerun-form, ui-api-client, ui-api-contract, review-subject
  * @rejected A second rerun path for fixes: the panel is a front for rerun-form, so preview, launch and validation stay one implementation.
  * @rejected A preselected mode: Reforge and Patch are an equal choice the user makes each time (unless a pipeline change leaves only Reforge).
  * @rejected Patch with a pipeline change: a patched step changes its earlier result, which the old pipeline made; a changed pipeline needs a fresh run from the point.
@@ -12,7 +12,8 @@
  */
 import { computed, signal } from '@preact/signals';
 import type { ReadonlySignal, Signal } from '@preact/signals';
-import type { NodeView, ReviewFix, RerunMode, RunFixes, RunFixesPr, RunStatus, SuggestedPipeline } from '../../contract/ui-api-contract';
+import { subjectKey } from '../../contract/ui-api-contract';
+import type { NodeView, ReviewFix, RerunMode, RunFixes, RunStatus, SubjectRef, SuggestedPipeline } from '../../contract/ui-api-contract';
 import { RerunForm, initialDraft, pointOf, rerunCommandLine } from './rerun-form';
 import type { Debouncer, RerunGateway } from './rerun-form';
 
@@ -79,7 +80,16 @@ export const MODE_HINTS: Readonly<Record<RerunMode, string>> = {
 /** Why Patch is off when the fixes change the pipeline. */
 export const PATCH_NEEDS_FRESH_RUN = 'A pipeline change needs a fresh run from the point.';
 
-/** The server calls the panel makes: the rerun form's, and every PR's fix list of the run. */
+/** A subject whose review started but isn't finished: its fix list may still grow. */
+export interface UnfinishedReview {
+  readonly kind: 'step' | 'pr';
+  /** The subject key. */
+  readonly key: string;
+  /** A step's user-form label, a PR's title. */
+  readonly name: string;
+}
+
+/** The server calls the panel makes: the rerun form's, and every started subject's fix list of the run. */
 export interface FixRerunGateway extends RerunGateway {
   getRunFixes(runId: string): Promise<RunFixes>;
 }
@@ -92,25 +102,25 @@ export type FixesLoad =
 
 /**
  * Carries an edited note from the panel to the full Reforge / Patch form, which opens on another
- * screen with `?fixes=<repo>`. Without an entry the full form loads `fixes.md` itself.
+ * screen with `?fixes=<subject key>`. Without an entry the full form loads `fixes.md` itself.
  */
 export class FixNoteHandoff {
   private readonly notes = new Map<string, string>();
 
-  public put(runId: string, repo: string, note: string): void {
-    this.notes.set(`${runId}\n${repo}`, note);
+  public put(runId: string, subject: string, note: string): void {
+    this.notes.set(`${runId}\n${subject}`, note);
   }
 
   /** The note handed over, once: a later visit loads the file again. */
-  public take(runId: string, repo: string): string | undefined {
-    const key = `${runId}\n${repo}`;
+  public take(runId: string, subject: string): string | undefined {
+    const key = `${runId}\n${subject}`;
     const note = this.notes.get(key);
     this.notes.delete(key);
     return note;
   }
 }
 
-/** The Rerun with fixes panel of one PR: a front for {@link RerunForm} that starts without a mode. */
+/** The Rerun with fixes panel, opened from one subject's review (a PR or a step): a front for {@link RerunForm} that starts without a mode. */
 export class FixRerun {
   private readonly pointState: Signal<string>;
   private readonly modeState = signal<RerunMode | null>(null);
@@ -127,7 +137,8 @@ export class FixRerun {
   constructor(
     private readonly gateway: FixRerunGateway,
     public readonly runId: string,
-    public readonly repo: string,
+    /** The subject whose review opened the panel. */
+    public readonly subject: SubjectRef,
     point: string,
     private readonly debouncer?: Debouncer,
     /** The default point for a set of fixes (see {@link defaultPoint}); applied to every fix of the run once they load. */
@@ -159,10 +170,21 @@ export class FixRerun {
     return load.kind === 'ready' ? [...load.fixes.steps, ...load.fixes.prs].flatMap(r => r.fixes) : [];
   }
 
-  /** The PRs whose review isn't finished, once loaded: their list may still grow. */
-  public get unfinished(): readonly RunFixesPr[] {
+  /** The subject key of the subject that opened the panel: the full form's `?fixes=`. */
+  public get subjectKey(): string {
+    return subjectKey(this.subject);
+  }
+
+  /** The subjects whose review started but isn't finished, once loaded: steps in run order, then PRs. A step never opened isn't one. */
+  public get unfinished(): readonly UnfinishedReview[] {
     const load = this.fixesState.value;
-    return load.kind === 'ready' ? load.fixes.prs.filter(r => !r.done) : [];
+    if (load.kind !== 'ready') {
+      return [];
+    }
+    return [
+      ...load.fixes.steps.filter(s => s.started && !s.done).map(s => ({ kind: 'step' as const, key: subjectKey({ kind: 'step', path: s.path }), name: s.label })),
+      ...load.fixes.prs.filter(r => r.started && !r.done).map(r => ({ kind: 'pr' as const, key: subjectKey({ kind: 'pr', pr: r.pr }), name: r.title })),
+    ];
   }
 
   /** The point suggested for all the run's fixes; undefined before they load or when no fix knows its step. */
@@ -207,7 +229,7 @@ export class FixRerun {
     return form === null ? line.replace(` --from ${draft.from}`, ` --from ${draft.from} [--patch]`) : line;
   }
 
-  /** Loads every PR's fix list as the note, and moves the point to the earliest step of all of them (unless picked). */
+  /** Loads every started subject's fix list as the note, and moves the point to the earliest step of all of them (unless picked). */
   public async load(): Promise<void> {
     this.fixesState.value = { kind: 'loading' };
     try {
@@ -275,7 +297,7 @@ export class FixRerun {
     if (!this.noteEdited) {
       return false;
     }
-    handoff.put(this.runId, this.repo, this.noteState.value);
+    handoff.put(this.runId, this.subjectKey, this.noteState.value);
     return true;
   }
 

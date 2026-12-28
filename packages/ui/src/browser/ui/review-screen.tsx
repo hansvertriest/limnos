@@ -130,17 +130,17 @@ function ReviewHead({ runId, state }: { readonly runId: string; readonly state: 
 
 /**
  * Offered only once the whole fix list has been shown: on when the run has ended, the review of the
- * PR shown is done (`buddy.done`) and some PR has a fix. Before that it opens the Fixes tab, with
- * Finish review, instead of the rerun. The panel lists every PR's fixes and names the unfinished ones.
+ * subject shown (a PR or a step) is done (`buddy.done`) and some subject of the run has a fix. Before
+ * that it opens the Fixes tab, with Finish review, instead of the rerun. The panel lists every started
+ * subject's fixes and names the unfinished ones.
  */
 function RerunWithFixes({ runId }: { readonly runId: string }) {
   const [open, setOpen] = useState(false);
   const fixes = buddy.fixes.value;
   const done = buddy.done.value;
-  // The rerun panel takes a PR's fix list; a step's buddy has no PR (its fixes come with the panel's step part).
-  const subject = buddy.state.value?.subject;
-  const pr = subject !== undefined && parseSubjectKey(subject)?.kind === 'pr' ? subject : undefined;
-  // The rerun carries every PR's fixes: once this review is done, count them all.
+  const key = buddy.state.value?.subject;
+  const subject = key !== undefined ? parseSubjectKey(key) : undefined;
+  // The rerun carries every started subject's fixes (steps and PRs): once this review is done, count them all.
   const [runCount, setRunCount] = useState<number | null>(null);
   useEffect(() => {
     setRunCount(null);
@@ -150,13 +150,13 @@ function RerunWithFixes({ runId }: { readonly runId: string }) {
     let live = true;
     api.getRunFixes(runId).then(all => {
       if (live) {
-        setRunCount(all.prs.reduce((sum, r) => sum + r.fixes.length, 0));
+        setRunCount([...all.steps, ...all.prs].reduce((sum, r) => sum + r.fixes.length, 0));
       }
     }, () => undefined);
     return () => {
       live = false;
     };
-  }, [runId, pr, done, fixes.length]);
+  }, [runId, key, done, fixes.length]);
   const count = runCount ?? fixes.length;
   const gate = rerunGate({ status: runView.state.value?.run.status, done, fixes: count });
   const close = useCallback(() => setOpen(false), []);
@@ -167,8 +167,8 @@ function RerunWithFixes({ runId }: { readonly runId: string }) {
   }, [gate]);
   const title = {
     running: 'The run is still running: rerun once it has ended.',
-    unfinished: 'Finish the review of this PR first: this shows its whole fix list.',
-    empty: 'No PR of this run has fixes: nothing to rerun with.',
+    unfinished: `Finish the review of this ${subject?.kind === 'step' ? 'step' : 'PR'} first: this shows its whole fix list.`,
+    empty: 'No step or PR of this run has fixes: nothing to rerun with.',
     ready: 'Reforge or Patch with the fix list as extra context.',
   }[gate];
   const press = (): void => {
@@ -182,14 +182,14 @@ function RerunWithFixes({ runId }: { readonly runId: string }) {
     <>
       <button
         class={gate === 'ready' ? 'pri' : 'sec'}
-        disabled={gate === 'running' || gate === 'empty' || pr === undefined}
+        disabled={gate === 'running' || gate === 'empty' || subject === undefined}
         data-review-done={done ? 'true' : 'false'}
         title={title}
         onClick={press}
       >
         Rerun with {count === 0 ? 'fixes' : plural(count, 'fix', 'fixes')}{gate === 'ready' ? ' ▸' : ''}
       </button>
-      {open && pr !== undefined && <FixRerunPanel runId={runId} repo={pr} onClose={close} />}
+      {open && subject !== undefined && <FixRerunPanel key={key} runId={runId} subject={subject} onClose={close} />}
     </>
   );
 }
