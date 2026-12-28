@@ -242,7 +242,8 @@ export class ReviewBuddy {
     const markdown = this.markdown.renderRun({ runId, prs });
     const file = await this.store.saveRunFixes?.(runId, markdown);
     const suggestedPipeline = await this.suggestedPipeline(runId, prs.flatMap(pr => pr.fixes));
-    return { runId, markdown, prs, ...file !== undefined ? { file } : {}, ...suggestedPipeline !== undefined ? { suggestedPipeline } : {} };
+    // Step subjects' lists join in when the buddy runs per subject.
+    return { runId, markdown, prs, steps: [], ...file !== undefined ? { file } : {}, ...suggestedPipeline !== undefined ? { suggestedPipeline } : {} };
   }
 
   /** With a pipeline fix in the run's lists (in PR order): the suggested pipeline built from them; undefined without one. */

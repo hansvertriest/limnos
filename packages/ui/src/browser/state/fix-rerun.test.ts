@@ -30,6 +30,7 @@ const MARKDOWN: RunFixes = {
     { pr: 'backend', repo: 'backend', title: 'backend', fixes: [reviewFix('f1', { steps: [step('build/02-api/implement')] })], done: true, started: true },
     { pr: 'frontend', repo: 'frontend', title: 'frontend', fixes: [reviewFix('f1', { steps: [step('build/01-entity/implement')] })], done: false, started: true },
   ],
+  steps: [],
 };
 
 class FakeGateway implements FixRerunGateway {

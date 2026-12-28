@@ -1,9 +1,9 @@
 /**
  * @entity ui-api-contract
- * @holds The wire contract shared by server and browser: the routes, and only the shapes that differ from engine types: run view (run + nodes in run order, each with its user-form label + refs + `owned`, and the pending pause request), pipeline entry (path, name, inputs, valid, validation errors), api error, node log, node context entry, the start-run body (with `pauseAfter`), the rerun body (with `pauseAfter`), stream frames (snapshot, event with its sequence number, run-list change, end), the one multiplexed stream (its topics, their key and its frames), and the Review Buddy's shapes (fix, fix draft and patch, the fix list as markdown, buddy context, conversation entry, buddy view, its bodies and its stream frames), and speech (its status, a transcription, the speak body and their limits). Every other shape is the engine's exported type, imported with `import type` and re-exported.
+ * @holds The wire contract shared by server and browser: the routes, and only the shapes that differ from engine types: run view (run + nodes in run order, each with its user-form label + refs + `owned`, and the pending pause request), pipeline entry (path, name, inputs, valid, validation errors), api error, node log, node output (its text, type and hash), node context entry, the start-run body (with `pauseAfter`), the rerun body (with `pauseAfter`), stream frames (snapshot, event with its sequence number, run-list change, end), the one multiplexed stream (its topics, their key and its frames; the buddy topic keyed by subject key), the review subject, the step review list, step provenance, the output review and its bodies, and the Review Buddy's shapes (fix with the steps it concerns, fix draft (code, output or pipeline location) and patch, the fix list as markdown, buddy context (finding, file, symbol, comment, or output and line), conversation entry, buddy view, its bodies and its stream frames, run fixes with a section per PR and per step), and speech (its status, a transcription, the speak body and their limits). Every other shape is the engine's exported type, imported with `import type` and re-exported.
  * @invariant The only module browser code imports for types; it holds type-only imports from the engine and no runtime code from it.
  * @invariant A shape is added here only when the wire differs from the engine type.
- * @dependsOn run, step-run, refs, engine-event, validation-error, rerun-preview-result, run-request, extra-context, pipeline
+ * @dependsOn run, step-run, refs, engine-event, validation-error, rerun-preview-result, run-request, extra-context, pipeline, review-subject
  */
 import type {
   ContextFile,
@@ -204,6 +204,10 @@ export interface NodeLog {
 export interface NodeOutput {
   readonly name: string;
   readonly text: string;
+  /** Its type (step-review); set once the route reads outputs through step-review. */
+  readonly type?: StepOutputType;
+  /** sha-256 of its bytes (hex); set once the route reads outputs through step-review. */
+  readonly hash?: string;
 }
 
 /** `GET …/context`: a file the engine wrote for the node's context. */
@@ -492,6 +496,268 @@ export interface PrReview {
   readonly findings: readonly ReviewRepoFinding[];
 }
 
+// ---- review subjects and step outputs ---------------------------------------------------------
+
+/**
+ * @entity review-subject
+ * @holds What one review is about: a PR (its id and its stable key, see pr-review) or a step (one node's step-path in storage form, and its user-form label); and its subject key: a PR's stable key as today, `~steps/<storage path>` for a step. It parses and formats keys, and gives each key's folder segment under the run's reviews folder.
+ * @invariant A PR subject's key, folder and stream topic key are exactly today's, so existing reviews load unchanged.
+ * @invariant A step key never equals a PR key: a PR key starts with a repo name, which is kebab-case and never starts with `~`.
+ * @invariant Only review-subject parses or formats subject keys (r29).
+ * @dependsOn step-path
+ */
+export type SubjectRef =
+  | { readonly kind: 'pr'; /** The PR's stable key (`auth`, `auth:2`), see {@link PrSummary.id}. */ readonly pr: string }
+  | { readonly kind: 'step'; /** The node's storage step-path, e.g. `build/02-auth-api/implement`. */ readonly path: string };
+
+/**
+ * A subject as the server names it: a PR with its current id, a step with its user-form label
+ * (`build:02/implement`), which the server adds (the contract has no step-path codec).
+ * @entity review-subject
+ */
+export type ReviewSubject =
+  | { readonly kind: 'pr'; readonly pr: string; readonly id: string }
+  | { readonly kind: 'step'; readonly path: string; readonly label: string };
+
+/** The prefix of a step subject's key, and the folder that holds the run's step reviews. */
+const STEP_SUBJECTS = '~steps';
+
+/**
+ * The subject key: a PR's stable key as it is, `~steps/<storage path>` for a step.
+ * @entity review-subject
+ */
+export function subjectKey(subject: SubjectRef): string {
+  return subject.kind === 'pr' ? subject.pr : `${STEP_SUBJECTS}/${subject.path}`;
+}
+
+/**
+ * Which subject a key names; undefined for '' or a `~steps/` key without a path.
+ * @entity review-subject
+ */
+export function parseSubjectKey(key: string): SubjectRef | undefined {
+  if (key === '') {
+    return undefined;
+  }
+  if (key.startsWith('~')) {
+    const path = key.startsWith(`${STEP_SUBJECTS}/`) ? key.slice(STEP_SUBJECTS.length + 1) : '';
+    return path === '' ? undefined : { kind: 'step', path };
+  }
+  return { kind: 'pr', pr: key };
+}
+
+/**
+ * The folder segments of a subject's review under `<reviews>/<run-id>/`, each URL-encoded: `[<pr-key>]`
+ * for a PR (today's folder), `['~steps', <storage path>]` for a step.
+ * @entity review-subject
+ */
+export function subjectFolder(subject: SubjectRef): readonly string[] {
+  return subject.kind === 'pr' ? [encodeURIComponent(subject.pr)] : [STEP_SUBJECTS, encodeURIComponent(subject.path)];
+}
+
+/**
+ * The subject a run's review folder belongs to, from its segments; undefined for any other folder.
+ * @entity review-subject
+ */
+export function subjectOfFolder(segments: readonly string[]): SubjectRef | undefined {
+  const decoded = segments.map(segment => safeDecode(segment));
+  if (decoded.some(segment => segment === undefined || segment === '')) {
+    return undefined;
+  }
+  const [first, second] = decoded as string[];
+  if (segments.length === 1 && first !== undefined && !first.startsWith('~')) {
+    return { kind: 'pr', pr: first };
+  }
+  if (segments.length === 2 && first === STEP_SUBJECTS && second !== undefined) {
+    return { kind: 'step', path: second };
+  }
+  return undefined;
+}
+
+function safeDecode(segment: string): string | undefined {
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The type of a step output: its declared `type` (`md`, `json`, `slices`), `text` for an untyped
+ * one, `summary` for an agent's implicit final message (shown and commented on like md).
+ */
+export type StepOutputType = 'md' | 'json' | 'slices' | 'text' | 'summary';
+
+/** Which output types take line comments. */
+export const COMMENTABLE_OUTPUT_TYPES: readonly StepOutputType[] = ['md', 'summary'];
+
+/** One output of a listed node. */
+export interface StepOutputEntry {
+  readonly name: string;
+  readonly type: StepOutputType;
+  /** The node recorded it and it can be read. */
+  readonly exists: boolean;
+  /** sha-256 of its bytes (hex), when it exists. */
+  readonly hash?: string;
+  /** Its size in bytes, when it exists. */
+  readonly size?: number;
+  /** Marked viewed at its current hash. */
+  readonly viewed: boolean;
+  /** Line comments on it. */
+  readonly comments: number;
+}
+
+/**
+ * One listed node of the Steps group.
+ * @entity step-review-list
+ */
+export interface StepReviewNode {
+  readonly type: 'node';
+  /** Storage step-path. */
+  readonly path: string;
+  /** User form, e.g. `build:02/implement`. */
+  readonly label: string;
+  readonly kind: 'agent' | 'command';
+  readonly status: StepRun['status'];
+  /** Declared outputs in order, then `summary` for an agent node. */
+  readonly outputs: readonly StepOutputEntry[];
+  /** Fixes the step's review has logged. */
+  readonly fixes: number;
+}
+
+/**
+ * One slice of a listed stack: its finished sub-steps with outputs.
+ * @entity step-review-list
+ */
+export interface StepReviewSlice {
+  /** The slice key, e.g. `02-auth-api`. */
+  readonly key: string;
+  /** User form of the slice, e.g. `build:02`. */
+  readonly label: string;
+  readonly title?: string;
+  readonly nodes: readonly StepReviewNode[];
+}
+
+/**
+ * A stack of the Steps group: its slices in stack order.
+ * @entity step-review-list
+ */
+export interface StepReviewStack {
+  readonly type: 'stack';
+  readonly path: string;
+  readonly label: string;
+  readonly status: StepRun['status'];
+  readonly slices: readonly StepReviewSlice[];
+}
+
+/**
+ * @entity step-review-list
+ * @holds The wire shape of a run's Steps group: per listed node in run order (stack sub-steps under their stack and slice) its step-path, user label, kind and status, and per output (declared ones, plus `summary` for an agent node) its name, type, whether it exists, its hash and size, viewed, the line comment count and the step's fix count; plus the run's outputs progress (viewed of present).
+ * @invariant A command node is listed only when it declares outputs; an agent node always (its summary).
+ * @dependsOn ui-api-contract, step-path, output-spec, step-run
+ */
+export interface StepReviewList {
+  readonly runId: string;
+  readonly entries: readonly (StepReviewNode | StepReviewStack)[];
+  /** Outputs marked viewed at their current hash, of the outputs that exist. Never part of the reviewed badge. */
+  readonly progress: { readonly viewed: number; readonly present: number };
+}
+
+/** A later node that reads an output, how, and the PRs whose changes it made. */
+export interface StepOutputReader {
+  readonly path: string;
+  readonly label: string;
+  /** `foreach`: a stack's slice list. */
+  readonly how: 'context' | 'template' | 'foreach';
+  /** Ids of the PRs this node made commits in. */
+  readonly prs: readonly string[];
+}
+
+/** A file of the node's context bundle; `text` only for files the engine wrote. */
+export interface ProvenanceContextFile {
+  readonly label: string;
+  readonly path: string;
+  readonly text?: string;
+}
+
+/**
+ * @entity step-provenance
+ * @holds How one node's outputs were made, for the How it was made tab and the step buddy: the prompt as sent, the instructions file (path and text), the context bundle (label, path, and the text of files the engine wrote), model, tools, permission mode and max turns, cost, turns and duration, per output the later nodes that read it and how (context or template) with the PR ids whose changes they made, and the transcript's address.
+ * @invariant Read through the engine's public API only; nothing in it is written by the UI.
+ * @dependsOn ui-api-contract, step-run, step-path
+ */
+export interface StepProvenance {
+  readonly runId: string;
+  readonly path: string;
+  readonly label: string;
+  readonly kind: 'agent' | 'command';
+  readonly status: StepRun['status'];
+  /** The prompt as sent (agent), from its transcript; absent until known. */
+  readonly prompt?: string;
+  /** The command as written in the pipeline (command). */
+  readonly command?: string;
+  /** The instructions file: as written in the pipeline, and its text as the run used it. */
+  readonly instructions?: { readonly path: string; readonly text?: string };
+  readonly context: readonly ProvenanceContextFile[];
+  readonly model?: string;
+  readonly tools?: readonly string[];
+  readonly permissionMode?: string;
+  readonly maxTurns?: number;
+  readonly costUsd?: number;
+  readonly turns?: number;
+  readonly durationMs?: number;
+  /** For a reused node: the run it came from. */
+  readonly reusedFrom?: string;
+  readonly outputs: readonly { readonly name: string; readonly type: StepOutputType; readonly readers: readonly StepOutputReader[] }[];
+  /** Where its transcript is: the node's storage path (`routes.transcript(runId, path)`). */
+  readonly transcript: string;
+}
+
+/** One line comment on a step output. */
+export interface OutputLineComment {
+  readonly id: string;
+  readonly output: string;
+  /** 1-based line of the output's source text. */
+  readonly line: number;
+  readonly text: string;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+/**
+ * The user's review of one step's outputs, as the browser gets it: its line comments, the step's
+ * overall comment and the outputs marked viewed at their current hash.
+ */
+export interface OutputReview {
+  readonly path: string;
+  readonly comments: readonly OutputLineComment[];
+  readonly overall: string;
+  /** Names of the outputs whose viewed mark holds (set at the output's current hash). */
+  readonly viewed: readonly string[];
+}
+
+/** `POST …/steps/:path/review/comments`. */
+export interface OutputCommentBody {
+  readonly output: string;
+  readonly line: number;
+  readonly text: string;
+}
+
+/** `PATCH …/steps/:path/review/comments/:cid`. */
+export interface OutputCommentPatch {
+  readonly text: string;
+}
+
+/** `PUT …/steps/:path/review/overall`. */
+export interface OutputOverallBody {
+  readonly text: string;
+}
+
+/** `PUT …/steps/:path/review/viewed`: the server stamps the mark with the output's current hash (r33). */
+export interface OutputViewedBody {
+  readonly output: string;
+  readonly viewed: boolean;
+}
+
 // ---- review buddy -----------------------------------------------------------------------------
 
 /** Must fix before merging, or nice to have. */
@@ -650,14 +916,28 @@ export interface RunFixesPr {
   readonly started: boolean;
 }
 
+/** One step's part of {@link RunFixes}. */
+export interface RunFixesStep {
+  /** Storage step-path. */
+  readonly path: string;
+  /** User form, e.g. `build:02/implement`. */
+  readonly label: string;
+  readonly fixes: readonly ReviewFix[];
+  /** The review of this step is finished. */
+  readonly done: boolean;
+  /** The buddy of this step has a conversation at all. */
+  readonly started: boolean;
+}
+
 /**
- * `GET runs/:id/fixes`: the fix lists of every PR of a run, as one markdown with a section per PR
- * (what Rerun with fixes gets as extra context), the path of that file, and each PR's list, in the
- * run's PR order.
+ * `GET runs/:id/fixes`: the fix lists of every PR and every started step of a run, as one markdown
+ * (what Rerun with fixes gets as extra context), the path of that file, and each list: the PRs in
+ * the run's PR order, the steps in run order.
  */
 export interface RunFixes extends FixesMarkdown {
   readonly runId: string;
   readonly prs: readonly RunFixesPr[];
+  readonly steps: readonly RunFixesStep[];
   /** With at least one pipeline fix: the suggested pipeline a Reforge runs with. */
   readonly suggestedPipeline?: SuggestedPipeline;
 }
