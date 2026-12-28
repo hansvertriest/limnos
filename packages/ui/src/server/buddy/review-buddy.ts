@@ -253,15 +253,15 @@ export class ReviewBuddy {
     return this.source.pipelineFixes.build(run, fixes);
   }
 
-  /** The user saved their comments of a subject (by its key): a loaded buddy tells its listeners the new count. The next turn reads the text. */
-  public async commentsSaved(runId: string, key: string): Promise<void> {
+  /** The user changed their comments of a subject (by its key): a loaded buddy tells its listeners the new count (and a step's output review). The next turn reads the text. */
+  public async commentsChanged(runId: string, key: string): Promise<void> {
     const session = await this.loaded(runId, key);
     if (session === undefined) {
       return;
     }
     const source = await this.sourceOf(runId, key);
     if (source !== undefined) {
-      session.setComments((await source.comments()).count);
+      session.setComments(await source.comments());
     }
   }
 
@@ -319,7 +319,7 @@ export class ReviewBuddy {
     }
     const session = await loading;
     session.rename(source.name);
-    session.setComments((await source.comments()).count);
+    session.setComments(await source.comments());
     return { session, source };
   }
 
@@ -390,7 +390,7 @@ export class ReviewBuddy {
         return { status: 'idle' };
       }
       const first = session.sessionId === undefined;
-      session.setComments(comments.count);
+      session.setComments(comments);
       // The comments go in once, then again only when the user changed them (a fresh session hears them anew).
       const changed = first || comments.text !== (session.sentComments ?? '');
       const prompt = turn.kind === 'greeting'

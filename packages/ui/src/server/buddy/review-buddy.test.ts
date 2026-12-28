@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { BuddyFrame, PrReview } from '../../contract/ui-api-contract.js';
+import type { BuddyFrame, OutputReview, PrReview } from '../../contract/ui-api-contract.js';
 import { prReview } from '../../browser/state/review-fixtures.test-support.js';
 import { FakeBuddyAgent, says } from '../../testing/fake-buddy-agent.js';
 import type { BuddyScript } from '../../testing/fake-buddy-agent.js';
@@ -126,7 +126,7 @@ describe('ReviewBuddy', () => {
 
     // Saved mid-session in dyffle's page: the count streams at once, the text goes with the next turn.
     COMMENTS.set('backend', { text: "The user's review comments in the diff view (2 line comments):\n- [c1] src/a.ts line 3 on `x`: Why?\n- [c2] src/b.ts line 1: Rename", count: 2 });
-    await buddy.commentsSaved('r', 'backend');
+    await buddy.commentsChanged('r', 'backend');
     expect(frames).toContain('comments:2');
     await buddy.send('r', 'backend', 'And now?', undefined);
     await buddy.idle('r', 'backend');
@@ -592,5 +592,31 @@ describe('ReviewBuddy', () => {
     } finally {
       await fixture.remove();
     }
+  });
+  it('streams a step\'s output review in a `comments` frame when it changed, so another tab sees it', async () => {
+    const path = 'scope';
+    const node: StepProvenance = { runId: 'r', path, label: 'scope', kind: 'agent', status: 'succeeded', context: [], transcript: path, outputs: [{ name: 'summary', type: 'md', readers: [] }] };
+    let review: OutputReview = { path, comments: [], overall: '', viewed: [] };
+    const steps: BuddyStepSource = {
+      steps: {
+        node: (runId, at) => Promise.resolve(runId === 'r' && at === path ? node : undefined),
+        output: () => Promise.resolve({ text: 'Scope.', type: 'md', hash: 'h1' }),
+      },
+      reviews: { read: () => Promise.resolve(review), promptText: () => Promise.resolve('') },
+      repos: () => Promise.resolve([]),
+    };
+    const buddy = new ReviewBuddy(source(), new FakeBuddyAgent(says('Hi.')), new MemoryBuddyLogStore(), new Checkouts(), undefined, steps);
+    const key = '~steps/scope';
+    const frames: BuddyFrame[] = [];
+    const followed = await buddy.subscribe('r', key, frame => frames.push(frame));
+    expect(followed?.view.subject).toEqual({ kind: 'step', path, label: 'scope' });
+
+    review = { ...review, overall: 'Too broad' };
+    await buddy.commentsChanged('r', key);
+    expect(frames.filter(frame => frame.type === 'comments')).toEqual([{ type: 'comments', count: 0, review }]);
+    // Nothing changed: no frame.
+    await buddy.commentsChanged('r', key);
+    expect(frames.filter(frame => frame.type === 'comments')).toHaveLength(1);
+    followed?.stop();
   });
 });

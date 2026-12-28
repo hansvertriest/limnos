@@ -1,9 +1,9 @@
 /** @mechanic review-buddy */
-import type { BuddyContext, BuddyEntry, BuddyFrame, BuddyStatus, BuddyView, FixDraft, FixPatch, ReviewFix } from '../../contract/ui-api-contract.js';
+import type { BuddyContext, BuddyEntry, BuddyFrame, BuddyStatus, BuddyView, FixDraft, FixPatch, OutputReview, ReviewFix } from '../../contract/ui-api-contract.js';
 import type { BuddyLogStore, SavedBuddyLog } from './buddy-log-store.js';
 import { FixList, FixRejected, where } from './fix-list.js';
 import type { FixStepLocator } from './fix-list.js';
-import type { SubjectName } from './subject-sources.js';
+import type { BuddyComments, SubjectName } from './subject-sources.js';
 
 export type BuddyListener = (frame: BuddyFrame) => void;
 
@@ -29,6 +29,8 @@ export class BuddySession {
   /** The user's dyffle comments as the agent last read them; a turn sends them again once they differ. Not saved: after a restart the next turn sends them again. */
   public sentComments: string | undefined;
   private commentCount = 0;
+  /** A step's output review as last streamed, so a change of it (a viewed mark, an edit) streams once. */
+  private streamedReview: string | undefined;
   /** The running turn's abort, while one runs. */
   public turn: AbortController | undefined;
 
@@ -110,11 +112,15 @@ export class BuddySession {
   }
 
   /** How many line comments the user has on this subject now; listeners hear when it changed. */
-  public setComments(count: number): void {
-    if (count !== this.commentCount) {
-      this.commentCount = count;
-      this.emit({ type: 'comments', count });
+  /** The subject's comments now: a `comments` frame when the count (or a step's output review) changed. */
+  public setComments(comments: Pick<BuddyComments, 'count' | 'review'>): void {
+    const review = comments.review === undefined ? undefined : JSON.stringify(comments.review);
+    if (comments.count === this.commentCount && review === this.streamedReview) {
+      return;
     }
+    this.commentCount = comments.count;
+    this.streamedReview = review;
+    this.emit(comments.review === undefined ? { type: 'comments', count: comments.count } : { type: 'comments', count: comments.count, review: comments.review satisfies OutputReview });
   }
 
   public subscribe(listener: BuddyListener): () => void {

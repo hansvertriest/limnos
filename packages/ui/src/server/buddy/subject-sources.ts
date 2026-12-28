@@ -9,7 +9,7 @@
 import { dirname } from 'node:path';
 import { stepPathCodec } from '@limnos/engine';
 import { subjectKey } from '../../contract/ui-api-contract.js';
-import type { BuddyContext, PipelineChange, PrReview, ReviewFix, ReviewSubject, SubjectRef, SuggestedPipeline } from '../../contract/ui-api-contract.js';
+import type { BuddyContext, OutputReview, PipelineChange, PrReview, ReviewFix, ReviewSubject, SubjectRef, SuggestedPipeline } from '../../contract/ui-api-contract.js';
 import type { StepOutputReview } from '../review/step-output-review.js';
 import type { StepReview } from '../review/step-review.js';
 import { BUDDY_SYSTEM_PROMPT, BuddyPrompts, PrDigest, STEP_BUDDY_SYSTEM_PROMPT, StepDigest } from './buddy-prompts.js';
@@ -37,6 +37,8 @@ export interface BuddyPr extends BuddyPrName {
 export interface BuddyComments {
   readonly text: string;
   readonly count: number;
+  /** A step's whole output review (comments, overall, viewed), streamed in `comments` frames. */
+  readonly review?: OutputReview;
 }
 
 /** Where a PR's review data and source repo come from (the review service and the engine). */
@@ -232,7 +234,7 @@ export class StepSubjectSource implements SubjectSource {
 
   public async comments(): Promise<BuddyComments> {
     const review = await this.source.reviews.read(this.runId, this.node.path);
-    return { text: await this.source.reviews.promptText(this.runId, this.node.path), count: review.comments.length };
+    return { text: await this.source.reviews.promptText(this.runId, this.node.path), count: review.comments.length, review };
   }
 
   public checkContext(context: BuddyContext | undefined): BuddyContext | undefined {

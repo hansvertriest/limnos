@@ -14,6 +14,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createEngine } from '@limnos/engine';
 import type { EngineConfig } from '@limnos/engine';
+import { subjectKey } from '../contract/ui-api-contract.js';
 import { SdkBuddyAgent } from './buddy/buddy-agent.js';
 import type { BuddyAgent } from './buddy/buddy-agent.js';
 import { BuddyEventStream } from './buddy-event-stream.js';
@@ -130,7 +131,9 @@ export async function startUiServer(options: UiServerOptions): Promise<UiServer>
   const heartbeatMs = options.heartbeatMs ?? 15000;
   const guard = new LocalhostGuard();
   // Comments saved in dyffle's page reach the PR's buddy: its count at once, the text with the next turn.
-  const stopComments = comments.subscribe(saved => void buddy.commentsSaved(saved.runId, saved.pr));
+  const stopComments = comments.subscribe(saved => void buddy.commentsChanged(saved.runId, saved.pr));
+  // A step's output review changed (a comment, the overall comment, a viewed mark): its buddy streams it, so another tab sees it.
+  const stopOutputReview = outputReview.subscribe(changed => void buddy.commentsChanged(changed.runId, subjectKey({ kind: 'step', path: changed.path })));
   const viewer = new ReviewViewer(reviews, comments, host => guard.knowsHost(host), { heartbeatMs, ...options.pollMs !== undefined ? { pollMs: options.pollMs } : {} });
   const api = new UiHttpApi(engine, registry, views, new UploadStager(options.config.projectRoot), reviews, buddy, viewer, stepReview, outputReview);
   const streams = new RunEventStream(engine, registry, views, { pollMs: options.pollMs ?? 2000, heartbeatMs });
@@ -184,6 +187,7 @@ export async function startUiServer(options: UiServerOptions): Promise<UiServer>
       closing ??= (async () => {
         await registry.cancelAll();
         stopComments();
+        stopOutputReview();
         await buddy.close();
         await jobs.close();
         mux.closeAll();
