@@ -1,4 +1,5 @@
 /** @mechanic buddy-view-store */
+import { parseSubjectKey } from '../../contract/ui-api-contract';
 import type { BuddyContext, BuddyEntry, BuddyFrame, BuddyView, ReviewFix } from '../../contract/ui-api-contract';
 import type { BuddyPhase, BuddyState } from './buddy-state';
 
@@ -9,15 +10,15 @@ export type BuddyAction =
   | { readonly type: 'open'; readonly on: boolean }
   | { readonly type: 'tab'; readonly tab: BuddyState['tab'] }
   | { readonly type: 'compose'; readonly text: string }
-  | { readonly type: 'ask'; readonly finding: string | null }
+  | { readonly type: 'ask'; readonly about: BuddyContext | null }
   | { readonly type: 'sent' }
   | { readonly type: 'failed'; readonly message: string }
   | { readonly type: 'dismiss' };
 
 /** Folds stream frames and overlay actions into buddy-view-state (a Reducer: state in, new state out). */
 export class BuddyReducer {
-  public initial(runId: string, repo: string, open = true): BuddyState {
-    return { runId, repo, view: null, connected: false, open, tab: 'chat', compose: '', finding: null, failure: null };
+  public initial(runId: string, subject: string, open = true): BuddyState {
+    return { runId, subject, view: null, connected: false, open, tab: 'chat', compose: '', about: null, failure: null };
   }
 
   public reduce(state: BuddyState, action: BuddyAction): BuddyState {
@@ -35,9 +36,9 @@ export class BuddyReducer {
       case 'compose':
         return { ...state, compose: action.text };
       case 'ask':
-        return { ...state, open: true, tab: 'chat', finding: action.finding };
+        return { ...state, open: true, tab: 'chat', about: action.about };
       case 'sent':
-        return { ...state, compose: '', finding: null, failure: null };
+        return { ...state, compose: '', about: null, failure: null };
       case 'failed':
         return { ...state, failure: action.message };
       case 'dismiss':
@@ -50,7 +51,7 @@ function applyFrame(view: BuddyView | null, frame: BuddyFrame, state: BuddyState
   if (frame.type === 'snapshot') {
     return frame.view;
   }
-  const current: BuddyView = view ?? { runId: state.runId, subject: { kind: 'pr', pr: state.repo, id: state.repo }, pr: state.repo, repo: state.repo, title: state.repo, status: 'idle', entries: [], fixes: [], done: false, comments: 0 };
+  const current: BuddyView = view ?? emptyView(state);
   switch (frame.type) {
     case 'entry':
       return { ...current, entries: upsert(current.entries, frame.entry) };
@@ -70,6 +71,21 @@ function applyFrame(view: BuddyView | null, frame: BuddyFrame, state: BuddyState
     case 'comments':
       return { ...current, comments: frame.count };
   }
+}
+
+/** The view before the first snapshot, from the subject key alone. */
+function emptyView(state: BuddyState): BuddyView {
+  const base = { runId: state.runId, status: 'idle', entries: [], fixes: [], done: false, comments: 0 } as const;
+  const ref = parseSubjectKey(state.subject);
+  if (ref?.kind === 'step') {
+    return { ...base, subject: { kind: 'step', path: ref.path, label: ref.path }, pr: '', repo: '', title: ref.path };
+  }
+  return { ...base, subject: { kind: 'pr', pr: state.subject, id: state.subject }, pr: state.subject, repo: state.subject, title: state.subject };
+}
+
+/** The buddy reviews a step's outputs rather than a PR. */
+export function isStepSubject(state: BuddyState): boolean {
+  return parseSubjectKey(state.subject)?.kind === 'step';
 }
 
 function upsert(entries: readonly BuddyEntry[], entry: BuddyEntry): readonly BuddyEntry[] {
@@ -109,15 +125,18 @@ export function fixNumber(state: BuddyState, fixId: string): number {
   return fixesOf(state).findIndex(fix => fix.id === fixId) + 1;
 }
 
-/** What goes with a message: the finding asked about, if any. The buddy knows the PR it belongs to and reads its dyffle comments on the server. */
+/**
+ * What goes with a message: what was asked about (a PR's finding; a step's output, line or output
+ * comment), if anything. The buddy knows its subject and reads the user's comments on the server.
+ */
 export function buddyContext(state: BuddyState): BuddyContext | undefined {
-  return state.finding !== null ? { finding: state.finding } : undefined;
+  return state.about ?? undefined;
 }
 
-/** The note that tells the user the buddy reads their dyffle comments; null while there are none. */
+/** The note that tells the user the buddy reads their comments (dyffle's, or a step's output comments); null while there are none. */
 export function commentsNote(state: BuddyState): string | null {
   const count = state.view?.comments ?? 0;
-  return count === 0 ? null : `${count} comment${count === 1 ? '' : 's'} on this PR: the buddy reads them`;
+  return count === 0 ? null : `${count} comment${count === 1 ? '' : 's'} on this ${isStepSubject(state) ? 'step' : 'PR'}: the buddy reads them`;
 }
 
 /** The "About:" line over the composer, in words; null for the PR as a whole. */
@@ -130,6 +149,8 @@ export function aboutText(context: BuddyContext | undefined): string | null {
     parts.push(context.symbol.split('#').at(-1) ?? context.symbol);
   } else if (context.file !== undefined) {
     parts.push(context.file.split('/').at(-1) ?? context.file);
+  } else if (context.output !== undefined) {
+    parts.push(context.line !== undefined ? `${context.output}:${context.line}` : context.output);
   }
   if (context.comment !== undefined) {
     parts.push(`comment ${context.comment}`);

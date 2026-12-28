@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'preact/hooks';
+import { parseSubjectKey } from '../../contract/ui-api-contract';
 import type { PrSummary } from '../../contract/ui-api-contract';
 import { displayNode, displayRun } from '../presentation/node-presentation';
 import { checksView, noChangesReason, outputsProgress, plural, prCounts, prName, prState, stepGroups, stepOutputName } from '../presentation/review-presentation';
@@ -53,10 +54,12 @@ export function ReviewScreen({ runId, subject, output, view }: {
   useEffect(() => {
     review.select(subject, output);
   }, [subject, output]);
-  // One buddy per PR: it follows the PR shown, and greets when it opens (once per PR). A step's buddy
-  // comes with its overlay; until then a step shown leaves the buddy on its PR.
+  // One buddy per subject: it follows the PR or the step shown, and greets when it opens (once per
+  // subject). It waits for the subject's list, so a subject the URL asked for is resolved first.
   const current = review.state.value;
-  const shown = current?.list !== null && current?.shown?.kind === 'pr' ? current.shown.pr : null;
+  const shown = current?.shown === null || current?.shown === undefined || (current.shown.kind === 'pr' ? current.list : current.steps) === null
+    ? null
+    : subjectOf(current.shown);
   useEffect(() => {
     if (shown !== null) {
       buddy.open(runId, shown);
@@ -134,7 +137,9 @@ function RerunWithFixes({ runId }: { readonly runId: string }) {
   const [open, setOpen] = useState(false);
   const fixes = buddy.fixes.value;
   const done = buddy.done.value;
-  const pr = buddy.state.value?.repo;
+  // The rerun panel takes a PR's fix list; a step's buddy has no PR (its fixes come with the panel's step part).
+  const subject = buddy.state.value?.subject;
+  const pr = subject !== undefined && parseSubjectKey(subject)?.kind === 'pr' ? subject : undefined;
   // The rerun carries every PR's fixes: once this review is done, count them all.
   const [runCount, setRunCount] = useState<number | null>(null);
   useEffect(() => {

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import type { BuddyEntry, FixDraft, FixPriority, ReviewFix } from '../../contract/ui-api-contract';
 import { api, buddy, talk, voice } from '../services';
-import { aboutText, buddyContext, buddyPhase, commentsNote, declined, fixNumber, isBusy } from '../state/buddy-reducer';
+import { aboutText, buddyContext, buddyPhase, commentsNote, declined, fixNumber, isBusy, isStepSubject } from '../state/buddy-reducer';
 import type { BuddyState } from '../state/buddy-state';
 import { VOICE_LABEL, voiceHint } from '../state/voice-reducer';
 import type { VoicePhase } from '../state/voice-state';
@@ -52,7 +52,7 @@ export function BuddyOverlay() {
         <button class={state.tab === 'chat' ? 'on' : ''} onClick={() => buddy.setTab('chat')}>Chat</button>
         <button class={state.tab === 'fixes' ? 'on' : ''} onClick={() => buddy.setTab('fixes')}>Fixes <span class="kd">{fixes.length}</span></button>
         <span class="sp" />
-        <span class="kd">{state.view?.title ?? state.repo}</span>
+        <span class="kd">{state.view?.title ?? state.subject}</span>
       </div>
       {state.failure !== null && (
         <div class="bderr"><span>{state.failure}</span><span class="sp" /><button class="kd" onClick={() => buddy.dismissFailure()}>dismiss</button></div>
@@ -161,13 +161,13 @@ function Composer({ state }: { readonly state: BuddyState }) {
   return (
     <div class="bdi">
       <div class="kd bdab">
-        About: {about ?? 'the whole PR'}
-        {state.finding !== null && <button class="kd" onClick={() => buddy.ask(null)} title="Don't send the finding"> ×</button>}
+        About: {about ?? (isStepSubject(state) ? 'the whole step' : 'the whole PR')}
+        {state.about !== null && <button class="kd" onClick={() => buddy.ask(null)} title="Don't send this as context"> ×</button>}
       </div>
       <div class="bdrow">
         <textarea
           rows={2}
-          placeholder={state.view?.done === true ? 'The review is done. Write to reopen it.' : 'Ask about the code, or say done'}
+          placeholder={state.view?.done === true ? 'The review is done. Write to reopen it.' : isStepSubject(state) ? 'Ask about the output, or say done' : 'Ask about the code, or say done'}
           value={state.compose}
           onInput={event => buddy.compose((event.target as HTMLTextAreaElement).value)}
           onKeyDown={event => {

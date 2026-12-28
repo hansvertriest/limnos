@@ -112,7 +112,7 @@ describe('buddy-store', () => {
     store.ask('broken reference');
     expect(await store.send()).toBe(true);
     expect(api.sent).toEqual([{ text: 'why this?', context: { finding: 'broken reference' } }]);
-    expect(store.state.value).toMatchObject({ compose: '', finding: null });
+    expect(store.state.value).toMatchObject({ compose: '', about: null });
     expect(store.state.value?.view?.status).toBe('thinking');
   });
 
@@ -149,10 +149,24 @@ describe('buddy-store', () => {
     expect(api.unsubscribed).toEqual(['backend']);
     answer?.(buddyView({ repo: 'backend', status: 'streaming' }));
     await Promise.resolve();
-    expect(store.state.value?.repo).toBe('frontend');
+    expect(store.state.value?.subject).toBe('frontend');
     expect(store.state.value?.view?.repo).not.toBe('backend');
     api.streams.get('backend')?.({ type: 'status', status: 'error' });
     expect(store.state.value?.view?.status).not.toBe('error');
+  });
+
+  it('follows a step\'s buddy by its subject key and sends its output line as context', async () => {
+    const api = new FakeBuddyApi();
+    const store = new BuddyStore(api);
+    store.open('r', 'backend');
+    store.open('r', '~steps/plan');
+    expect(api.unsubscribed).toEqual(['backend']);
+    expect(api.starts).toEqual(['backend', '~steps/plan']);
+    expect([...api.streams.keys()]).toEqual(['backend', '~steps/plan']);
+    expect(store.state.value?.subject).toBe('~steps/plan');
+    store.ask({ output: 'scope', line: 3 });
+    expect(await store.send('is this right?')).toBe(true);
+    expect(api.sent).toEqual([{ text: 'is this right?', context: { output: 'scope', line: 3 } }]);
   });
 
   it('keeps the overlay collapsed across PRs once the user collapsed it', () => {

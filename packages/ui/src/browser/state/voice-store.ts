@@ -302,7 +302,7 @@ function wasLogged(buddy: BuddyState | null, proposal: string): boolean {
 }
 
 function prKey(buddy: BuddyState): string {
-  return `${buddy.runId}\u0000${buddy.repo}`;
+  return `${buddy.runId}\u0000${buddy.subject}`;
 }
 
 const MODE_KEY = 'limnos.voice.mode';

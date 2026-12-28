@@ -10,7 +10,7 @@ import type { ConversationListener, ConversationPlayback, ModePreference, VoiceB
 import type { VoiceMode } from './voice-state';
 
 function buddyState(view: Partial<BuddyView> = {}, repo = 'backend'): BuddyState {
-  return { runId: 'r', repo, view: buddyView({ repo, ...view }), connected: true, open: true, tab: 'chat', compose: '', finding: null, failure: null };
+  return { runId: 'r', subject: repo, view: buddyView({ repo, ...view }), connected: true, open: true, tab: 'chat', compose: '', about: null, failure: null };
 }
 
 const proposal = (state: 'pending' | 'logged'): BuddyEntry => ({

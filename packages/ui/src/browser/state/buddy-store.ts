@@ -1,14 +1,14 @@
 /**
  * @mechanic buddy-view-store
- * @responsibility Hold one PR's Review Buddy in the browser: follow its stream, start it when the review opens, send messages (the PR is the context), answer fix cards, edit and remove fixes, and expose whether the review is done.
- * @hides A reducer behind a small reactive store (Preact signals). Hides the buddy stream (snapshot, entries, reply deltas, status, fixes), asking the server to greet once per PR, building the context of a message (the finding asked about), the overlay's open/collapsed state (open by default only on a screen of at least 1280 px, then as the user left it) and tab, and turning failed calls into one message the overlay shows.
- * @interface open(runId, repo), close(); send(), stop(), finish(), decide(proposal, decision), updateFix(id, patch), removeFix(id), saveFixToProject(id) → the project file written; setOpen, setTab, compose(text), ask(finding?); the `state`, `done` and `fixes` signals.
- * @dependsOn ui-api-client, ui-api-contract, buddy-view-state
+ * @responsibility Hold one review subject's Review Buddy in the browser (a PR's or a step's): follow its stream, start it when the subject opens, send messages (the subject is the context), answer fix cards, edit and remove fixes, and expose whether the review is done.
+ * @hides A reducer behind a small reactive store (Preact signals). Hides the buddy stream by subject key (snapshot, entries, reply deltas, status, fixes), asking the server to greet once per subject, building the context of a message (the finding asked about for a PR; the output, line or output comment asked about for a step), the overlay's open/collapsed state (open by default only on a screen of at least 1280 px, then as the user left it) and tab, and turning failed calls into one message the overlay shows.
+ * @interface open(runId, subject key), close(); send(), stop(), finish(), decide(proposal, decision), updateFix(id, patch), removeFix(id), saveFixToProject(id) → the project file written; setOpen, setTab, compose(text), ask(finding or output context?); the `state`, `done` and `fixes` signals.
+ * @dependsOn ui-api-client, ui-api-contract, buddy-view-state, review-subject
  * @rejected Reply text in component state: the review head (fix count, done) and the voice conversation read the same conversation.
  */
 import { computed, signal } from '@preact/signals';
 import type { ReadonlySignal } from '@preact/signals';
-import type { BuddyView, FixPatch, ReviewFix } from '../../contract/ui-api-contract';
+import type { BuddyContext, BuddyView, FixPatch, ReviewFix } from '../../contract/ui-api-contract';
 import type { UiApiClient } from '../api/ui-api-client';
 import { BuddyReducer, buddyContext, fixesOf, reviewDone } from './buddy-reducer';
 import type { BuddyAction } from './buddy-reducer';
@@ -23,7 +23,7 @@ function wideScreen(): boolean {
   return globalThis.matchMedia?.(`(min-width: ${WIDE_PX}px)`).matches ?? true;
 }
 
-/** The Review Buddy of the open PR, folded by {@link BuddyReducer}. */
+/** The Review Buddy of the review subject shown (a PR or a step), folded by {@link BuddyReducer}. */
 export class BuddyStore {
   private readonly current = signal<BuddyState | null>(null);
   private readonly reducer = new BuddyReducer();
@@ -31,7 +31,7 @@ export class BuddyStore {
   private readonly fixesState = computed(() => fixesOf(this.current.value));
   private unsubscribe: (() => void) | undefined;
   /**
-   * Whether the user collapsed (true) or opened (false) the overlay; kept across PRs, so switching repos
+   * Whether the user collapsed (true) or opened (false) the overlay; kept across subjects, so switching PRs or steps
    * doesn't pop it open again. Until they choose, it opens only on a wide screen.
    */
   private collapsed: boolean | undefined;
@@ -55,16 +55,16 @@ export class BuddyStore {
     return this.fixesState;
   }
 
-  /** Follows a PR's buddy and asks it to greet (once per PR, the server decides); a no-op when it is already open. */
-  public open(runId: string, repo: string): void {
+  /** Follows a subject's buddy by its key and asks it to greet (once per subject, the server decides); a no-op when it is already open. */
+  public open(runId: string, subject: string): void {
     const state = this.current.value;
-    if (state?.runId === runId && state.repo === repo) {
+    if (state?.runId === runId && state.subject === subject) {
       return;
     }
     this.close();
-    this.current.value = this.reducer.initial(runId, repo, this.collapsed === undefined ? this.wide() : !this.collapsed);
-    this.unsubscribe = this.api.streamBuddy(runId, repo, frame => this.dispatchFor(runId, repo, { type: 'frame', frame }));
-    void this.call(runId, repo, () => this.api.startBuddy(runId, repo));
+    this.current.value = this.reducer.initial(runId, subject, this.collapsed === undefined ? this.wide() : !this.collapsed);
+    this.unsubscribe = this.api.streamBuddy(runId, subject, frame => this.dispatchFor(runId, subject, { type: 'frame', frame }));
+    void this.call(runId, subject, () => this.api.startBuddy(runId, subject));
   }
 
   public close(): void {
@@ -87,10 +87,13 @@ export class BuddyStore {
     this.dispatch({ type: 'compose', text });
   }
 
-  /** Opens the chat about the review's selection, and a finding when one is given (the "ask buddy" buttons). */
-  public ask(finding: string | null = null): void {
+  /**
+   * Opens the chat about the subject, and about what is given (the "ask buddy" buttons): a PR's
+   * finding in words, or a step's output, line or output comment.
+   */
+  public ask(about: BuddyContext | string | null = null): void {
     this.collapsed = false;
-    this.dispatch({ type: 'ask', finding });
+    this.dispatch({ type: 'ask', about: typeof about === 'string' ? { finding: about } : about });
   }
 
   /** Sends what was typed (or `text`). The voice conversation sends its transcript here, with `voice`. */
@@ -101,9 +104,9 @@ export class BuddyStore {
       return false;
     }
     const context = buddyContext(state);
-    const sent = await this.call(state.runId, state.repo, () => this.api.sendBuddy(state.runId, state.repo, message, context, options.voice === true));
+    const sent = await this.call(state.runId, state.subject, () => this.api.sendBuddy(state.runId, state.subject, message, context, options.voice === true));
     if (sent) {
-      this.dispatchFor(state.runId, state.repo, { type: 'sent' });
+      this.dispatchFor(state.runId, state.subject, { type: 'sent' });
     }
     return sent;
   }
@@ -111,32 +114,32 @@ export class BuddyStore {
   public async stop(): Promise<void> {
     const state = this.current.value;
     if (state !== null) {
-      await this.call(state.runId, state.repo, () => this.api.stopBuddy(state.runId, state.repo));
+      await this.call(state.runId, state.subject, () => this.api.stopBuddy(state.runId, state.subject));
     }
   }
 
   /** Finish review: done at once, on the server, whatever the model does. */
   public async finish(): Promise<boolean> {
     const state = this.current.value;
-    return state !== null && this.call(state.runId, state.repo, () => this.api.finishBuddy(state.runId, state.repo));
+    return state !== null && this.call(state.runId, state.subject, () => this.api.finishBuddy(state.runId, state.subject));
   }
 
   public async decide(proposal: string, decision: 'log' | 'decline'): Promise<void> {
     const state = this.current.value;
     if (state !== null) {
-      await this.call(state.runId, state.repo, () => this.api.decideProposal(state.runId, state.repo, proposal, decision));
+      await this.call(state.runId, state.subject, () => this.api.decideProposal(state.runId, state.subject, proposal, decision));
     }
   }
 
   public async updateFix(id: string, patch: FixPatch): Promise<boolean> {
     const state = this.current.value;
-    return state !== null && this.call(state.runId, state.repo, () => this.api.updateFix(state.runId, state.repo, id, patch));
+    return state !== null && this.call(state.runId, state.subject, () => this.api.updateFix(state.runId, state.subject, id, patch));
   }
 
   public async removeFix(id: string): Promise<void> {
     const state = this.current.value;
     if (state !== null) {
-      await this.call(state.runId, state.repo, () => this.api.removeFix(state.runId, state.repo, id));
+      await this.call(state.runId, state.subject, () => this.api.removeFix(state.runId, state.subject, id));
     }
   }
 
@@ -147,9 +150,9 @@ export class BuddyStore {
       return undefined;
     }
     try {
-      return (await this.api.saveFixToProject(state.runId, state.repo, id)).file;
+      return (await this.api.saveFixToProject(state.runId, state.subject, id)).file;
     } catch (error) {
-      this.dispatchFor(state.runId, state.repo, { type: 'failed', message: error instanceof Error ? error.message : String(error) });
+      this.dispatchFor(state.runId, state.subject, { type: 'failed', message: error instanceof Error ? error.message : String(error) });
       return undefined;
     }
   }
@@ -159,13 +162,13 @@ export class BuddyStore {
   }
 
   /** Runs a call; its answer (the new view) is folded in, a failure shown. True when it worked. */
-  private async call(runId: string, repo: string, work: () => Promise<BuddyView>): Promise<boolean> {
+  private async call(runId: string, subject: string, work: () => Promise<BuddyView>): Promise<boolean> {
     try {
       const view = await work();
-      this.dispatchFor(runId, repo, { type: 'view', view });
+      this.dispatchFor(runId, subject, { type: 'view', view });
       return true;
     } catch (error) {
-      this.dispatchFor(runId, repo, { type: 'failed', message: error instanceof Error ? error.message : String(error) });
+      this.dispatchFor(runId, subject, { type: 'failed', message: error instanceof Error ? error.message : String(error) });
       return false;
     }
   }
@@ -177,10 +180,10 @@ export class BuddyStore {
     }
   }
 
-  /** Dispatches only while the same PR is open: a late answer for another PR is dropped. */
-  private dispatchFor(runId: string, repo: string, action: BuddyAction): void {
+  /** Dispatches only while the same subject is open: a late answer for another subject is dropped. */
+  private dispatchFor(runId: string, subject: string, action: BuddyAction): void {
     const state = this.current.value;
-    if (state?.runId === runId && state.repo === repo) {
+    if (state?.runId === runId && state.subject === subject) {
       this.current.value = this.reducer.reduce(state, action);
     }
   }

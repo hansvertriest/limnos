@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { BuddyFrame } from '../../contract/ui-api-contract';
-import { BuddyReducer, aboutText, buddyContext, buddyPhase, commentsNote, isBusy, reviewDone } from './buddy-reducer';
+import { BuddyReducer, aboutText, buddyContext, buddyPhase, commentsNote, isBusy, isStepSubject, reviewDone } from './buddy-reducer';
 import type { BuddyState } from './buddy-state';
 import { buddyView, reviewFix } from './review-fixtures.test-support';
 
@@ -57,18 +57,27 @@ describe('buddy-reducer frames', () => {
 });
 
 describe('buddy-reducer actions', () => {
-  it('clears the composer, the finding and the failure once sent', () => {
+  it('clears the composer, what was asked about and the failure once sent', () => {
     let state = reducer.reduce(start(), { type: 'compose', text: 'why?' });
-    state = reducer.reduce(state, { type: 'ask', finding: 'broken reference' });
+    state = reducer.reduce(state, { type: 'ask', about: { finding: 'broken reference' } });
     state = reducer.reduce(state, { type: 'failed', message: 'nope' });
     state = reducer.reduce(state, { type: 'sent' });
-    expect(state).toMatchObject({ compose: '', finding: null, failure: null });
+    expect(state).toMatchObject({ compose: '', about: null, failure: null });
   });
 
   it('opens the chat tab when asked about a finding', () => {
     let state = reducer.reduce(reducer.initial('r', 'backend', false), { type: 'tab', tab: 'fixes' });
-    state = reducer.reduce({ ...state, open: false }, { type: 'ask', finding: 'x' });
-    expect(state).toMatchObject({ open: true, tab: 'chat', finding: 'x' });
+    state = reducer.reduce({ ...state, open: false }, { type: 'ask', about: { finding: 'x' } });
+    expect(state).toMatchObject({ open: true, tab: 'chat', about: { finding: 'x' } });
+  });
+
+  it('opens on a step by its subject key, and builds a step view before the first snapshot', () => {
+    const state = reducer.reduce(reducer.initial('r', '~steps/build/02-auth-api/implement'), { type: 'frame', frame: { type: 'comments', count: 2 } });
+    expect(state.subject).toBe('~steps/build/02-auth-api/implement');
+    expect(state.view).toMatchObject({ subject: { kind: 'step', path: 'build/02-auth-api/implement' }, pr: '', repo: '', comments: 2 });
+    expect(isStepSubject(state)).toBe(true);
+    expect(isStepSubject(start())).toBe(false);
+    expect(commentsNote(state)).toBe('2 comments on this step: the buddy reads them');
   });
 });
 
@@ -91,10 +100,17 @@ describe('buddy-reducer selectors', () => {
   });
 
   it('sends the finding asked about, and nothing for the PR as a whole', () => {
-    expect(buddyContext({ ...start(), finding: 'untested' })).toEqual({ finding: 'untested' });
+    expect(buddyContext({ ...start(), about: { finding: 'untested' } })).toEqual({ finding: 'untested' });
     expect(buddyContext(start())).toBeUndefined();
     expect(aboutText(undefined)).toBeNull();
     expect(aboutText({ file: 'src/a/b.ts', symbol: 'src/a/b.ts#B.run' })).toBe('B.run');
     expect(aboutText({ comment: 'c2' })).toBe('comment c2');
+  });
+
+  it('sends a step\'s output and line asked about, and says them as output:line', () => {
+    const step = reducer.initial('r', '~steps/plan');
+    expect(buddyContext({ ...step, about: { output: 'scope', line: 42 } })).toEqual({ output: 'scope', line: 42 });
+    expect(aboutText({ output: 'scope', line: 42 })).toBe('scope:42');
+    expect(aboutText({ output: 'scope', comment: 'oc1' })).toBe('scope · comment oc1');
   });
 });

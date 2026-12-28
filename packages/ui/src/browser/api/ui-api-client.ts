@@ -2,7 +2,7 @@
  * @mechanic ui-api-client
  * @responsibility Be the browser's only way to reach the server.
  * @hides A browser module. Hides URLs, fetch, JSON, multipart for extra-context files, turning 422 bodies into validation errors keyed by field, one multiplexed EventSource per tab for every stream (stream-mux.ts) with reconnect, and the offline state (server unreachable) as one signal the shell shows.
- * @interface One typed method per route (listRuns, getRun, readOutput, getSteps, getStepProvenance, getStepReview and its comment, overall and viewed writes, cancel, pause, resume, …) returning ui-api-contract shapes; streamRun(id, onFrame), streamRuns(onFrame), streamBuddy(id, repo, onFrame) and streamViewer(id, pr, onEvent) → unsubscribe; the `online` signal.
+ * @interface One typed method per route (listRuns, getRun, readOutput, getSteps, getStepProvenance, getStepReview and its comment, overall and viewed writes, cancel, pause, resume, …) returning ui-api-contract shapes; streamRun(id, onFrame), streamRuns(onFrame), streamBuddy(id, subject key, onFrame) and streamViewer(id, pr, onEvent) → unsubscribe; the `online` signal.
  * @dependsOn ui-api-contract
  * @rejected Screens calling fetch themselves: URLs and error handling get copied into every screen and drift from the server.
  */
@@ -164,45 +164,45 @@ export class UiApiClient {
     return this.json('PUT', routes.stepViewed(runId, path), body);
   }
 
-  public getBuddy(runId: string, repo: string): Promise<BuddyView> {
-    return this.json('GET', routes.buddy(runId, repo));
+  public getBuddy(runId: string, subject: string): Promise<BuddyView> {
+    return this.json('GET', routes.buddy(runId, subject));
   }
 
-  /** Greets with a summary of the PR, once; the server ignores it when the conversation has started. */
-  public startBuddy(runId: string, repo: string): Promise<BuddyView> {
-    return this.json('POST', routes.buddyStart(runId, repo));
+  /** Greets with a summary of the subject (a PR or a step), once; the server ignores it when the conversation has started. */
+  public startBuddy(runId: string, subject: string): Promise<BuddyView> {
+    return this.json('POST', routes.buddyStart(runId, subject));
   }
 
   /** Sends a message; the reply arrives on {@link streamBuddy}. */
-  public sendBuddy(runId: string, repo: string, text: string, context?: BuddyContext, voice = false): Promise<BuddyView> {
-    return this.json('POST', routes.buddyMessages(runId, repo), { text, ...context !== undefined ? { context } : {}, ...voice ? { voice: true } : {} });
+  public sendBuddy(runId: string, subject: string, text: string, context?: BuddyContext, voice = false): Promise<BuddyView> {
+    return this.json('POST', routes.buddyMessages(runId, subject), { text, ...context !== undefined ? { context } : {}, ...voice ? { voice: true } : {} });
   }
 
-  public stopBuddy(runId: string, repo: string): Promise<BuddyView> {
-    return this.json('POST', routes.buddyStop(runId, repo));
+  public stopBuddy(runId: string, subject: string): Promise<BuddyView> {
+    return this.json('POST', routes.buddyStop(runId, subject));
   }
 
   /** Finish review: declines pending cards and marks the review done, without the model. */
-  public finishBuddy(runId: string, repo: string): Promise<BuddyView> {
-    return this.json('POST', routes.buddyFinish(runId, repo));
+  public finishBuddy(runId: string, subject: string): Promise<BuddyView> {
+    return this.json('POST', routes.buddyFinish(runId, subject));
   }
 
   /** Log fix or No change on a fix card. */
-  public decideProposal(runId: string, repo: string, proposal: string, decision: 'log' | 'decline'): Promise<BuddyView> {
-    return this.json('POST', routes.buddyProposal(runId, repo, proposal), { decision });
+  public decideProposal(runId: string, subject: string, proposal: string, decision: 'log' | 'decline'): Promise<BuddyView> {
+    return this.json('POST', routes.buddyProposal(runId, subject, proposal), { decision });
   }
 
-  public updateFix(runId: string, repo: string, fix: string, patch: FixPatch): Promise<BuddyView> {
-    return this.json('PATCH', routes.buddyFix(runId, repo, fix), patch);
+  public updateFix(runId: string, subject: string, fix: string, patch: FixPatch): Promise<BuddyView> {
+    return this.json('PATCH', routes.buddyFix(runId, subject, fix), patch);
   }
 
-  public removeFix(runId: string, repo: string, fix: string): Promise<BuddyView> {
-    return this.json('DELETE', routes.buddyFix(runId, repo, fix));
+  public removeFix(runId: string, subject: string, fix: string): Promise<BuddyView> {
+    return this.json('DELETE', routes.buddyFix(runId, subject, fix));
   }
 
   /** Save to project file: writes a pipeline fix's change into the project's pipeline or context file. */
-  public saveFixToProject(runId: string, repo: string, fix: string): Promise<SavedFix> {
-    return this.json('POST', routes.buddyFixSave(runId, repo, fix));
+  public saveFixToProject(runId: string, subject: string, fix: string): Promise<SavedFix> {
+    return this.json('POST', routes.buddyFixSave(runId, subject, fix));
   }
 
   /** The fix list as the markdown a rerun gets as extra context, and the path of its `fixes.md`. */
@@ -215,10 +215,10 @@ export class UiApiClient {
     return this.json('GET', routes.runFixes(runId));
   }
 
-  /** Follows a PR's buddy: a snapshot, then every change; a reconnect starts with a fresh snapshot. */
-  public streamBuddy(runId: string, repo: string, onFrame: (frame: BuddyFrame) => void): Unsubscribe {
+  /** Follows a review subject's buddy by its subject key: a snapshot, then every change; a reconnect starts with a fresh snapshot. */
+  public streamBuddy(runId: string, subject: string, onFrame: (frame: BuddyFrame) => void): Unsubscribe {
     return this.mux.subscribe({
-      topic: () => ({ kind: 'buddy', runId, pr: repo }),
+      topic: () => ({ kind: 'buddy', runId, pr: subject }),
       onFrame: (_event, data) => {
         onFrame(data as BuddyFrame);
         return false;
