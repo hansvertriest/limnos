@@ -5,12 +5,14 @@ import { FakeBuddyAgent, says } from '../../testing/fake-buddy-agent.js';
 import type { BuddyScript } from '../../testing/fake-buddy-agent.js';
 import { MemoryBuddyLogStore } from './buddy-log-store.js';
 import type { CodeCheckouts } from './code-checkouts.js';
+import { STEP_BUDDY_SYSTEM_PROMPT } from './buddy-prompts.js';
 import { pipelineFixture } from './pipeline-fixture.test-support.js';
 import { ReviewBuddy } from './review-buddy.js';
 import { FixRejected } from './fix-list.js';
 import { RunPipelines } from './run-pipeline.js';
 import { SuggestedPipelines } from './suggested-pipeline.js';
-import type { BuddyPrSource } from './review-buddy.js';
+import type { BuddyPrSource, BuddyStepSource } from './review-buddy.js';
+import type { StepProvenance } from '../../contract/ui-api-contract.js';
 
 const DRAFT = { file: 'src/orders/orders.service.ts', symbol: 'OrdersService.create', problem: 'It skips the discount', fix: 'Call DiscountService.apply', priority: 'must' } as const;
 
@@ -534,5 +536,61 @@ describe('ReviewBuddy', () => {
     await buddy.idle('r', 'backend');
     expect(agent.turns[1]?.prompt).toContain('The user pressed Log fix on p1, but it was refused: the pipeline would not be valid: x.');
     await fixture.remove();
+  });
+
+  it('runs a step\'s buddy on its outputs, and ties its output and pipeline fixes to the step for Rerun with fixes', async () => {
+    const fixture = await pipelineFixture();
+    try {
+      const path = 'build/02-api/implement';
+      const node: StepProvenance = {
+        runId: 'r', path, label: 'build:02/implement', kind: 'agent', status: 'succeeded', context: [], transcript: path,
+        outputs: [{ name: 'summary', type: 'md', readers: [] }],
+      };
+      const steps: BuddyStepSource = {
+        steps: {
+          node: (runId, at) => Promise.resolve(runId === 'r' && at === path ? node : undefined),
+          output: (runId, at, name) => Promise.resolve(runId === 'r' && at === path && name === 'summary' ? { text: 'Built the API.', type: 'md', hash: 'h1' } : undefined),
+        },
+        reviews: {
+          read: (_runId, at) => Promise.resolve({ path: at, comments: [], overall: '', viewed: [] }),
+          promptText: () => Promise.resolve(''),
+        },
+        repos: () => Promise.resolve(['/src/backend']),
+      };
+      const pipelines = new RunPipelines(fixture.runEngine);
+      const pipelineFixes = new SuggestedPipelines(fixture.engine, fixture.projectDir);
+      const change = { target: 'context/implement.md', step: 'implement', diff: '--- a/context/implement.md\n+++ b/context/implement.md\n@@ -1,2 +1,3 @@\n Implement the slice.\n Write tests.\n+List the files you changed.\n' };
+      const answers: string[] = [];
+      const agent = new FakeBuddyAgent(says('Hi: this step built the API.'), async (_turn, _sink, tools) => {
+        answers.push(await tools.logFix({ draft: { output: 'summary', problem: 'Vague', fix: 'Name the files', priority: 'must' } }));
+        answers.push(await tools.logFix({ draft: { kind: 'pipeline', pipeline: change, problem: 'It never lists files', fix: 'Ask for the files', priority: 'nice' } }));
+        return { ok: true, sessionId: 's1' };
+      });
+      const store = new MemoryBuddyLogStore();
+      const buddy = new ReviewBuddy({ ...source(), pipelines, pipelineFixes }, agent, store, new Checkouts(), () => new Date('2026-12-28T10:00:00Z'), steps);
+      const key = `~steps/${path}`;
+      expect(await buddy.start('r', '~steps/plan')).toBeUndefined();
+      expect((await buddy.start('r', key))?.subject).toEqual({ kind: 'step', path, label: 'build:02/implement' });
+      await buddy.idle('r', key);
+      expect(agent.turns[0]?.systemPrompt).toBe(STEP_BUDDY_SYSTEM_PROMPT);
+      expect(agent.turns[0]?.prompt).toContain('Built the API.');
+      expect(agent.turns[0]?.cwd).toBe(fixture.snapshotDir);
+      expect(agent.turns[0]?.readRoots).toContain('/src/backend');
+      expect((await buddy.send('r', key, 'Is the summary clear?', { output: 'summary' }))?.kind).toBe('accepted');
+      await buddy.idle('r', key);
+      expect(answers).toEqual(['Logged as fix #1.', 'Logged as fix #2.']);
+      const view = await buddy.view('r', key);
+      expect(view?.fixes).toMatchObject([
+        { id: 'f1', pr: '', repo: '', output: 'summary', steps: [{ path, label: 'build:02/implement' }] },
+        { id: 'f2', kind: 'pipeline', pipeline: change, steps: [{ path: 'build', label: 'build' }] },
+      ]);
+      const all = await buddy.runFixes('r');
+      expect(all?.steps).toMatchObject([{ path, label: 'build:02/implement', done: false, started: true, fixes: [{ id: 'f1' }, { id: 'f2' }] }]);
+      expect(all?.markdown).toContain('## Step build:02/implement');
+      expect(all?.suggestedPipeline).toMatchObject({ fixes: 1 });
+      expect(all?.suggestedPipeline).not.toHaveProperty('error');
+    } finally {
+      await fixture.remove();
+    }
   });
 });
