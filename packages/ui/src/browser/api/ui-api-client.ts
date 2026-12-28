@@ -19,10 +19,12 @@ import type {
   NodeLog,
   NodeOutput,
   PipelineEntry,
+  PrReview,
   RerunBody,
   RerunPreview,
   RunListFrame,
   RunPipeline,
+  RunReview,
   RunStreamFrame,
   RunSummary,
   RunView,
@@ -141,6 +143,15 @@ export class UiApiClient {
   }
 
   /** Cancels a run this server started; `force` kills the current step at once. */
+  /** The PRs of a run, one per repo; asking starts the dyffle checks in the background. */
+  public getReview(runId: string): Promise<RunReview> {
+    return this.json('GET', routes.review(runId));
+  }
+
+  public getPrReview(runId: string, repo: string): Promise<PrReview> {
+    return this.json('GET', routes.prReview(runId, repo));
+  }
+
   public cancel(runId: string, options: CancelBody = {}): Promise<CancelResult> {
     return this.json('POST', routes.cancel(runId), options);
   }

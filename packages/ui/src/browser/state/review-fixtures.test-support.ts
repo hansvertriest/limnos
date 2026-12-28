@@ -1,0 +1,64 @@
+import type { PrReview, PrSummary, ReviewFile, ReviewHunk, ReviewSymbol, RunReview } from '../../contract/ui-api-contract';
+
+/** Test data: a backend PR made by two slices of a build step. */
+export function summary(overrides: { readonly [K in keyof PrSummary]?: PrSummary[K] | undefined } = {}): PrSummary {
+  const base: PrSummary = {
+    repo: 'backend', base: 'main', baseSha: 'b'.repeat(40), headBranch: 'limnos/r/build/02', headSha: 'h'.repeat(40), partial: false,
+    commits: 2, files: 2, additions: 10, deletions: 4, steps: ['build/01-a/implement', 'build/02-b/implement'],
+    checks: { status: 'ready' },
+    counts: { symbols: { added: 1, modified: 1, removed: 1 }, brokenReferences: 1, signatureChanges: 0, moduleDependencies: 1, affectedRoutes: 0, untested: 1, needsLook: 2 },
+  };
+  // `counts: undefined` drops the counts (checks not in yet).
+  return Object.fromEntries(Object.entries({ ...base, ...overrides }).filter(([, value]) => value !== undefined)) as unknown as PrSummary;
+}
+
+export function hunk(steps: string[], text = 'x'): ReviewHunk {
+  return {
+    header: '@@ -1,1 +1,2 @@', oldStart: 1, oldLines: 1, newStart: 1, newLines: 2, steps,
+    lines: [{ t: ' ', text: 'keep', o: 1, n: 1 }, { t: '+', text, n: 2 }],
+  };
+}
+
+export function symbol(id: string, overrides: Partial<ReviewSymbol> = {}): ReviewSymbol {
+  return {
+    id, name: id.split('#')[1] ?? id, kind: 'method', module: 'src/orders', status: 'modified', range: [1, 2],
+    hunks: [], steps: ['build/01-a/implement'], findings: [], ...overrides,
+  };
+}
+
+export function file(path: string, overrides: Partial<ReviewFile> = {}): ReviewFile {
+  return {
+    path, status: 'modified', binary: false, additions: 1, deletions: 0, steps: ['build/01-a/implement'],
+    hunks: [hunk(['build/01-a/implement'])], symbols: [], ...overrides,
+  };
+}
+
+export function prReview(overrides: Partial<PrReview> = {}): PrReview {
+  return {
+    runId: 'r', runStatus: 'succeeded', summary: summary(),
+    steps: [
+      { path: 'build/01-a/implement', label: 'build:01/implement', kind: 'agent', status: 'succeeded', sliceTitle: 'Entity', commits: ['c1'] },
+      { path: 'build/02-b/implement', label: 'build:02/implement', kind: 'agent', status: 'succeeded', commits: ['c2'] },
+    ],
+    commits: [{ sha: 'c1', subject: 'one', step: 'build/01-a/implement' }, { sha: 'c2', subject: 'two', step: 'build/02-b/implement' }],
+    files: [
+      file('src/orders/orders.service.ts', {
+        steps: ['build/01-a/implement', 'build/02-b/implement'],
+        symbols: [
+          symbol('src/orders/orders.service.ts#OrdersService.create', { range: [20, 30], steps: ['build/02-b/implement'] }),
+          symbol('src/orders/orders.service.ts#OrdersService.priceFor', {
+            range: [5, 9], status: 'removed',
+            findings: [{ kind: 'broken-reference', severity: 'warn', callers: [{ id: 'src/invoice.ts#total', name: 'total', file: 'src/invoice.ts', line: 41 }] }],
+          }),
+        ],
+      }),
+      file('README.md', { steps: [] }),
+    ],
+    findings: [{ kind: 'module-cycle', severity: 'warn', modules: ['orders', 'discount'] }],
+    ...overrides,
+  };
+}
+
+export function runReview(prs: PrSummary[] = [summary()], overrides: Partial<RunReview> = {}): RunReview {
+  return { runId: 'r', runStatus: 'succeeded', partial: false, prs, ...overrides };
+}
