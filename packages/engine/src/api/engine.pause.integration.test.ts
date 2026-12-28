@@ -251,6 +251,97 @@ describe('resuming a paused run', () => {
     expect(await statuses(engine, run.id)).toEqual(['write-a reused', 'list reused', 'write-b succeeded', 'check succeeded']);
     expect((await engine.getRun(first.id))?.run.status).toBe('paused');
   });
+
+  it('lets exactly one of two concurrent resumes from one engine run it', async () => {
+    const engine = engineAs();
+    const first = await paused(engine);
+    const results = await Promise.all([engine.resumeRun(first.id), engine.resumeRun(first.id)]);
+    expect(results.map(r => r.ok ? 'ok' : r.errors.map(e => e.code).join()).sort()).toEqual(['invalid-run-state', 'ok']);
+    const { run } = await follow(handleOf(results.find(r => r.ok) ?? results[0]));
+    expect(run.status).toBe('succeeded');
+    expectContinuous(await journal(run.id));
+    expect(existsSync(join(project, 'runs', run.id, 'claim.json'))).toBe(false);
+  });
+
+  it('lets exactly one of two concurrent resumes from two processes run it', async () => {
+    const first = await paused(engineAs(4001));
+    const results = await Promise.all([engineAs(4002).resumeRun(first.id), engineAs(4003).resumeRun(first.id)]);
+    expect(results.map(r => r.ok ? 'ok' : r.errors.map(e => e.code).join()).sort()).toEqual(['invalid-run-state', 'ok']);
+    const { run } = await follow(handleOf(results.find(r => r.ok) ?? results[0]));
+    expect(run.status).toBe('succeeded');
+    expectContinuous(await journal(run.id));
+  });
+
+  it('clears a pause request left over from before the pause, so the run completes', async () => {
+    const engine = engineAs();
+    const first = await paused(engine);
+    await writeFile(join(project, 'runs', first.id, 'pause-request.json'), JSON.stringify({ requestedAt: new Date().toISOString() }));
+    const { run } = await follow(handleOf(await engine.resumeRun(first.id)));
+    expect(run.status).toBe('succeeded');
+    expect(existsSync(join(project, 'runs', first.id, 'pause-request.json'))).toBe(false);
+  });
+
+  it('leaves the run paused when its workspace can not be taken up (a deleted run branch)', async () => {
+    const engine = engineAs();
+    const first = await paused(engine);
+    const worktree = first.repos['a']?.worktree ?? '';
+    git(worktree, 'checkout', '-q', '--detach');
+    git(a, 'branch', '-D', `limnos/${first.id}/run`);
+    const result = await engine.resumeRun(first.id);
+    expect(result.ok ? [] : result.errors.map(e => e.code)).toEqual(['run-setup-failed']);
+    expect((await engine.getRun(first.id))?.run.status).toBe('paused');
+    expect(existsSync(join(project, 'runs', first.id, 'claim.json'))).toBe(false);
+  });
+});
+
+describe('cancelling a paused run', () => {
+  async function paused(engine: Engine): Promise<Run> {
+    let id = '';
+    pauseDuring('list', () => id, () => engine);
+    const handle = await start(engine);
+    id = handle.runId;
+    const { run } = await follow(handle);
+    before = () => Promise.resolve();
+    expect(run.status).toBe('paused');
+    return run;
+  }
+
+  it('skips the pending nodes and fails the run as cancelled, with a continuous journal', async () => {
+    const first = await paused(engineAs(5001));
+    const result = await engineAs(5002).cancelRun(first.id);
+    if (!result.ok) {
+      throw new Error(JSON.stringify(result.errors));
+    }
+    expect(result.run).toMatchObject({ id: first.id, status: 'failed', error: 'the run was cancelled' });
+    expect(result.run.pausedBefore).toBeUndefined();
+    const engine = engineAs();
+    expect(await statuses(engine, first.id)).toEqual(['write-a succeeded', 'list succeeded', 'write-b skipped', 'check skipped']);
+    expect((await engine.getRun(first.id))?.run.status).toBe('failed');
+    const events = await journal(first.id);
+    expectContinuous(events);
+    expect(events.at(-1)).toMatchObject({ type: 'RunFailed', error: 'the run was cancelled' });
+    const resume = await engine.resumeRun(first.id);
+    expect(resume.ok ? [] : resume.errors.map(e => e.code)).toEqual(['invalid-run-state']);
+  });
+
+  it('refuses a running run and an unknown run', async () => {
+    const engine = engineAs();
+    let id = '';
+    let refused: string[] = [];
+    before = async node => {
+      if (node === 'list') {
+        const result = await engine.cancelRun(id);
+        refused = result.ok ? [] : result.errors.map(e => e.code);
+      }
+    };
+    const handle = await start(engine);
+    id = handle.runId;
+    const { run } = await follow(handle);
+    expect(refused).toEqual(['invalid-run-state']);
+    expect(run.status).toBe('succeeded');
+    const missing = await engine.cancelRun('20261228-0000-fff');
+    expect(missing.ok ? [] : missing.errors.map(e => e.code)).toEqual(['unknown-run']);
+  });
 });
 
 describe('pausing a stack', () => {
