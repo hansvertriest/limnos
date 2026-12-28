@@ -1,16 +1,18 @@
 /**
  * @mechanic fix-rerun
  * @responsibility Own the Rerun with fixes panel of a PR review: say when it may open, pick the default point from the fixes, take the fix list as editable extra context, require an explicit mode, and launch through the rerun form.
- * @hides A controller over one rerun-form. Hides the gate (the run has ended, the review is done, at least one fix), the default point (the earliest node any fix points at, or a failed node when the run failed, in run order, as the point it reruns from), the point choices, loading every PR's fix list of the run (`run-fixes.md`, a section per PR) into the note, the PRs whose review isn't finished, holding the point and note until a mode is chosen (no preview before that), the command line (`--context-file <run-fixes.md>` while the note is unedited) and handing an edited note to the full form.
- * @interface rerunGate({status, done, fixes}) → gate; defaultPoint(nodes, fixes, status); pointChoices(nodes); new FixRerun(gateway, runId, repo, point, debouncer?, suggest?) → load(), setPoint, setNote, chooseMode, launch() → new run id; its `point`, `mode`, `note`, `fixes`, `allFixes`, `unfinished`, `suggested`, `form`, `canLaunch` and `commandLine`; FixNoteHandoff.
+ * @hides A controller over one rerun-form. Hides the gate (the run has ended, the review is done, at least one fix), Reforge-only mode (a fix list with a pipeline change: Patch is refused, Reforge is chosen and the form runs with the suggested pipeline folder; a suggested pipeline that couldn't be built blocks launch), the default point (the earliest node any fix points at, a step a pipeline fix concerns, or a failed node when the run failed, in run order, as the point it reruns from), the point choices, loading every PR's fix list of the run (`run-fixes.md`, a section per PR) into the note, the PRs whose review isn't finished, holding the point and note until a mode is chosen (no preview before that), the command line (`--context-file <run-fixes.md>` while the note is unedited) and handing an edited note to the full form.
+ * @interface rerunGate({status, done, fixes}) → gate; defaultPoint(nodes, fixes, status, pipelineSteps?); pointChoices(nodes); new FixRerun(gateway, runId, repo, point, debouncer?, suggest?) → load(), setPoint, setNote, chooseMode, launch() → new run id; its `point`, `mode`, `note`, `fixes`, `allFixes`, `unfinished`, `suggested`, `suggestedPipeline`, `patchBlocked`, `form`, `canLaunch` and `commandLine`; FixNoteHandoff.
  * @dependsOn rerun-form, ui-api-client, ui-api-contract
  * @rejected A second rerun path for fixes: the panel is a front for rerun-form, so preview, launch and validation stay one implementation.
- * @rejected A preselected mode: Reforge and Patch are an equal choice the user makes each time.
- * @invariant No preview is asked and nothing can launch until the user has chosen a mode.
+ * @rejected A preselected mode: Reforge and Patch are an equal choice the user makes each time (unless a pipeline change leaves only Reforge).
+ * @rejected Patch with a pipeline change: a patched step changes its earlier result, which the old pipeline made; a changed pipeline needs a fresh run from the point.
+ * @invariant No preview is asked and nothing can launch until a mode is chosen: by the user, or Reforge when the fixes change the pipeline.
+ * @invariant With a suggested pipeline the rerun is a Reforge with `pipelineDir` set to its folder.
  */
 import { computed, signal } from '@preact/signals';
 import type { ReadonlySignal, Signal } from '@preact/signals';
-import type { NodeView, ReviewFix, RerunMode, RunFixes, RunFixesPr, RunStatus } from '../../contract/ui-api-contract';
+import type { NodeView, ReviewFix, RerunMode, RunFixes, RunFixesPr, RunStatus, SuggestedPipeline } from '../../contract/ui-api-contract';
 import { RerunForm, initialDraft, pointOf, rerunCommandLine } from './rerun-form';
 import type { Debouncer, RerunGateway } from './rerun-form';
 
@@ -33,11 +35,13 @@ export function rerunGate(input: { readonly status: RunStatus | undefined; reado
 
 /**
  * The point a rerun with these fixes starts at: the earliest node, in run order, that made code a
- * fix points at; when the run failed, its failed node counts too. Undefined when none is known.
+ * fix points at or that a pipeline fix concerns (`pipelineSteps`, top-level step ids); when the run
+ * failed, its failed node counts too. Undefined when none is known.
  */
-export function defaultPoint(nodes: readonly NodeView[], fixes: readonly ReviewFix[], status: RunStatus | undefined): string | undefined {
+export function defaultPoint(nodes: readonly NodeView[], fixes: readonly ReviewFix[], status: RunStatus | undefined, pipelineSteps: readonly string[] = []): string | undefined {
   const wanted = new Set(fixes.flatMap(fix => fix.steps.map(step => step.path)));
-  const index = nodes.findIndex(node => wanted.has(node.path) || (status === 'failed' && node.status === 'failed' && node.kind !== 'stack'));
+  const steps = new Set(pipelineSteps);
+  const index = nodes.findIndex(node => wanted.has(node.path) || steps.has(node.path.split('/')[0] ?? '') || (status === 'failed' && node.status === 'failed' && node.kind !== 'stack'));
   const node = nodes[index];
   return node === undefined ? undefined : pointOf(node.path);
 }
@@ -68,6 +72,9 @@ export const MODE_HINTS: Readonly<Record<RerunMode, string>> = {
   reforge: 'A fresh rerun from the point: those steps run again from scratch, with the fixes as extra context.',
   patch: 'Each step from the point changes its earlier result: it starts from the code it made and applies the fixes.',
 };
+
+/** Why Patch is off when the fixes change the pipeline. */
+export const PATCH_NEEDS_FRESH_RUN = 'A pipeline change needs a fresh run from the point.';
 
 /** The server calls the panel makes: the rerun form's, and every PR's fix list of the run. */
 export interface FixRerunGateway extends RerunGateway {
@@ -110,7 +117,8 @@ export class FixRerun {
   private pointPicked = false;
   private readonly canLaunchState = computed(() => {
     const form = this.formState.value;
-    return form !== null && this.fixesState.value.kind === 'ready' && form.canLaunch;
+    const load = this.fixesState.value;
+    return form !== null && load.kind === 'ready' && load.fixes.suggestedPipeline?.error === undefined && form.canLaunch;
   });
 
   constructor(
@@ -119,8 +127,8 @@ export class FixRerun {
     public readonly repo: string,
     point: string,
     private readonly debouncer?: Debouncer,
-    /** The default point for a set of fixes (see {@link defaultPoint}); applied to all PRs' fixes once they load. */
-    private readonly suggest?: (fixes: readonly ReviewFix[]) => string | undefined,
+    /** The default point for a set of fixes and the steps the pipeline fixes concern (see {@link defaultPoint}); applied to all PRs' fixes once they load. */
+    private readonly suggest?: (fixes: readonly ReviewFix[], pipelineSteps: readonly string[]) => string | undefined,
   ) {
     this.pointState = signal(point);
   }
@@ -156,7 +164,18 @@ export class FixRerun {
 
   /** The point suggested for all PRs' fixes; undefined before they load or when no fix knows its step. */
   public get suggested(): string | undefined {
-    return this.suggest?.(this.allFixes);
+    return this.suggest?.(this.allFixes, this.suggestedPipeline?.steps ?? []);
+  }
+
+  /** The suggested pipeline, once loaded, when a fix changes the pipeline: the rerun is then a Reforge with it. */
+  public get suggestedPipeline(): SuggestedPipeline | undefined {
+    const load = this.fixesState.value;
+    return load.kind === 'ready' ? load.fixes.suggestedPipeline : undefined;
+  }
+
+  /** Why Patch can't be picked (the fixes change the pipeline), or undefined. */
+  public get patchBlocked(): string | undefined {
+    return this.suggestedPipeline === undefined ? undefined : PATCH_NEEDS_FRESH_RUN;
   }
 
   /** The rerun form, once a mode is chosen: its preview, errors and launching state. */
@@ -177,7 +196,8 @@ export class FixRerun {
   /** The `limnos rerun` arguments of what Launch would start (after `limnos rerun`). */
   public get commandLine(): string {
     const form = this.formState.value;
-    const draft = form?.draft.value ?? { ...initialDraft(this.pointState.value), note: this.noteState.value };
+    const pipeline = this.suggestedPipeline;
+    const draft = form?.draft.value ?? { ...initialDraft(this.pointState.value), note: this.noteState.value, ...pipeline !== undefined ? { source: 'folder' as const, pipelineDir: pipeline.dir } : {} };
     const load = this.fixesState.value;
     const file = !this.noteEdited && load.kind === 'ready' ? load.fixes.file : undefined;
     const line = rerunCommandLine(this.runId, draft, file);
@@ -194,6 +214,11 @@ export class FixRerun {
       const suggested = this.suggested;
       if (!this.pointPicked && suggested !== undefined) {
         this.move(suggested);
+      }
+      if (fixes.suggestedPipeline !== undefined) {
+        this.formState.value?.set('pipelineDir', fixes.suggestedPipeline.dir);
+        this.formState.value?.set('source', 'folder');
+        this.chooseMode('reforge');
       }
     } catch (error) {
       this.fixesState.value = { kind: 'error', message: error instanceof Error ? error.message : String(error) };
@@ -215,15 +240,20 @@ export class FixRerun {
     this.formState.value?.set('note', note);
   }
 
-  /** Picks Reforge or Patch; the first pick creates the form and asks for its preview. */
+  /** Picks Reforge or Patch (Patch is ignored while {@link patchBlocked}); the first pick creates the form and asks for its preview. */
   public chooseMode(mode: RerunMode): void {
+    if (mode === 'patch' && this.patchBlocked !== undefined) {
+      return;
+    }
     this.modeState.value = mode;
     const form = this.formState.value;
     if (form !== null) {
       form.set('mode', mode);
       return;
     }
-    const next = new RerunForm(this.gateway, this.runId, { ...initialDraft(this.pointState.value, mode), note: this.noteState.value }, [], this.debouncer);
+    const pipeline = this.suggestedPipeline;
+    const draft = { ...initialDraft(this.pointState.value, mode), note: this.noteState.value, ...pipeline !== undefined ? { source: 'folder' as const, pipelineDir: pipeline.dir } : {} };
+    const next = new RerunForm(this.gateway, this.runId, draft, [], this.debouncer);
     this.formState.value = next;
     next.refresh();
   }

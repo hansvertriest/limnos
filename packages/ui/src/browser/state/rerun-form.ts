@@ -1,7 +1,7 @@
 /**
  * @mechanic rerun-form
  * @responsibility Own the Reforge / Patch form: build the rerun request, keep its preview current and launch it.
- * @hides A form controller. Hides building the rerun request from the point, mode, snapshot flag, input overrides, `to` and extra context (text plus attached files), asking planRerun for a preview whenever the request changes (debounced, stale answers dropped), putting validation errors on their fields, and launching. Reuse, patch and warnings shown are exactly the preview's; it predicts nothing.
+ * @hides A form controller. Hides building the rerun request from the point, mode, pipeline source (snapshot, current files, a file or a folder), input overrides, `to` and extra context (text plus attached files), asking planRerun for a preview whenever the request changes (debounced, stale answers dropped), putting validation errors on their fields, and launching. Reuse, patch and warnings shown are exactly the preview's; it predicts nothing.
  * @interface openRerun(parent, from?, mode) → form state { request, preview, errors, launching }; set(field, value); canLaunch (only when the preview answers the current form); launch() → new run id; rerunCommandLine(parent, draft) → the equivalent `limnos rerun` arguments.
  * @dependsOn ui-api-client, ui-api-contract, rerun-preview-result, validation-error
  * @rejected Working out reuse in the browser from the node order (the mockup's stopgap): it is wrong for patch and misses fingerprint warnings, and r17 forbids it.
@@ -13,8 +13,8 @@ import { ApiFailure, NO_ERRORS } from '../api/ui-api-client';
 import type { FieldErrors } from '../api/ui-api-client';
 import type { RerunBody, RerunMode, RerunPreview, StartedRun } from '../../contract/ui-api-contract';
 
-/** Which pipeline the rerun uses: the parent's snapshot, the files on disk now, or another file. */
-export type PipelineSource = 'snapshot' | 'current' | 'file';
+/** Which pipeline the rerun uses: the parent's snapshot, the files on disk now, another file, or a folder laid out like a snapshot (a suggested pipeline). */
+export type PipelineSource = 'snapshot' | 'current' | 'file' | 'folder';
 
 /** What the user has filled in. Empty strings mean "not given". */
 export interface RerunDraft {
@@ -24,6 +24,8 @@ export interface RerunDraft {
   readonly source: PipelineSource;
   /** The other pipeline file, when `source` is `file`. */
   readonly pipelineFile: string;
+  /** The pipeline folder, relative to the project root, when `source` is `folder`. */
+  readonly pipelineDir: string;
   /** Overrides of file and text inputs by name. */
   readonly inputs: Readonly<Record<string, string>>;
   readonly to: string;
@@ -54,7 +56,7 @@ export const PATCH_NEEDS_CONTEXT = 'Patch needs extra context: say what should c
 
 /** A new draft: the parent's snapshot, no overrides, no extra context. */
 export function initialDraft(from: string, mode: RerunMode = 'reforge'): RerunDraft {
-  return { from, mode, source: 'snapshot', pipelineFile: '', inputs: {}, to: '', note: '', files: [] };
+  return { from, mode, source: 'snapshot', pipelineFile: '', pipelineDir: '', inputs: {}, to: '', note: '', files: [] };
 }
 
 /** The point a node reruns from, in user form: `build/02-auth-api/implement` → `build:02`, `plan` → `plan`. */
@@ -72,11 +74,13 @@ export function buildRerunBody(draft: RerunDraft): RerunBody {
   const inputs = Object.fromEntries(Object.entries(draft.inputs).filter(([, value]) => value.trim() !== '').map(([name, value]) => [name, value.trim()]));
   const note = draft.note.trim();
   const pipeline = draft.pipelineFile.trim();
+  const pipelineDir = draft.pipelineDir.trim();
   return {
     from: draft.from,
     mode: draft.mode,
     ...draft.source === 'snapshot' ? { snapshot: true } : {},
     ...draft.source === 'file' && pipeline !== '' ? { pipeline } : {},
+    ...draft.source === 'folder' && pipelineDir !== '' ? { pipelineDir } : {},
     ...Object.keys(inputs).length > 0 ? { inputs } : {},
     ...draft.to !== '' ? { to: draft.to } : {},
     ...note !== '' ? { contextTexts: [note] } : {},
@@ -97,6 +101,9 @@ export function rerunCommandLine(runId: string, draft: RerunDraft, contextFile?:
   }
   if (draft.source === 'file') {
     parts.push(`--pipeline ${draft.pipelineFile.trim() === '' ? '…' : draft.pipelineFile.trim()}`);
+  }
+  if (draft.source === 'folder') {
+    parts.push(`--pipeline-dir ${draft.pipelineDir.trim() === '' ? '…' : draft.pipelineDir.trim()}`);
   }
   for (const [name, value] of Object.entries(draft.inputs)) {
     if (value.trim() !== '') {
@@ -212,7 +219,7 @@ export class RerunForm {
 
   /** The fields a validation error can land on. */
   public get fields(): readonly string[] {
-    return ['from', 'to', 'mode', 'pipeline', 'snapshot', 'extraContext', 'inputs', ...this.inputNames.map(name => `inputs.${name}`)];
+    return ['from', 'to', 'mode', 'pipeline', 'pipelineDir', 'snapshot', 'extraContext', 'inputs', ...this.inputNames.map(name => `inputs.${name}`)];
   }
 
   public set<K extends keyof RerunDraft>(field: K, value: RerunDraft[K]): void {

@@ -232,8 +232,36 @@ const STUB_FIXES = {
 };
 
 /**
+ * The pipeline fix the stub buddy proposes when a message mentions the pipeline: the `slice` step's
+ * prompt in the run's `pipeline.yaml` (the snapshot of PIPELINE), as a diff against that file.
+ */
+const PIPELINE_FIX = (() => {
+  const lines = PIPELINE.split('\n');
+  const at = lines.findIndex(line => line.trim().startsWith('prompt: Slice the scope'));
+  const old = lines[at];
+  const diff = [
+    '--- a/pipeline.yaml',
+    '+++ b/pipeline.yaml',
+    `@@ -${at},3 +${at},3 @@`,
+    ` ${lines[at - 1]}`,
+    `-${old}`,
+    `+${old.replace('stackable parts.', 'stackable parts, one reviewable PR each, and say what each slice must not touch.')}`,
+    ` ${lines[at + 1]}`,
+    '',
+  ].join('\n');
+  return {
+    kind: 'pipeline',
+    pipeline: { target: 'pipeline.yaml', step: 'slice', diff },
+    problem: 'The slicer is never told what a slice must leave alone, so both slices append to `app.service.ts`.',
+    fix: 'Ask the slice step to say, per slice, which files it must not touch.',
+    priority: 'must',
+  };
+})();
+
+/**
  * Stub Review Buddy: a scripted agent, so the check costs nothing. The first turn greets; "done"
- * finishes the review; any other message gets a short answer and one proposed fix.
+ * finishes the review; a message about the pipeline gets a pipeline fix; any other message gets a
+ * short answer and one proposed fix.
  */
 const stubBuddy = {
   async run(turn, sink) {
@@ -251,6 +279,14 @@ const stubBuddy = {
     } else if (/\bdone\b/i.test(turn.prompt)) {
       sink.toolUse('finish_review');
       await turn.tools.finishReview('The services are small and alike. One fix: trim input once, at the edge.');
+    } else if (/\bpipeline\b/i.test(turn.prompt)) {
+      sink.toolUse('Read');
+      await say('Both slices append to `app.service.ts` because the `slice` step never says what a slice must leave alone. That is the pipeline, not this PR.');
+      sink.toolUse('propose_fix');
+      const answer = await turn.tools.proposeFix(PIPELINE_FIX);
+      if (!answer.startsWith('Proposed')) {
+        await say(`It is already in: ${answer}`);
+      }
     } else {
       sink.toolUse('Read');
       await say('`handle` trims its input, but nothing checks for an empty string. I propose a fix.');
@@ -327,7 +363,78 @@ function screens(runs) {
       },
     },
     ...reviewScreens(runs.parent),
+    ...pipelineScreens(runs.rerun),
   ];
+}
+
+/**
+ * A pipeline fix, on the rerun's review so the parent's Patch screens keep their code-only list: the
+ * buddy's pipeline card with its diff, the "Pipeline fixes" group of the Fixes tab, and the Rerun
+ * with fixes panel in Reforge-only mode (Patch off with the reason, the suggested pipeline's diff,
+ * the preview asked with `pipelineDir`).
+ */
+function pipelineScreens(runId, pr = 'app:1') {
+  const review = `#/run/${runId}/review?${new URLSearchParams({ pr }).toString()}`;
+  return [
+    { name: 'buddy-pipeline-card', hash: review, grow: false, act: async page => {
+      await reviewReady(page, pr);
+      await ensurePipelineCard(page);
+    } },
+    { name: 'buddy-pipeline-fixes', hash: review, grow: false, act: async page => {
+      await reviewReady(page, pr);
+      await ensurePipelineLogged(page);
+      await page.locator('.bdt button', { hasText: 'Fixes' }).click();
+      await page.waitForSelector('.bdsh:has-text("Pipeline fixes")', { timeout: 5000 }).catch(() => {
+        throw new Error('the Fixes tab shows no "Pipeline fixes" group after a pipeline fix was logged');
+      });
+    } },
+    { name: 'fix-rerun-pipeline', hash: review, grow: false, act: async page => {
+      await reviewReady(page, pr);
+      await ensurePipelineLogged(page);
+      const preview = page.waitForRequest(r => r.url().includes('/rerun/preview'), { timeout: 30000 });
+      await ensureDone(page);
+      await page.locator('button[data-review-done]').click();
+      await page.waitForSelector('.frp [data-suggested-pipeline] pre.dfb', { timeout: 10000 }).catch(() => {
+        throw new Error('the rerun panel shows no suggested pipeline diff');
+      });
+      const body = JSON.parse((await preview).postData() ?? '{}');
+      if (body.mode !== 'reforge' || typeof body.pipelineDir !== 'string' || body.snapshot !== undefined) {
+        throw new Error(`the preview is not a Reforge with the suggested pipeline: ${JSON.stringify(body).slice(0, 300)}`);
+      }
+      if (!await page.locator('.frp button.mode', { hasText: 'Patch' }).isDisabled() || await page.locator('.frp [data-patch-blocked]').count() === 0) {
+        throw new Error('Patch is not off, with its reason, for a pipeline change');
+      }
+      if (await page.locator('.frp button.mode.on', { hasText: 'Reforge' }).count() === 0) {
+        throw new Error('Reforge is not chosen for a pipeline change');
+      }
+      await page.waitForSelector('.frp .pv, .frp table', { timeout: 10000 }).catch(() => undefined);
+    } },
+  ];
+}
+
+/** The buddy has proposed a pipeline fix (its card shows the diff), pending or already answered. */
+async function ensurePipelineCard(page) {
+  await openBuddy(page);
+  await idle(page);
+  if (await page.locator('.bdc:has(pre.dfb)').count() > 0) {
+    return;
+  }
+  await page.locator('.bdi textarea').fill('Both slices touch app.service.ts. Could the pipeline have prevented that? Propose a pipeline fix.');
+  await page.locator('.bdi textarea').press('Enter');
+  await page.waitForSelector('.bdc:has(pre.dfb)', { timeout: WAIT }).catch(() => {
+    throw new Error('the buddy shows no pipeline card with a diff');
+  });
+  await idle(page);
+}
+
+/** The pipeline fix is logged. */
+async function ensurePipelineLogged(page) {
+  await ensurePipelineCard(page);
+  const pending = page.locator('.bdc.pending:has(pre.dfb) button', { hasText: 'Log fix' });
+  if (await pending.count() > 0) {
+    await pending.last().click();
+    await page.waitForSelector('.bdc.logged:has(pre.dfb)', { timeout: 10000 });
+  }
 }
 
 /**

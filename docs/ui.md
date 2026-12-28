@@ -226,6 +226,14 @@ shown. `state/fix-rerun.ts` holds the rules; the panel is `ui/fix-rerun-panel.ts
   which point was suggested.
 - **Mode.** Reforge and Patch side by side, each with one line, and **neither preselected**: nothing
   previews and Launch stays off until one is picked.
+- **Pipeline fixes: Reforge only.** When any PR's list has a pipeline fix, `GET /runs/:id/fixes`
+  carries `suggestedPipeline` (the run's snapshot with every pipeline fix applied, in PR order, in
+  `.limnos/reviews/<run>/suggested-pipeline/`). Then Reforge is chosen and Patch is off ("A pipeline
+  change needs a fresh run from the point"), the form's pipeline source is `folder` with that
+  `pipelineDir` (the preview and the launch use it; the command line says `--pipeline-dir`), the
+  panel shows the suggested pipeline's diff, and the steps the fixes concern count for the default
+  point. A suggested pipeline that couldn't be built shows its `error` and blocks Launch. Without a
+  pipeline fix nothing changes.
 - **Extra context.** Every PR's fix list in one markdown, a section per repo (`GET /runs/:id/fixes`,
   the file `run-fixes.md`), editable. With more than one repo the panel says how many fixes each PR
   brings, and it warns about the PRs whose review isn't finished (their fixes so far are in).

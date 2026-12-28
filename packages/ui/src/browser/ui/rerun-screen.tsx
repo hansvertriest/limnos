@@ -243,13 +243,14 @@ function ExtraContext({ form, draft }: { readonly form: RerunForm; readonly draf
   );
 }
 
-/** 4 · Pipeline: the parent's snapshot, the current files, or another file. */
+/** 4 · Pipeline: the parent's snapshot, the current files, another file, or a folder. */
 function Source({ form, draft, view, pipeline }: { readonly form: RerunForm; readonly draft: RerunDraft; readonly view: RunView; readonly pipeline: Pipeline | undefined }) {
-  const choices: readonly [PipelineSource, string][] = [['snapshot', 'Parent snapshot'], ['current', 'Current files'], ['file', 'Another file']];
+  const choices: readonly [PipelineSource, string][] = [['snapshot', 'Parent snapshot'], ['current', 'Current files'], ['file', 'Another file'], ['folder', 'A folder']];
   const explain: Record<PipelineSource, ComponentChildren> = {
     snapshot: <>Exactly what <span class="mono">{view.run.id}</span> ran: <code>runs/{view.run.id}/pipeline/</code>.</>,
     current: <><code>{pipeline?.sourceFile ?? view.run.pipeline}</code> and its context files as they are on disk now.</>,
     file: <>Validated with the preview; the steps before the point must match the parent's.</>,
+    folder: <>A folder laid out like a snapshot (<code>pipeline.yaml</code> and the files it references), relative to the project root: a review's suggested pipeline is <code>.limnos/reviews/&lt;run&gt;/suggested-pipeline</code>.</>,
   };
   const errors = form.errors.value;
   return (
@@ -263,7 +264,11 @@ function Source({ form, draft, view, pipeline }: { readonly form: RerunForm; rea
         {draft.source === 'file' && (
           <input type="text" value={draft.pipelineFile} placeholder="pipelines/next.yaml" style={{ marginTop: '8px' }} onInput={e => form.set('pipelineFile', (e.target as HTMLInputElement).value)} />
         )}
+        {draft.source === 'folder' && (
+          <input type="text" value={draft.pipelineDir} placeholder=".limnos/reviews/<run>/suggested-pipeline" style={{ marginTop: '8px' }} onInput={e => form.set('pipelineDir', (e.target as HTMLInputElement).value)} />
+        )}
         <FieldError errors={errors} field="pipeline" />
+        <FieldError errors={errors} field="pipelineDir" />
         <FieldError errors={errors} field="snapshot" />
       </div>
     </div>

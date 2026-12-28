@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiFailure } from '../api/ui-api-client';
 import type { RerunBody, RerunPreview, StartedRun } from '../../contract/ui-api-contract';
 import {
-  Debouncer, PATCH_NEEDS_CONTEXT, PREVIEW_DELAY_MS, RerunForm, buildRerunBody, extraContextProblem, initialDraft, pointOf,
+  Debouncer, PATCH_NEEDS_CONTEXT, PREVIEW_DELAY_MS, RerunForm, buildRerunBody, extraContextProblem, initialDraft, pointOf, rerunCommandLine,
 } from './rerun-form';
 import type { RerunGateway } from './rerun-form';
 
@@ -42,6 +42,12 @@ describe('rerun-form request building', () => {
       from: 'plan', mode: 'patch', pipeline: 'pipelines/next.yaml', inputs: { scope: 'docs/s.md' }, to: 'report', contextTexts: ['revoke per device'],
     });
     expect(buildRerunBody({ ...initialDraft('plan'), source: 'current' })).toEqual({ from: 'plan', mode: 'reforge' });
+    expect(buildRerunBody({ ...initialDraft('plan'), source: 'folder', pipelineDir: ' .limnos/reviews/r/suggested-pipeline ' })).toEqual({ from: 'plan', mode: 'reforge', pipelineDir: '.limnos/reviews/r/suggested-pipeline' });
+    expect(buildRerunBody({ ...initialDraft('plan'), source: 'folder' })).toEqual({ from: 'plan', mode: 'reforge' });
+  });
+
+  it('writes a folder source as `--pipeline-dir`', () => {
+    expect(rerunCommandLine('r', { ...initialDraft('plan'), source: 'folder', pipelineDir: '.limnos/reviews/r/suggested-pipeline' })).toBe('r --from plan --pipeline-dir .limnos/reviews/r/suggested-pipeline');
   });
 
   it('turns a node path into the point it reruns from', () => {

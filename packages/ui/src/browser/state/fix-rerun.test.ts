@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { NodeView, RunFixes, RerunBody, RerunPreview, StartedRun } from '../../contract/ui-api-contract';
-import { FixNoteHandoff, FixRerun, defaultPoint, pointChoices, rerunGate } from './fix-rerun';
+import { FixNoteHandoff, FixRerun, PATCH_NEEDS_FRESH_RUN, defaultPoint, pointChoices, rerunGate } from './fix-rerun';
 import type { FixRerunGateway } from './fix-rerun';
 import { PREVIEW_DELAY_MS, initialDraft, rerunCommandLine } from './rerun-form';
 import { reviewFix } from './review-fixtures.test-support';
@@ -91,6 +91,83 @@ describe('fix-rerun point', () => {
   it('offers steps and slices once each, in run order', () => {
     expect(pointChoices(NODES).map(c => c.point)).toEqual(['scope', 'slice', 'build', 'build:01', 'build:02', 'report']);
     expect(pointChoices(NODES)[3]?.label).toBe('build:01 · entity');
+  });
+});
+
+describe('fix-rerun point with pipeline fixes', () => {
+  it('counts the steps a pipeline fix concerns, a stack as its first node', () => {
+    const fixes = [reviewFix('f1', { steps: [step('build/02-api/implement')] })];
+    expect(defaultPoint(NODES, fixes, 'succeeded', ['slice'])).toBe('slice');
+    expect(defaultPoint(NODES, fixes, 'succeeded', ['report'])).toBe('build:02');
+    expect(defaultPoint(NODES, [], 'succeeded', ['build'])).toBe('build');
+  });
+});
+
+const SUGGESTED = { dir: '.limnos/reviews/r1/suggested-pipeline', fixes: 1, steps: ['slice'], diff: '--- a/pipeline.yaml\n+++ b/pipeline.yaml\n@@ -1 +1 @@\n-a\n+b\n' };
+
+function pipelineGateway(error?: string): FakeGateway {
+  const gateway = new FakeGateway();
+  gateway.getRunFixes = () => Promise.resolve({ ...MARKDOWN, suggestedPipeline: { ...SUGGESTED, ...error !== undefined ? { error } : {} } });
+  return gateway;
+}
+
+describe('fix-rerun panel with a pipeline change', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('is Reforge only: Reforge is chosen, Patch refused with the reason, and the rerun runs with the suggested pipeline', async () => {
+    const gateway = pipelineGateway();
+    const panel = new FixRerun(gateway, 'r1', 'backend', 'build:02', undefined, (all, steps) => defaultPoint(NODES, all, 'succeeded', steps));
+    expect(panel.patchBlocked).toBeUndefined();
+    await panel.load();
+    expect(panel.suggestedPipeline).toEqual(SUGGESTED);
+    expect(panel.patchBlocked).toBe(PATCH_NEEDS_FRESH_RUN);
+    expect(panel.point.value).toBe('slice');
+    expect(panel.mode.value).toBe('reforge');
+    panel.chooseMode('patch');
+    expect(panel.mode.value).toBe('reforge');
+    await vi.runAllTimersAsync();
+    const body = { from: 'slice', mode: 'reforge', pipelineDir: SUGGESTED.dir, contextTexts: [MARKDOWN.markdown.trim()] };
+    expect(gateway.asked.at(-1)).toEqual(body);
+    expect(panel.commandLine).toBe(`r1 --from slice --pipeline-dir ${SUGGESTED.dir} --context-file /p/.limnos/reviews/r1/run-fixes.md`);
+    expect(panel.canLaunch).toBe(true);
+    expect(await panel.launch()).toBe('r2');
+    expect(gateway.launched).toEqual([body]);
+  });
+
+  it('moves a form made before the fixes loaded onto the suggested pipeline', async () => {
+    const gateway = pipelineGateway();
+    const panel = new FixRerun(gateway, 'r1', 'backend', 'build:01');
+    panel.chooseMode('patch');
+    await panel.load();
+    await vi.runAllTimersAsync();
+    expect(panel.mode.value).toBe('reforge');
+    expect(gateway.asked.at(-1)).toMatchObject({ mode: 'reforge', pipelineDir: SUGGESTED.dir });
+    expect(gateway.asked.at(-1)?.snapshot).toBeUndefined();
+  });
+
+  it('blocks launch while the suggested pipeline could not be built', async () => {
+    const panel = new FixRerun(pipelineGateway('fix f1 of backend (p) no longer applies: hunk 1'), 'r1', 'backend', 'build:01');
+    await panel.load();
+    await vi.runAllTimersAsync();
+    expect(panel.mode.value).toBe('reforge');
+    expect(panel.canLaunch).toBe(false);
+    expect(await panel.launch()).toBeUndefined();
+  });
+
+  it('changes nothing without a pipeline fix: no mode chosen, Patch allowed, the snapshot', async () => {
+    const panel = new FixRerun(new FakeGateway(), 'r1', 'backend', 'build:01');
+    await panel.load();
+    expect(panel.suggestedPipeline).toBeUndefined();
+    expect(panel.patchBlocked).toBeUndefined();
+    expect(panel.mode.value).toBeNull();
+    panel.chooseMode('patch');
+    expect(panel.mode.value).toBe('patch');
+    expect(panel.form.value?.draft.value.source).toBe('snapshot');
   });
 });
 

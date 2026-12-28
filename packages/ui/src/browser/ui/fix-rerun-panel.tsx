@@ -4,13 +4,15 @@ import { plural } from '../presentation/review-presentation';
 import { api, buddy, fixNotes, router, runView } from '../services';
 import { FixRerun, MODE_HINTS, defaultPoint, pointChoices } from '../state/fix-rerun';
 import { FieldError } from './new-run-screen';
+import { DiffBlock } from './diff-block';
 import { Hammer, Ticked } from './glyph';
 import { Preview } from './rerun-screen';
 
 /**
  * Rerun with fixes: after the review, a rerun of the whole run from the earliest step a fix points
  * at, with every PR's fix list as extra context (a section per PR). Reforge and Patch are an equal choice; nothing
- * previews or launches until one is picked.
+ * previews or launches until one is picked. A fix list with a pipeline change is Reforge only, with the
+ * suggested pipeline: its diff is shown, and an error building it blocks launch.
  */
 export function FixRerunPanel({ runId, repo, onClose }: {
   readonly runId: string;
@@ -22,7 +24,7 @@ export function FixRerunPanel({ runId, repo, onClose }: {
   const status = view?.run.status;
   const choices = pointChoices(nodes);
   const panel = useMemo(
-    () => new FixRerun(api, runId, repo, defaultPoint(nodes, buddy.fixes.value, status) ?? choices[0]?.point ?? '', undefined, all => defaultPoint(runView.state.value?.nodes ?? [], all, runView.state.value?.run.status)),
+    () => new FixRerun(api, runId, repo, defaultPoint(nodes, buddy.fixes.value, status) ?? choices[0]?.point ?? '', undefined, (all, steps) => defaultPoint(runView.state.value?.nodes ?? [], all, runView.state.value?.run.status, steps)),
     [runId, repo],
   );
   useEffect(() => {
@@ -52,6 +54,8 @@ export function FixRerunPanel({ runId, repo, onClose }: {
   const repos = load.kind === 'ready' ? load.fixes.prs : [];
   const withFixes = repos.filter(r => r.fixes.length > 0);
   const unfinished = panel.unfinished;
+  const pipeline = panel.suggestedPipeline;
+  const patchBlocked = panel.patchBlocked;
   const count = load.kind === 'ready' ? plural(fixes.length, 'fix', 'fixes') : 'fixes';
 
   const launch = async (): Promise<void> => {
@@ -65,8 +69,8 @@ export function FixRerunPanel({ runId, repo, onClose }: {
     panel.handOff(fixNotes);
     router.navigate({ screen: 'rerun', runId, from: point, fixes: repo, ...mode !== null ? { mode } : {} });
   };
-  const modeButton = (value: RerunMode, title: string) => (
-    <button class={`mode${mode === value ? ' on' : ''}`} aria-pressed={mode === value} onClick={() => panel.chooseMode(value)}>
+  const modeButton = (value: RerunMode, title: string, blocked?: string) => (
+    <button class={`mode${mode === value ? ' on' : ''}`} aria-pressed={mode === value} disabled={blocked !== undefined} title={blocked} onClick={() => panel.chooseMode(value)}>
       <span class="rad" />
       <span><b>{value === 'patch' && <Hammer />}{title}</b><small>{MODE_HINTS[value]}</small></span>
     </button>
@@ -117,11 +121,30 @@ export function FixRerunPanel({ runId, repo, onClose }: {
             <div>
               <div class="modes">
                 {modeButton('reforge', 'Reforge')}
-                {modeButton('patch', 'Patch')}
+                {modeButton('patch', 'Patch', patchBlocked)}
               </div>
+              {patchBlocked !== undefined && <div class="fnt" data-patch-blocked style={{ fontSize: '11.5px', marginTop: '4px' }}>Reforge only: {patchBlocked.charAt(0).toLowerCase()}{patchBlocked.slice(1)}</div>}
               {errors !== undefined && <FieldError errors={errors} field="mode" />}
             </div>
           </div>
+          {pipeline !== undefined && (
+            <div class="fld" data-suggested-pipeline>
+              <div class="l">Pipeline<small>suggested · {plural(pipeline.fixes, 'pipeline fix', 'pipeline fixes')}</small></div>
+              <div>
+                {pipeline.error !== undefined
+                  ? <div class="strip e" data-pipeline-error><span>✗</span><span>The suggested pipeline couldn't be built, so this rerun can't start: {pipeline.error}. Edit or remove that fix in the review.</span></div>
+                  : (
+                    <>
+                      <div class="fnt" style={{ fontSize: '11.5px', marginBottom: '6px' }}>
+                        The run's pipeline with the pipeline fixes applied, in <span class="mono">{pipeline.dir}</span>. The preview and the rerun use it.
+                      </div>
+                      <DiffBlock diff={pipeline.diff} label="the suggested pipeline" />
+                    </>
+                  )}
+                {errors !== undefined && <FieldError errors={errors} field="pipelineDir" />}
+              </div>
+            </div>
+          )}
           <div class="fld">
             <div class="l">Extra context<small>every PR's fix list · editable</small></div>
             <div>
