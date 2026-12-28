@@ -63,16 +63,16 @@ export const routes = {
   logs: (runId: string, path: string, stream: LogStream) => `${routes.node(runId, path)}/logs/${stream}`,
   context: (runId: string, path: string) => `${routes.node(runId, path)}/context`,
   review: (runId: string) => `${routes.run(runId)}/review`,
-  prReview: (runId: string, repo: string) => `${routes.review(runId)}/${encodeURIComponent(repo)}`,
-  buddy: (runId: string, repo: string) => `${routes.prReview(runId, repo)}/buddy`,
-  buddyEvents: (runId: string, repo: string) => `${routes.buddy(runId, repo)}/events`,
-  buddyStart: (runId: string, repo: string) => `${routes.buddy(runId, repo)}/start`,
-  buddyMessages: (runId: string, repo: string) => `${routes.buddy(runId, repo)}/messages`,
-  buddyStop: (runId: string, repo: string) => `${routes.buddy(runId, repo)}/stop`,
-  buddyFinish: (runId: string, repo: string) => `${routes.buddy(runId, repo)}/finish`,
-  buddyProposal: (runId: string, repo: string, id: string) => `${routes.buddy(runId, repo)}/proposals/${encodeURIComponent(id)}`,
-  buddyFix: (runId: string, repo: string, id: string) => `${routes.buddy(runId, repo)}/fixes/${encodeURIComponent(id)}`,
-  buddyFixesMd: (runId: string, repo: string) => `${routes.buddy(runId, repo)}/fixes.md`,
+  prReview: (runId: string, pr: string) => `${routes.review(runId)}/${encodeURIComponent(pr)}`,
+  buddy: (runId: string, pr: string) => `${routes.prReview(runId, pr)}/buddy`,
+  buddyEvents: (runId: string, pr: string) => `${routes.buddy(runId, pr)}/events`,
+  buddyStart: (runId: string, pr: string) => `${routes.buddy(runId, pr)}/start`,
+  buddyMessages: (runId: string, pr: string) => `${routes.buddy(runId, pr)}/messages`,
+  buddyStop: (runId: string, pr: string) => `${routes.buddy(runId, pr)}/stop`,
+  buddyFinish: (runId: string, pr: string) => `${routes.buddy(runId, pr)}/finish`,
+  buddyProposal: (runId: string, pr: string, id: string) => `${routes.buddy(runId, pr)}/proposals/${encodeURIComponent(id)}`,
+  buddyFix: (runId: string, pr: string, id: string) => `${routes.buddy(runId, pr)}/fixes/${encodeURIComponent(id)}`,
+  buddyFixesMd: (runId: string, pr: string) => `${routes.buddy(runId, pr)}/fixes.md`,
   /** Every PR's fix list of a run, for Rerun with fixes. */
   runFixes: (runId: string) => `${routes.run(runId)}/fixes`,
   speech: () => `${API_PREFIX}/speech`,
@@ -244,13 +244,27 @@ export interface ReviewCheckCounts {
   readonly needsLook: number;
 }
 
+/** The slice whose branch is a PR's head. */
+export interface PrSlice {
+  /** 1-based position in the slice list. */
+  readonly index: number;
+  /** The slice key, e.g. `02-auth-api`. */
+  readonly key: string;
+  readonly id: string;
+  readonly title?: string;
+}
+
 /**
- * One PR of a run: one repo, from the commit the run started at (`baseSha`) to the top of the
- * run's branches in that repo (`headBranch` at `headSha`: the last slice branch, else the run branch).
+ * One PR of a run. In a repo with slice branches, one per slice in stack order: slice n's branch
+ * (`headBranch` at `headSha`) against slice n−1's head (`base` at `baseSha`), the first slice
+ * against the commit the run started at. In a repo without slices, the run's base to the run branch.
  */
 export interface PrSummary {
+  /** Stable within a run: `<repo>` for a repo without slices, `<repo>:<slice index>` for a slice's PR (`api:2`). */
+  readonly id: string;
   readonly repo: string;
-  /** The base branch the run started from, e.g. `main`. */
+  readonly slice?: PrSlice;
+  /** The branch the PR is compared with: the previous slice's branch, else the base branch the run started from (`main`). */
   readonly base: string;
   readonly baseSha: string;
   readonly headBranch: string;
@@ -267,7 +281,7 @@ export interface PrSummary {
   readonly counts?: ReviewCheckCounts;
 }
 
-/** `GET runs/:id/review`: the PRs of a run, one per repo, in the run's repo order. */
+/** `GET runs/:id/review`: the PRs of a run, repo by repo in the run's repo order, slices in stack order. */
 export interface RunReview {
   readonly runId: string;
   readonly runStatus: RunStatus;
@@ -388,7 +402,7 @@ export interface ReviewFile {
   readonly sections?: readonly { readonly name: 'template' | 'style'; readonly hunks: readonly ReviewHunk[] }[];
 }
 
-/** `GET runs/:id/review/:repo`: the full review data of one PR. Files are sorted by path (code point order, as git lists them). */
+/** `GET runs/:id/review/:pr`: the full review data of one PR. Files are sorted by path (code point order, as git lists them). */
 export interface PrReview {
   readonly runId: string;
   readonly runStatus: RunStatus;

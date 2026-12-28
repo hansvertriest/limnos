@@ -180,12 +180,12 @@ function PrTabs({ state }: { readonly state: ReviewState }) {
   return (
     <div class="tabs prts">
       {prs.map(pr => {
-        const load = state.prs[pr.repo];
-        const unviewed = load?.kind === 'ready' && load.review.files.some(file => !isViewed(state, pr.repo, file));
+        const load = state.prs[pr.id];
+        const unviewed = load?.kind === 'ready' && load.review.files.some(file => !isViewed(state, pr.id, file));
         return (
-          <a key={pr.repo} class={`tab prt${state.selection.repo === pr.repo ? ' on' : ''}`} href={router.href(to(state.runId, { repo: pr.repo }))} style={{ textDecoration: 'none' }}>
+          <a key={pr.id} class={`tab prt${state.selection.repo === pr.id ? ' on' : ''}`} href={router.href(to(state.runId, { repo: pr.id }))} style={{ textDecoration: 'none' }}>
             {unviewed && <i class="vdot" title="Files not viewed yet" />}
-            {pr.repo}
+            {pr.id}
             <span class="kd">{prCounts(pr)}</span>
           </a>
         );
@@ -196,7 +196,7 @@ function PrTabs({ state }: { readonly state: ReviewState }) {
 
 function PrBody({ state }: { readonly state: ReviewState }) {
   const repo = state.selection.repo;
-  const summary = state.list?.prs.find(pr => pr.repo === repo);
+  const summary = state.list?.prs.find(pr => pr.id === repo);
   const load = repo === null ? undefined : state.prs[repo];
   if (summary === undefined) {
     return null;
@@ -255,7 +255,7 @@ function NoChanges({ state, summary }: { readonly state: ReviewState; readonly s
 }
 
 function ChangeList({ state, pr, groups }: { readonly state: ReviewState; readonly pr: PrReview; readonly groups: readonly ChangeGroup[] }) {
-  const repo = pr.summary.repo;
+  const repo = pr.summary.id;
   const plain = pr.summary.checks.status !== 'ready';
   const viewed = pr.files.filter(file => isViewed(state, repo, file)).length;
   return (

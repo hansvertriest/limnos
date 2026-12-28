@@ -3,13 +3,13 @@ import type { BuddyView, PrReview, PrSummary, ReviewFile, ReviewFix, ReviewHunk,
 /** Test data: a backend PR made by two slices of a build step. */
 export function summary(overrides: { readonly [K in keyof PrSummary]?: PrSummary[K] | undefined } = {}): PrSummary {
   const base: PrSummary = {
-    repo: 'backend', base: 'main', baseSha: 'b'.repeat(40), headBranch: 'limnos/r/build/02', headSha: 'h'.repeat(40), partial: false,
+    id: 'backend', repo: 'backend', base: 'main', baseSha: 'b'.repeat(40), headBranch: 'limnos/r/build/02', headSha: 'h'.repeat(40), partial: false,
     commits: 2, files: 2, additions: 10, deletions: 4, steps: ['build/01-a/implement', 'build/02-b/implement'],
     checks: { status: 'ready' },
     counts: { symbols: { added: 1, modified: 1, removed: 1 }, brokenReferences: 1, signatureChanges: 0, moduleDependencies: 1, affectedRoutes: 0, untested: 1, needsLook: 2 },
   };
   // `counts: undefined` drops the counts (checks not in yet).
-  return Object.fromEntries(Object.entries({ ...base, ...overrides }).filter(([, value]) => value !== undefined)) as unknown as PrSummary;
+  return Object.fromEntries(Object.entries({ ...base, id: overrides.repo ?? base.id, ...overrides }).filter(([, value]) => value !== undefined)) as unknown as PrSummary;
 }
 
 export function hunk(steps: string[], text = 'x'): ReviewHunk {

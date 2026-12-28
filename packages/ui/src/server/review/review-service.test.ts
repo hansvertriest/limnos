@@ -149,7 +149,7 @@ describe('a NestJS repo', () => {
     expect(list?.partial).toBe(false);
     expect(list?.prs).toHaveLength(1);
     const pr = list?.prs[0];
-    expect(pr).toMatchObject({ repo: 'a', base: 'main', headBranch: `limnos/${runId}/run`, commits: 2, files: 2, steps: ['build', 'polish'] });
+    expect(pr).toMatchObject({ id: 'a', repo: 'a', base: 'main', headBranch: `limnos/${runId}/run`, commits: 2, files: 2, steps: ['build', 'polish'] });
     expect(pr?.checks.status).toBe('indexing');
     expect(pr?.counts).toBeUndefined();
   });
@@ -271,7 +271,7 @@ steps:
         run: implement {{slice.id}}
 `;
 
-  it('reviews up to the top slice branch and names each sub-step with its slice title', async () => {
+  it('makes one PR per slice: PR 2 holds only slice 2\'s changes, against slice 1\'s head', async () => {
     await seedRepo(project, { 'app.txt': 'one\n' });
     await setUp(new ScriptedExecutor(
       {
@@ -289,18 +289,26 @@ steps:
     }
     const run = await started.handle.done;
     expect(run.status).toBe('succeeded');
-    const review = await reviews.review(run.id, 'a');
-    expect(review?.summary).toMatchObject({ headBranch: `limnos/${run.id}/02-api`, commits: 3, files: 3, checks: { status: 'unsupported' } });
-    expect(review?.steps.map(step => [step.path, step.label, step.sliceTitle])).toEqual([
-      ['prepare', 'prepare', undefined],
-      ['build/01-model/implement', 'build:01/implement', 'Data model'],
-      ['build/02-api/implement', 'build:02/implement', 'API'],
+
+    const list = await reviews.list(run.id);
+    expect(list?.prs.map(pr => [pr.id, pr.slice?.title, pr.base, pr.headBranch, pr.commits, pr.files, pr.steps])).toEqual([
+      ['a:1', 'Data model', 'main', `limnos/${run.id}/01-model`, 2, 2, ['prepare', 'build/01-model/implement']],
+      ['a:2', 'API', `limnos/${run.id}/01-model`, `limnos/${run.id}/02-api`, 1, 1, ['build/02-api/implement']],
     ]);
-    expect(review?.files.map(file => [file.path, file.steps])).toEqual([
-      ['api.txt', ['build/02-api/implement']],
+    const [first, second] = list?.prs ?? [];
+    expect(second?.baseSha).toBe(first?.headSha);
+    expect(second?.slice).toEqual({ index: 2, key: '02-api', id: 'api', title: 'API' });
+
+    const review = await reviews.review(run.id, 'a:2');
+    expect(review?.summary).toMatchObject({ id: 'a:2', repo: 'a', commits: 1, files: 1, checks: { status: 'unsupported' } });
+    expect(review?.steps.map(step => [step.path, step.label, step.sliceTitle])).toEqual([['build/02-api/implement', 'build:02/implement', 'API']]);
+    expect(review?.files.map(file => [file.path, file.steps])).toEqual([['api.txt', ['build/02-api/implement']]]);
+    expect((await reviews.review(run.id, 'a:1'))?.files.map(file => [file.path, file.steps])).toEqual([
       ['model.txt', ['build/01-model/implement']],
       ['prepare.txt', ['prepare']],
     ]);
+    // The repo as a whole is no PR of a stacked run.
+    expect(await reviews.review(run.id, 'a')).toBeUndefined();
   });
 });
 

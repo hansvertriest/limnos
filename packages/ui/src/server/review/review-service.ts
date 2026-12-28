@@ -1,8 +1,8 @@
 /**
  * @mechanic pr-review
- * @responsibility Turn a run's repos into reviewable PRs: per repo the commits from the run's base to the top of its branches, each change tied to the node that made it, with dyffle's symbols and checks when the project supports them.
- * @hides Choosing the PR head from the run's refs (the last slice branch, else the run branch), reading git (log, diff, blame), attributing commits and lines to nodes, the background dyffle analysis and its on-disk cache, keeping built reviews in memory by run, repo, head, run and node state and checks status, and the plain-diff fallback for unsupported projects or a failed analysis.
- * @interface list(run id) → run review (a summary per repo) | undefined; review(run id, repo) → PR review | undefined. Both answer at once: checks still indexing are reported as such, with the plain diff.
+ * @responsibility Turn a run's repos into reviewable PRs, one per slice of a stack (slice n's branch against slice n−1's head, the first against the run's base) or one per repo without slices, each change tied to the node that made it, with dyffle's symbols and checks when the project supports them.
+ * @hides Choosing each PR's base and head from the run's refs (slice branches in key order, else the run branch), the PR ids (`<repo>`, `<repo>:<slice index>`), reading git (log, diff, blame), attributing commits and lines to nodes, the background dyffle analysis and its on-disk cache, keeping built reviews in memory by run, repo, head, run and node state and checks status, and the plain-diff fallback for unsupported projects or a failed analysis.
+ * @interface list(run id) → run review (a summary per PR) | undefined; prs(run id) / pr(run id, PR id) → the resolved PRs; review(run id, PR id) → PR review | undefined. Both answer at once: checks still indexing are reported as such, with the plain diff.
  * @dependsOn engine-api, ui-api-contract
  * @rejected Reading `runs/` for the branch state: the engine's getRun and getRefs give it (r20). Running dyffle on the run's worktree: a running step changes it; temp worktrees at the commits are stable.
  */
@@ -27,13 +27,20 @@ const KEEP_GIT_DATA = 16;
 /** How many built PR reviews stay in memory: a buddy turn and a Log fix reuse the review they see. */
 const KEEP_REVIEWS = 8;
 
-/** One repo of a run, resolved to a PR. */
-interface Pr {
+/** One PR of a run: a repo's slice branch against the slice before it, or a repo's whole run. */
+export interface Pr {
+  /** `<repo>` for a repo without slice branches, `<repo>:<slice index>` for a slice's PR. */
+  readonly id: string;
   readonly run: Run;
   readonly nodes: readonly StepRun[];
   readonly binding: RepoBinding;
+  /** What the PR is compared with: the previous slice's branch, else the run's base. */
+  readonly baseBranch: string;
+  readonly baseSha: string;
   readonly headBranch: string;
   readonly headSha: string;
+  /** The slice whose branch is the head (`02-auth-api` → index 2, id `auth-api`). */
+  readonly slice?: { readonly key: string; readonly index: number; readonly id: string };
   readonly git: GitReader;
 }
 
@@ -64,27 +71,42 @@ export class ReviewService {
     const refs = await this.engine.getRefs(runId);
     const prs: PrSummary[] = [];
     for (const binding of Object.values(details.run.repos)) {
-      const pr = this.pr(details.run, details.steps, binding, refs?.[binding.name]);
-      const data = await this.data(pr);
-      const attribution = new StepAttribution(binding.name, pr.nodes, data.commits);
-      const checks = await this.checks(pr, data);
-      const counts = checks.status === 'ready' ? await this.counts(pr) : undefined;
-      prs.push(this.summary(pr, data, attribution, checks, counts));
+      for (const pr of this.prsOf(details.run, details.steps, binding, refs?.[binding.name])) {
+        const data = await this.data(pr);
+        const attribution = new StepAttribution(binding.name, pr.nodes, data.commits);
+        const checks = await this.checks(pr, data);
+        const counts = checks.status === 'ready' ? await this.counts(pr) : undefined;
+        prs.push(await this.summary(pr, data, attribution, checks, counts));
+      }
     }
     return { runId, runStatus: details.run.status, partial: details.run.status === 'running', prs };
   }
 
-  public async review(runId: string, repo: string): Promise<PrReview | undefined> {
+  /** The PRs of a run in order (repo by repo, slices in stack order); undefined for an unknown run. */
+  public async prs(runId: string): Promise<readonly Pr[] | undefined> {
     const details = await this.engine.getRun(runId);
-    const binding = details?.run.repos[repo];
-    if (details === undefined || binding === undefined) {
+    if (details === undefined) {
       return undefined;
     }
-    const pr = this.pr(details.run, details.steps, binding, await this.engine.getRefs(runId, repo));
+    const refs = await this.engine.getRefs(runId);
+    return Object.values(details.run.repos).flatMap(binding => this.prsOf(details.run, details.steps, binding, refs?.[binding.name]));
+  }
+
+  /** One PR of a run by its id; undefined for an unknown run or PR. */
+  public async pr(runId: string, prId: string): Promise<Pr | undefined> {
+    return (await this.prs(runId))?.find(pr => pr.id === prId);
+  }
+
+  public async review(runId: string, prId: string): Promise<PrReview | undefined> {
+    const pr = await this.pr(runId, prId);
+    if (pr === undefined) {
+      return undefined;
+    }
+    const repo = pr.binding.name;
     const data = await this.data(pr);
     const checks = await this.checks(pr, data);
-    // Everything a built review depends on: the run's state, the head, the checks and the nodes that own commits.
-    const key = [runId, repo, pr.headSha, details.run.status, checks.status, ...pr.nodes.map(n => `${n.path}:${n.status}:${n.commits[repo] ?? ''}`)].join('\0');
+    // Everything a built review depends on: the run's state, the commits, the checks and the nodes that own commits.
+    const key = [runId, prId, pr.baseSha, pr.headSha, pr.run.status, checks.status, ...pr.nodes.map(n => `${n.path}:${n.status}:${n.commits[repo] ?? ''}`)].join('\0');
     let built = this.built.get(key);
     if (built === undefined) {
       built = this.build(pr, data, checks);
@@ -108,7 +130,7 @@ export class ReviewService {
     if (checks.status === 'ready' && data.diff.length > 0 && index === undefined) {
       checks = { status: 'failed', message: 'the dyffle analysis is no longer in the cache' };
     }
-    const lineAttribution = new LineAttribution(pr.git, binding.baseSha, pr.headSha, data.commits, attribution);
+    const lineAttribution = new LineAttribution(pr.git, pr.baseSha, pr.headSha, data.commits, attribution);
     const lines = new Map<string, FileLines>();
     for (const file of data.diff) {
       lines.set(file.path, await lineAttribution.of(file));
@@ -118,7 +140,7 @@ export class ReviewService {
     return {
       runId,
       runStatus: run.status,
-      summary: this.summary(pr, data, attribution, checks, counts),
+      summary: await this.summary(pr, data, attribution, checks, counts),
       steps: await this.steps(pr, data.commits, attribution),
       commits: data.commits.map((commit): ReviewCommit => ({ sha: commit.sha, subject: commit.subject, step: attribution.stepOf(commit.sha) ?? null })),
       files: builder.files(),
@@ -126,23 +148,43 @@ export class ReviewService {
     };
   }
 
-  /** The PR of a repo: the run's base commit to the top of its branches there. */
-  private pr(run: Run, nodes: readonly StepRun[], binding: RepoBinding, refs: RepoRefs | undefined): Pr {
-    // Slices stack in key order, and after a stack each repo stays on its top slice branch.
-    const top = Object.keys(refs?.slices ?? {}).sort().at(-1);
-    const slice = top === undefined ? undefined : refs?.slices[top];
-    const head = slice ?? (refs !== undefined ? { branch: refs.branch, sha: refs.sha } : { branch: binding.branch, sha: binding.baseSha });
+  /**
+   * The PRs of one repo. A repo with slice branches has one per slice, in stack order: slice n's
+   * branch against slice n−1's head, the first one against the run's base. After a stack the repo
+   * stays on its top slice branch, so later steps' commits are in the last PR. A repo without slice
+   * branches has one PR: the run's base to the run branch.
+   */
+  private prsOf(run: Run, nodes: readonly StepRun[], binding: RepoBinding, refs: RepoRefs | undefined): Pr[] {
     // The source repo shares its objects and branches with the run's worktree; it is never changed.
-    return { run, nodes, binding, headBranch: head.branch, headSha: head.sha, git: this.gitFor(binding.path) };
+    const git = this.gitFor(binding.path);
+    const common = { run, nodes, binding, git };
+    const keys = Object.keys(refs?.slices ?? {}).sort();
+    if (refs === undefined || keys.length === 0) {
+      const head = refs !== undefined ? { branch: refs.branch, sha: refs.sha } : { branch: binding.branch, sha: binding.baseSha };
+      return [{ ...common, id: binding.name, baseBranch: binding.base, baseSha: binding.baseSha, headBranch: head.branch, headSha: head.sha }];
+    }
+    let base = { branch: binding.base, sha: binding.baseSha };
+    const prs: Pr[] = [];
+    for (const key of keys) {
+      const head = refs.slices[key];
+      const parsed = /^(\d+)-(.+)$/.exec(key);
+      if (head === undefined || parsed === null) {
+        continue;
+      }
+      const index = Number(parsed[1]);
+      prs.push({ ...common, id: `${binding.name}:${index}`, baseBranch: base.branch, baseSha: base.sha, headBranch: head.branch, headSha: head.sha, slice: { key, index, id: parsed[2] ?? '' } });
+      base = head;
+    }
+    return prs;
   }
 
   private data(pr: Pr): Promise<GitData> {
-    const key = `${pr.binding.path}\0${pr.binding.baseSha}\0${pr.headSha}`;
+    const key = `${pr.binding.path}\0${pr.baseSha}\0${pr.headSha}`;
     let data = this.gitData.get(key);
     if (data === undefined) {
       data = (async () => ({
-        commits: await pr.git.commits(pr.binding.baseSha, pr.headSha),
-        diff: parseUnifiedDiff(await pr.git.diff(pr.binding.baseSha, pr.headSha)),
+        commits: await pr.git.commits(pr.baseSha, pr.headSha),
+        diff: parseUnifiedDiff(await pr.git.diff(pr.baseSha, pr.headSha)),
       }))();
       // A failed read is not kept, so the next request tries again.
       data.catch(() => this.gitData.delete(key));
@@ -176,15 +218,18 @@ export class ReviewService {
   }
 
   private request(pr: Pr): { repoDir: string; nodeModulesFrom: string[]; base: string; head: string } {
-    return { repoDir: pr.binding.path, nodeModulesFrom: [pr.binding.worktree, pr.binding.path], base: pr.binding.baseSha, head: pr.headSha };
+    return { repoDir: pr.binding.path, nodeModulesFrom: [pr.binding.worktree, pr.binding.path], base: pr.baseSha, head: pr.headSha };
   }
 
-  private summary(pr: Pr, data: GitData, attribution: StepAttribution, checks: ReviewChecks, counts: PrSummary['counts']): PrSummary {
+  private async summary(pr: Pr, data: GitData, attribution: StepAttribution, checks: ReviewChecks, counts: PrSummary['counts']): Promise<PrSummary> {
     const steps = new Set(data.commits.map(commit => attribution.stepOf(commit.sha)).filter(step => step !== undefined));
+    const title = pr.slice !== undefined ? await this.sliceTitleOf(pr.run.id, pr.nodes, pr.slice.key) : undefined;
     return {
+      id: pr.id,
       repo: pr.binding.name,
-      base: pr.binding.base,
-      baseSha: pr.binding.baseSha,
+      ...pr.slice !== undefined ? { slice: { index: pr.slice.index, key: pr.slice.key, id: pr.slice.id, ...title !== undefined ? { title } : {} } } : {},
+      base: pr.baseBranch,
+      baseSha: pr.baseSha,
       headBranch: pr.headBranch,
       headSha: pr.headSha,
       partial: pr.run.status === 'running',
@@ -223,6 +268,12 @@ export class ReviewService {
       });
     }
     return steps;
+  }
+
+  /** The title of the slice with this key, through one of its sub-steps. */
+  private async sliceTitleOf(runId: string, nodes: readonly StepRun[], key: string): Promise<string | undefined> {
+    const node = nodes.find(candidate => candidate.path.split('/')[1] === key);
+    return node === undefined ? undefined : this.sliceTitle(runId, node.path);
   }
 
   /**

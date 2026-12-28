@@ -80,13 +80,13 @@ export class ReviewReducer {
   }
 
   private list(state: ReviewState, review: RunReview): ReviewState {
-    const repos = review.prs.map(pr => pr.repo);
+    const repos = review.prs.map(pr => pr.id);
     const current = state.selection.repo;
     if (current !== null && repos.includes(current)) {
       return { ...state, list: review, listError: null };
     }
     // No repo picked, or one the run doesn't have: the first PR with changes, else the first.
-    const repo = review.prs.find(pr => pr.files > 0)?.repo ?? repos[0] ?? null;
+    const repo = review.prs.find(pr => pr.files > 0)?.id ?? repos[0] ?? null;
     // A file or symbol the URL named without a repo stays; one under an unknown repo doesn't.
     const selection = current === null ? { ...state.selection, repo } : { repo, file: null, symbol: null, line: null };
     return { ...state, list: review, listError: null, selection };
@@ -135,7 +135,7 @@ export function isViewed(state: ReviewState, repo: string, file: ReviewFile): bo
 
 /** Viewed and total files of a loaded PR. */
 export function viewedCount(state: ReviewState, review: PrReview): { readonly viewed: number; readonly total: number } {
-  return { viewed: review.files.filter(file => isViewed(state, review.summary.repo, file)).length, total: review.files.length };
+  return { viewed: review.files.filter(file => isViewed(state, review.summary.id, file)).length, total: review.files.length };
 }
 
 /** The selected PR's review, once loaded. */
@@ -149,7 +149,7 @@ export function selectedPr(state: ReviewState): PrReview | undefined {
 export function reviewContext(state: ReviewState): ReviewContext {
   const { repo, line } = state.selection;
   const pr = selectedPr(state);
-  const summary = pr?.summary ?? state.list?.prs.find(p => p.repo === repo);
+  const summary = pr?.summary ?? state.list?.prs.find(p => p.id === repo);
   const file = pr?.files.find(f => f.path === state.selection.file);
   const symbol = file?.symbols.find(s => s.id === state.selection.symbol);
   const paths = symbol?.steps ?? file?.steps ?? [];

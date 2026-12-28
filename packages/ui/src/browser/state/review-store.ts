@@ -153,7 +153,7 @@ export class ReviewStore {
   private async loadSelectedPr(generation: number): Promise<void> {
     const state = this.current.value;
     const repo = state?.selection.repo;
-    const summary = state?.list?.prs.find(pr => pr.repo === repo);
+    const summary = state?.list?.prs.find(pr => pr.id === repo);
     if (state === null || repo === null || repo === undefined || summary === undefined || !prIsStale(state.prs[repo], summary)) {
       return;
     }
