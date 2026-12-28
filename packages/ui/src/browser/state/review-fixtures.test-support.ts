@@ -65,12 +65,12 @@ export function runReview(prs: PrSummary[] = [summary()], overrides: Partial<Run
 
 /** Test data: an idle buddy of the backend PR with no entries. */
 export function buddyView(overrides: Partial<BuddyView> = {}): BuddyView {
-  return { runId: 'r', repo: 'backend', status: 'idle', entries: [], fixes: [], done: false, ...overrides };
+  return { runId: 'r', pr: 'backend', repo: 'backend', title: 'backend', status: 'idle', entries: [], fixes: [], done: false, ...overrides };
 }
 
 export function reviewFix(id: string, overrides: Partial<ReviewFix> = {}): ReviewFix {
   return {
-    id, repo: 'backend', file: 'src/orders/orders.service.ts', problem: 'Rounds twice', fix: 'Round once', priority: 'must',
+    id, pr: 'backend', repo: 'backend', file: 'src/orders/orders.service.ts', problem: 'Rounds twice', fix: 'Round once', priority: 'must',
     steps: [{ path: 'build/01-a/implement', label: 'build:01/implement' }], createdAt: '2026-12-28T10:00:00Z', updatedAt: '2026-12-28T10:00:00Z',
     ...overrides,
   };

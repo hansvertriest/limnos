@@ -49,7 +49,7 @@ export function FixRerunPanel({ runId, repo, onClose }: {
   const load = panel.fixes.value;
   const suggested = panel.suggested;
   const fixes = panel.allFixes;
-  const repos = load.kind === 'ready' ? load.fixes.repos : [];
+  const repos = load.kind === 'ready' ? load.fixes.prs : [];
   const withFixes = repos.filter(r => r.fixes.length > 0);
   const unfinished = panel.unfinished;
   const count = load.kind === 'ready' ? plural(fixes.length, 'fix', 'fixes') : 'fixes';

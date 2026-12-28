@@ -6,6 +6,13 @@ import type { FixLocator } from './fix-list.js';
 
 export type BuddyListener = (frame: BuddyFrame) => void;
 
+/** The PR a buddy reviews, as it is named now: its id, repo and title (they change when the repo's first slice branch appears). */
+export interface BuddyPrName {
+  readonly id: string;
+  readonly repo: string;
+  readonly title: string;
+}
+
 /**
  * One PR's buddy: its conversation, fix list and live state, and who listens (Observer). Every
  * change is saved and sent to the listeners as a frame; the reply streaming in is a draft entry
@@ -28,19 +35,44 @@ export class BuddySession {
   /** The running turn's abort, while one runs. */
   public turn: AbortController | undefined;
 
+  /** `key`: the PR's stable key, what its log is stored under; `name`: how the PR is named now. */
   constructor(
     public readonly runId: string,
-    public readonly repo: string,
+    public readonly key: string,
+    private name: BuddyPrName,
     saved: SavedBuddyLog,
     private readonly store: BuddyLogStore,
     private readonly clock: () => Date,
   ) {
     this.entries = [...saved.conversation.entries];
     this.sessionId = saved.conversation.sessionId;
-    this.list = new FixList(repo, saved.fixes.fixes, Math.max(saved.fixes.nextFix, 1));
+    this.list = new FixList({ pr: name.id, repo: name.repo }, saved.fixes.fixes, Math.max(saved.fixes.nextFix, 1));
     this.doneAt = saved.fixes.done ? saved.fixes.doneAt ?? '' : undefined;
     this.nextEntry = nextNumber(this.entries.filter(e => e.kind !== 'proposal').map(e => e.id), 'e');
     this.nextProposal = nextNumber(this.entries.filter(e => e.kind === 'proposal').map(e => e.id), 'p');
+  }
+
+  /** The PR's id now. */
+  public get pr(): string {
+    return this.name.id;
+  }
+
+  public get repo(): string {
+    return this.name.repo;
+  }
+
+  public get title(): string {
+    return this.name.title;
+  }
+
+  /** Follows the PR's name: a repo's first PR is `<repo>` until its slice branch exists, then `<repo>:<n>`. Its fixes are stamped with the new id. */
+  public rename(name: BuddyPrName): void {
+    if (name.id === this.name.id && name.repo === this.name.repo && name.title === this.name.title) {
+      return;
+    }
+    this.name = name;
+    this.list = new FixList({ pr: name.id, repo: name.repo }, this.list.fixes, this.list.next);
+    this.saveFixes();
   }
 
   public get busy(): boolean {
@@ -67,7 +99,9 @@ export class BuddySession {
     const draft = this.draft;
     return {
       runId: this.runId,
-      repo: this.repo,
+      pr: this.name.id,
+      repo: this.name.repo,
+      title: this.name.title,
       status: this.statusValue,
       ...this.errorValue !== undefined ? { error: this.errorValue } : {},
       entries: draft !== undefined ? [...this.entries, { kind: 'buddy', id: draft.id, at: this.now(), text: draft.text }] : [...this.entries],
@@ -228,7 +262,7 @@ export class BuddySession {
   /** Saves the conversation (the fixes are saved as they change). */
   public saveConversation(): Promise<void> {
     const conversation = { ...this.sessionId !== undefined ? { sessionId: this.sessionId } : {}, entries: [...this.entries] };
-    return this.enqueue(() => this.store.saveConversation(this.runId, this.repo, conversation));
+    return this.enqueue(() => this.store.saveConversation(this.runId, this.key, conversation));
   }
 
   /** Waits for every save so far. */
@@ -250,7 +284,8 @@ export class BuddySession {
 
   private saveFixes(): void {
     const fixes = { fixes: this.list.fixes, done: this.done, ...this.doneAt !== undefined ? { doneAt: this.doneAt } : {}, nextFix: this.list.next };
-    void this.enqueue(() => this.store.saveFixes(this.runId, this.repo, fixes));
+    const owner = { pr: this.name.id, repo: this.name.repo, title: this.name.title };
+    void this.enqueue(() => this.store.saveFixes(this.runId, this.key, fixes, owner));
   }
 
   private push(entry: BuddyEntry): void {
@@ -274,7 +309,7 @@ export class BuddySession {
   /** Saves run one after another, so an older write never lands after a newer one. A failed save only loses that save. */
   private enqueue(save: () => Promise<void>): Promise<void> {
     this.saving = this.saving.then(save).catch((error: unknown) => {
-      console.error(`limnos: could not save the review buddy of ${this.runId}/${this.repo}: ${error instanceof Error ? error.message : String(error)}`);
+      console.error(`limnos: could not save the review buddy of ${this.runId}/${this.key}: ${error instanceof Error ? error.message : String(error)}`);
     });
     return this.saving;
   }

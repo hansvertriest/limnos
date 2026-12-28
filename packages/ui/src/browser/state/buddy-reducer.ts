@@ -51,7 +51,7 @@ function applyFrame(view: BuddyView | null, frame: BuddyFrame, state: BuddyState
   if (frame.type === 'snapshot') {
     return frame.view;
   }
-  const current = view ?? { runId: state.runId, repo: state.repo, status: 'idle', entries: [], fixes: [], done: false };
+  const current: BuddyView = view ?? { runId: state.runId, pr: state.repo, repo: state.repo, title: state.repo, status: 'idle', entries: [], fixes: [], done: false };
   switch (frame.type) {
     case 'entry':
       return { ...current, entries: upsert(current.entries, frame.entry) };

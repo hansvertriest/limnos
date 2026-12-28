@@ -26,9 +26,9 @@ const MARKDOWN: RunFixes = {
   runId: 'r1',
   markdown: '# Fixes: run r1\n\n## Repo backend\n',
   file: '/p/.limnos/reviews/r1/run-fixes.md',
-  repos: [
-    { repo: 'backend', fixes: [reviewFix('f1', { steps: [step('build/02-api/implement')] })], done: true, started: true },
-    { repo: 'frontend', fixes: [reviewFix('f1', { steps: [step('build/01-entity/implement')] })], done: false, started: true },
+  prs: [
+    { pr: 'backend', repo: 'backend', title: 'backend', fixes: [reviewFix('f1', { steps: [step('build/02-api/implement')] })], done: true, started: true },
+    { pr: 'frontend', repo: 'frontend', title: 'frontend', fixes: [reviewFix('f1', { steps: [step('build/01-entity/implement')] })], done: false, started: true },
   ],
 };
 

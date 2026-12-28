@@ -218,7 +218,7 @@ export class ReviewService {
   }
 
   /** How a PR is named: `a · 2. API` for a slice's PR, else the repo. */
-  private async title(pr: Pr): Promise<string> {
+  public async title(pr: Pr): Promise<string> {
     if (pr.slice === undefined) {
       return pr.binding.name;
     }

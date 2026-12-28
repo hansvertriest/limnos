@@ -27,8 +27,8 @@ class Checkouts implements CodeCheckouts {
 function source(review: PrReview = prReview()): BuddyPrSource {
   return {
     review: (runId, repo) => Promise.resolve(runId === 'r' && (repo === 'backend' || repo === 'frontend') ? review : undefined),
-    repoDir: (runId, repo) => Promise.resolve(runId === 'r' && (repo === 'backend' || repo === 'frontend') ? `/src/${repo}` : undefined),
-    repos: runId => Promise.resolve(runId === 'r' ? ['backend', 'frontend'] : undefined),
+    pr: (runId, id) => Promise.resolve(runId === 'r' && (id === 'backend' || id === 'frontend') ? { id, key: id, repo: id, repoDir: `/src/${id}`, title: id } : undefined),
+    prs: runId => Promise.resolve(runId === 'r' ? ['backend', 'frontend'] : undefined),
   };
 }
 
@@ -211,7 +211,7 @@ describe('ReviewBuddy', () => {
     expect(agent.turns[1]?.prompt).toContain('The user pressed Finish review');
   });
 
-  it('gathers every PR\'s fix list of the run, a section per repo, and says which reviews are not finished', async () => {
+  it('gathers every PR\'s fix list of the run, a section per PR, and says which reviews are not finished', async () => {
     const { buddy } = setup(proposing, proposing);
     await buddy.send('r', 'backend', 'Anything?', undefined);
     await buddy.idle('r', 'backend');
@@ -221,12 +221,12 @@ describe('ReviewBuddy', () => {
     await buddy.idle('r', 'frontend');
     await buddy.decide('r', 'frontend', 'p1', 'log');
     const all = await buddy.runFixes('r');
-    expect(all?.repos.map(r => [r.repo, r.fixes.length, r.done, r.started])).toEqual([['backend', 1, true, true], ['frontend', 1, false, true]]);
+    expect(all?.prs.map(r => [r.pr, r.repo, r.fixes.length, r.done, r.started])).toEqual([['backend', 'backend', 1, true, true], ['frontend', 'frontend', 1, false, true]]);
     expect(all?.markdown).toContain('# Fixes: run r');
-    expect(all?.markdown).toContain('2 fixes from the review of 2 repos.');
+    expect(all?.markdown).toContain('2 fixes from the review of 2 PRs.');
     expect(all?.markdown).toContain('Not finished yet: the review of frontend.');
-    expect(all?.markdown).toContain('## Repo backend\n\n### Must fix\n\n#### 1. `src/orders/orders.service.ts` · `OrdersService.create`');
-    expect(all?.markdown).toContain('## Repo frontend');
+    expect(all?.markdown).toContain('## PR backend\n\n### Must fix\n\n#### 1. `src/orders/orders.service.ts` · `OrdersService.create`');
+    expect(all?.markdown).toContain('## PR frontend');
     expect(await buddy.runFixes('nope')).toBeUndefined();
   });
 
@@ -331,5 +331,30 @@ describe('ReviewBuddy', () => {
     await buddy.send('r', 'backend', 'Look', undefined);
     await buddy.close();
     expect(checkouts.closed).toBe(true);
+  });
+
+  it('keeps a PR\'s buddy when its id changes from `<repo>` to `<repo>:<n>` (its first slice branch), under its key', async () => {
+    let sliced = false;
+    const named = (): { id: string; key: string; repo: string; repoDir: string; title: string } => sliced
+      ? { id: 'backend:1', key: 'backend', repo: 'backend', repoDir: '/src/backend', title: 'backend · 1. Model' }
+      : { id: 'backend', key: 'backend', repo: 'backend', repoDir: '/src/backend', title: 'backend' };
+    const store = new MemoryBuddyLogStore();
+    const buddy = new ReviewBuddy({
+      review: () => Promise.resolve(prReview()),
+      pr: (_runId, id) => Promise.resolve(id === 'backend' || (sliced && id === 'backend:1') ? named() : undefined),
+      prs: () => Promise.resolve([named().id]),
+    }, new FakeBuddyAgent(proposing), store, new Checkouts());
+    await buddy.send('r', 'backend', 'Anything?', undefined);
+    await buddy.idle('r', 'backend');
+    await buddy.decide('r', 'backend', 'p1', 'log');
+    sliced = true;
+    const view = await buddy.view('r', 'backend:1');
+    expect(view).toMatchObject({ pr: 'backend:1', repo: 'backend', title: 'backend · 1. Model' });
+    expect(view?.fixes.map(f => [f.id, f.pr, f.repo])).toEqual([['f1', 'backend:1', 'backend']]);
+    expect((await buddy.view('r', 'backend'))?.pr).toBe('backend:1');
+    await buddy.idle('r', 'backend:1');
+    expect([...store.logs.keys()]).toEqual(['r/backend']);
+    expect(store.logs.get('r/backend')?.fixes.fixes[0]?.pr).toBe('backend:1');
+    expect((await buddy.runFixes('r'))?.markdown).toContain('## PR backend · 1. Model');
   });
 });

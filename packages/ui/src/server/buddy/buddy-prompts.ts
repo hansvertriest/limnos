@@ -80,7 +80,7 @@ export class BuddyPrompts {
   public digest(review: PrReview): string {
     const s = review.summary;
     const lines = [
-      `## The PR: repo ${s.repo}, run ${review.runId}`,
+      `## The PR: repo ${s.repo}${s.slice !== undefined ? `, slice ${s.slice.index} "${s.slice.title ?? s.slice.id}" of a stack` : ''}, run ${review.runId}`,
       `${s.base} (${short(s.baseSha)}) → ${s.headBranch} (${short(s.headSha)}): ${s.commits} commits, ${s.files} files, +${s.additions} −${s.deletions}.${s.partial ? ' The run is still going: this is what is committed so far.' : ''}`,
       `dyffle checks: ${s.checks.status}${s.checks.message !== undefined ? ` (${s.checks.message})` : ''}.`,
       '',

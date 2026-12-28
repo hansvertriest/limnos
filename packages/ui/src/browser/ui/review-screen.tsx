@@ -131,7 +131,7 @@ function RerunWithFixes({ runId }: { readonly runId: string }) {
     let live = true;
     api.getRunFixes(runId).then(all => {
       if (live) {
-        setRunCount(all.repos.reduce((sum, r) => sum + r.fixes.length, 0));
+        setRunCount(all.prs.reduce((sum, r) => sum + r.fixes.length, 0));
       }
     }, () => undefined);
     return () => {

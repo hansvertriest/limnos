@@ -1,8 +1,8 @@
 /**
  * @mechanic review-buddy
- * @responsibility Run the Review Buddy of one PR (run + repo): its conversation and agreed fix list, one agent turn at a time, with every change streamed to whoever listens.
- * @hides A Facade over buddy sessions, the agent, the read-only code checkouts and the log store. Hides loading a session once and keeping it, the greeting turn, building each prompt (the PR digest on a session's first turn, then the user's selection, the fix list and what the user decided in the UI since the last turn), the fix tools (propose, log, finish, show a file's diff) and their rules, finishing a review the same way from the button and from the agent, the read-only checkout of the PR head (at a stable path, so a session resumes after a restart), one turn at a time per PR, stopping a turn, saving after every change, and the buddy's wording (BuddyPrompts).
- * @interface view, start, send, stop, decide, finish, updateFix, removeFix, fixesMarkdown, runFixes (every PR's list of a run), subscribe (run id, repo, …) → buddy view | a result, or undefined for an unknown run or repo; idle(run, repo) waits for the running turn; close().
+ * @responsibility Run the Review Buddy of one PR (run + PR id): its conversation and agreed fix list, one agent turn at a time, with every change streamed to whoever listens.
+ * @hides A Facade over buddy sessions, the agent, the read-only code checkouts and the log store. Hides loading a session once and keeping it, the greeting turn, building each prompt (the PR digest on a session's first turn, then the user's selection, the fix list and what the user decided in the UI since the last turn), the fix tools (propose, log, finish, show a file's diff) and their rules, finishing a review the same way from the button and from the agent, the read-only checkout of the PR head (at a stable path, so a session resumes after a restart), keeping each PR's session and log under its stable key while following its id (a repo's first PR is `<repo>` until its slice branch exists, then `<repo>:<n>`), one turn at a time per PR, stopping a turn, saving after every change, and the buddy's wording (BuddyPrompts).
+ * @interface view, start, send, stop, decide, finish, updateFix, removeFix, fixesMarkdown, runFixes (every PR's list of a run, a section per PR), subscribe (run id, PR id, …) → buddy view | a result, or undefined for an unknown run or PR; idle(run, pr) waits for the running turn; close().
  * @dependsOn ui-api-contract, buddy-agent, buddy-log-store, review-fix-list
  * @rejected The buddy offering or starting a rerun: a rerun costs money and is the user's call in the UI, after the review.
  * @invariant Only agreed fixes are in the list: a proposal becomes a fix by the user's Log fix, or by log_fix after the user agreed in words.
@@ -12,17 +12,24 @@ import type { BuddyAgent, BuddyToolset } from './buddy-agent.js';
 import type { BuddyLogStore } from './buddy-log-store.js';
 import { BUDDY_SYSTEM_PROMPT, BuddyPrompts } from './buddy-prompts.js';
 import { BuddySession } from './buddy-session.js';
-import type { BuddyListener } from './buddy-session.js';
+import type { BuddyListener, BuddyPrName } from './buddy-session.js';
 import type { CodeCheckouts } from './code-checkouts.js';
 import { FixListMarkdown, FixLocator, FixRejected } from './fix-list.js';
 
+/** One PR as the buddy needs it: how it is named now, its stable key and its repo's source folder. */
+export interface BuddyPr extends BuddyPrName {
+  /** What its log is stored under: stable for the whole run, while its id may change once. */
+  readonly key: string;
+  readonly repoDir: string;
+}
+
 /** Where a PR's review data and source repo come from (the review service and the engine). */
 export interface BuddyPrSource {
-  review(runId: string, repo: string): Promise<PrReview | undefined>;
-  /** The source repo of a run's repo; undefined for an unknown run or repo. */
-  repoDir(runId: string, repo: string): Promise<string | undefined>;
-  /** The repos of a run, in its order; undefined for an unknown run. */
-  repos(runId: string): Promise<readonly string[] | undefined>;
+  review(runId: string, pr: string): Promise<PrReview | undefined>;
+  /** A PR by its id (or its key); undefined for an unknown run or PR. */
+  pr(runId: string, id: string): Promise<BuddyPr | undefined>;
+  /** The PR ids of a run, in its order; undefined for an unknown run. */
+  prs(runId: string): Promise<readonly string[] | undefined>;
 }
 
 export type SendResult =
@@ -90,7 +97,9 @@ export class ReviewBuddy {
   public async stop(runId: string, repo: string): Promise<BuddyView | undefined> {
     const session = await this.session(runId, repo);
     session?.turn?.abort();
-    await this.running.get(key(runId, repo));
+    if (session !== undefined) {
+      await this.running.get(key(runId, session.key));
+    }
     return session?.view();
   }
 
@@ -117,7 +126,7 @@ export class ReviewBuddy {
     }
     if (session.busy) {
       session.turn?.abort();
-      await this.running.get(key(runId, repo));
+      await this.running.get(key(runId, session.key));
     }
     if (!session.done) {
       this.finishSession(session, this.prompts.finishSummary(session.fixes), 'user');
@@ -145,26 +154,26 @@ export class ReviewBuddy {
       return undefined;
     }
     const view = session.view();
-    const file = this.store.fixesFile?.(runId, repo);
-    return { markdown: this.markdown.render({ runId, repo, fixes: view.fixes, done: view.done }), ...file !== undefined ? { file } : {} };
+    const file = this.store.fixesFile?.(runId, session.key);
+    return { markdown: this.markdown.render({ runId, title: session.title, fixes: view.fixes, done: view.done }), ...file !== undefined ? { file } : {} };
   }
 
-  /** Every PR's fix list of a run, in one markdown (written to `run-fixes.md`): what Rerun with fixes gets. */
+  /** Every PR's fix list of a run, in one markdown with a section per PR (written to `run-fixes.md`): what Rerun with fixes gets. */
   public async runFixes(runId: string): Promise<RunFixes | undefined> {
-    const names = await this.source.repos(runId);
-    if (names === undefined) {
+    const ids = await this.source.prs(runId);
+    if (ids === undefined) {
       return undefined;
     }
-    const repos = [];
-    for (const repo of names) {
-      const session = await this.session(runId, repo);
+    const prs = [];
+    for (const id of ids) {
+      const session = await this.session(runId, id);
       if (session !== undefined) {
-        repos.push({ repo, fixes: session.fixes, done: session.done, started: session.hasStarted });
+        prs.push({ pr: session.pr, repo: session.repo, title: session.title, fixes: session.fixes, done: session.done, started: session.hasStarted });
       }
     }
-    const markdown = this.markdown.renderRun({ runId, repos });
+    const markdown = this.markdown.renderRun({ runId, prs });
     const file = await this.store.saveRunFixes?.(runId, markdown);
-    return { runId, markdown, repos, ...file !== undefined ? { file } : {} };
+    return { runId, markdown, prs, ...file !== undefined ? { file } : {} };
   }
 
   /** Follows a PR's buddy; undefined for an unknown run or repo. */
@@ -177,9 +186,13 @@ export class ReviewBuddy {
   }
 
   /** Waits for the running turn and the saves (tests, shutdown). */
-  public async idle(runId: string, repo: string): Promise<void> {
-    await this.running.get(key(runId, repo));
-    await (await this.sessions.get(key(runId, repo)))?.flushed();
+  public async idle(runId: string, pr: string): Promise<void> {
+    const session = await this.session(runId, pr);
+    if (session === undefined) {
+      return;
+    }
+    await this.running.get(key(runId, session.key));
+    await session.flushed();
   }
 
   /** Stops every turn and waits for them and the saves; the checkouts stay, so the next start resumes in them. */
@@ -195,19 +208,23 @@ export class ReviewBuddy {
     await this.checkouts.close();
   }
 
-  private async session(runId: string, repo: string): Promise<BuddySession | undefined> {
-    const id = key(runId, repo);
-    const known = this.sessions.get(id);
-    if (known !== undefined) {
-      return known;
-    }
-    if (await this.source.repoDir(runId, repo) === undefined) {
+  /** The session of a PR by its id (or key), loaded once and kept under the PR's key; it takes the PR's name as it is now. */
+  private async session(runId: string, pr: string): Promise<BuddySession | undefined> {
+    const found = await this.source.pr(runId, pr);
+    if (found === undefined) {
       return undefined;
     }
-    const loading = this.sessions.get(id) ?? this.store.load(runId, repo).then(saved => new BuddySession(runId, repo, saved, this.store, this.clock));
-    this.sessions.set(id, loading);
-    loading.catch(() => this.sessions.delete(id));
-    return loading;
+    const name: BuddyPrName = { id: found.id, repo: found.repo, title: found.title };
+    const id = key(runId, found.key);
+    let loading = this.sessions.get(id);
+    if (loading === undefined) {
+      loading = this.store.load(runId, found.key).then(saved => new BuddySession(runId, found.key, name, saved, this.store, this.clock));
+      this.sessions.set(id, loading);
+      loading.catch(() => this.sessions.delete(id));
+    }
+    const session = await loading;
+    session.rename(name);
+    return session;
   }
 
   private async change(runId: string, repo: string, apply: (session: BuddySession) => Promise<void>): Promise<ChangeResult | undefined> {
@@ -239,7 +256,7 @@ export class ReviewBuddy {
     const abort = new AbortController();
     session.turn = abort;
     session.setStatus('thinking');
-    const id = key(session.runId, session.repo);
+    const id = key(session.runId, session.key);
     const running = this.runTurn(session, turn, abort).then(async outcome => {
       await session.saveConversation();
       // Free before the status says so, so a message sent on `idle` is never refused as busy.
@@ -257,12 +274,12 @@ export class ReviewBuddy {
       if (this.closed) {
         throw new Error('the server is shutting down');
       }
-      const review = await this.source.review(session.runId, session.repo);
-      const repoDir = await this.source.repoDir(session.runId, session.repo);
-      if (review === undefined || repoDir === undefined) {
-        throw new Error(`the review of ${session.repo} in run ${session.runId} is gone`);
+      const review = await this.source.review(session.runId, session.pr);
+      const pr = await this.source.pr(session.runId, session.pr);
+      if (review === undefined || pr === undefined) {
+        throw new Error(`the review of ${session.title} in run ${session.runId} is gone`);
       }
-      const cwd = await this.checkouts.at(repoDir, review.summary.headSha);
+      const cwd = await this.checkouts.at(pr.repoDir, review.summary.headSha);
       const first = session.sessionId === undefined;
       const prompt = turn.kind === 'greeting'
         ? this.prompts.greeting(review)
@@ -344,6 +361,6 @@ function checkedDraft(draft: FixDraft): FixDraft {
   return draft;
 }
 
-function key(runId: string, repo: string): string {
-  return `${runId}\0${repo}`;
+function key(runId: string, prKey: string): string {
+  return `${runId}\0${prKey}`;
 }

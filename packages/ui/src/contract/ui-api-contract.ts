@@ -461,6 +461,9 @@ export interface FixDraft extends FixLocation {
 export interface ReviewFix extends FixDraft {
   /** `f1`, `f2`, …: stable, never reused within a fix list. */
   readonly id: string;
+  /** The PR it was logged in (its id now, see {@link PrSummary.id}). */
+  readonly pr: string;
+  /** That PR's repo. */
   readonly repo: string;
   /** The nodes that made the code it points at (symbol, else line, else file), in run order. */
   readonly steps: readonly FixStep[];
@@ -513,10 +516,14 @@ export type BuddyEntry =
 /** `thinking`: a turn runs, no text yet; `streaming`: reply text is arriving; `error`: the last turn failed. */
 export type BuddyStatus = 'idle' | 'thinking' | 'streaming' | 'error';
 
-/** `GET runs/:id/review/:repo/buddy`: one PR's buddy conversation and fix list. */
+/** `GET runs/:id/review/:pr/buddy`: one PR's buddy conversation and fix list. */
 export interface BuddyView {
   readonly runId: string;
+  /** The PR's id now; a buddy opened as `<repo>` follows the repo's first PR once it is `<repo>:<n>`. */
+  readonly pr: string;
   readonly repo: string;
+  /** The PR's title: `a · 2. API` for a slice's PR, else the repo. */
+  readonly title: string;
   readonly status: BuddyStatus;
   /** Why the last turn failed, while `error`. */
   readonly error?: string;
@@ -537,8 +544,10 @@ export interface FixesMarkdown {
 }
 
 /** One PR's part of {@link RunFixes}. */
-export interface RunFixesRepo {
+export interface RunFixesPr {
+  readonly pr: string;
   readonly repo: string;
+  readonly title: string;
   readonly fixes: readonly ReviewFix[];
   /** The review of this PR is finished. */
   readonly done: boolean;
@@ -547,12 +556,13 @@ export interface RunFixesRepo {
 }
 
 /**
- * `GET runs/:id/fixes`: the fix lists of every PR of a run, as one markdown with a section per repo
- * (what Rerun with fixes gets as extra context), the path of that file, and each repo's list.
+ * `GET runs/:id/fixes`: the fix lists of every PR of a run, as one markdown with a section per PR
+ * (what Rerun with fixes gets as extra context), the path of that file, and each PR's list, in the
+ * run's PR order.
  */
 export interface RunFixes extends FixesMarkdown {
   readonly runId: string;
-  readonly repos: readonly RunFixesRepo[];
+  readonly prs: readonly RunFixesPr[];
 }
 
 /** `POST …/buddy/messages`. */

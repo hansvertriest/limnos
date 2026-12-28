@@ -2,7 +2,7 @@
  * @mechanic review-fix-list
  * @responsibility Own a PR's fix list: add, edit and remove fixes, tie each fix to the steps that made its code, and render the list as `fixes.md`.
  * @hides Fix ids (`f1`, `f2`, … never reused), trimming and checking a draft, refusing a fix the list already has (same location and problem), finding the steps from the PR review (the symbol's steps, else the hunk around the line, else the file's), clearing location fields, and the markdown wording and order (musts first, then nice to haves, numbered as in the list).
- * @interface FixList.add(draft) / update(id, patch) / remove(id) → the new list; FixListMarkdown.render(list) → markdown; renderRun(the run's lists) → one markdown, a section per repo.
+ * @interface FixList.add(draft) / update(id, patch) / remove(id) → the new list; FixListMarkdown.render(list) → markdown; renderRun(the run's lists) → one markdown, a section per PR with its title.
  * @dependsOn ui-api-contract
  * @rejected The agent naming the step itself: the review data already says which node made each line, and an agent can misread it.
  */
@@ -34,13 +34,24 @@ export class FixLocator {
   }
 }
 
+/** The PR a fix list belongs to: its id now and its repo. */
+export interface FixOwner {
+  readonly pr: string;
+  readonly repo: string;
+}
+
 /** A PR's fix list (immutable: every change answers a new list). */
 export class FixList {
+  public readonly fixes: readonly ReviewFix[];
+
+  /** Every fix is stamped with the owner, so fixes saved under an older PR id (or none) read as this PR's. */
   constructor(
-    public readonly repo: string,
-    public readonly fixes: readonly ReviewFix[],
+    public readonly owner: FixOwner,
+    fixes: readonly ReviewFix[],
     private readonly nextNumber: number = nextAfter(fixes),
-  ) {}
+  ) {
+    this.fixes = fixes.map(fix => fix.pr === owner.pr && fix.repo === owner.repo ? fix : { ...fix, pr: owner.pr, repo: owner.repo });
+  }
 
   public get next(): number {
     return this.nextNumber;
@@ -63,8 +74,8 @@ export class FixList {
   /** Adds a fix; one with the same location and problem as a fix in the list is refused. */
   public add(draft: FixDraft, locator: FixLocator, at: string): { readonly list: FixList; readonly fix: ReviewFix } {
     const clean = this.check(draft);
-    const fix: ReviewFix = { id: `f${this.nextNumber}`, repo: this.repo, ...clean, steps: locator.steps(clean), createdAt: at, updatedAt: at };
-    return { list: new FixList(this.repo, [...this.fixes, fix], this.nextNumber + 1), fix };
+    const fix: ReviewFix = { id: `f${this.nextNumber}`, pr: this.owner.pr, repo: this.owner.repo, ...clean, steps: locator.steps(clean), createdAt: at, updatedAt: at };
+    return { list: new FixList(this.owner, [...this.fixes, fix], this.nextNumber + 1), fix };
   }
 
   public update(id: string, patch: FixPatch, locator: FixLocator, at: string): { readonly list: FixList; readonly fix: ReviewFix } {
@@ -85,20 +96,21 @@ export class FixList {
     const moved = clean.file !== current.file || clean.symbol !== current.symbol || clean.line !== current.line;
     const fix: ReviewFix = {
       id: current.id,
+      pr: current.pr,
       repo: current.repo,
       ...clean,
       steps: moved ? locator.steps(clean) : current.steps,
       createdAt: current.createdAt,
       updatedAt: at,
     };
-    return { list: new FixList(this.repo, this.fixes.map(f => f.id === id ? fix : f), this.nextNumber), fix };
+    return { list: new FixList(this.owner, this.fixes.map(f => f.id === id ? fix : f), this.nextNumber), fix };
   }
 
   public remove(id: string): FixList {
     if (this.find(id) === undefined) {
       throw new FixRejected(`no fix ${id}`);
     }
-    return new FixList(this.repo, this.fixes.filter(fix => fix.id !== id), this.nextNumber);
+    return new FixList(this.owner, this.fixes.filter(fix => fix.id !== id), this.nextNumber);
   }
 
   /** A fix's number as the user sees it: its place in the list, from 1. */
@@ -109,9 +121,10 @@ export class FixList {
 
 /** Renders a fix list as markdown: what a rerun gets as extra context. */
 export class FixListMarkdown {
-  public render(input: { readonly runId: string; readonly repo: string; readonly fixes: readonly ReviewFix[]; readonly done: boolean }): string {
-    const lines = [`# Fixes: ${input.repo} (run ${input.runId})`, ''];
-    lines.push(input.done ? 'The review is finished. Make these fixes in the code of this repo.' : 'The review is still going: this list may grow.', '');
+  /** `title`: the PR's title, `a · 2. API` for a slice's PR, else the repo. */
+  public render(input: { readonly runId: string; readonly title: string; readonly fixes: readonly ReviewFix[]; readonly done: boolean }): string {
+    const lines = [`# Fixes: ${input.title} (run ${input.runId})`, ''];
+    lines.push(input.done ? 'The review is finished. Make these fixes in the code of this PR.' : 'The review is still going: this list may grow.', '');
     if (input.fixes.length === 0) {
       lines.push('No fixes were logged.', '');
       return lines.join('\n');
@@ -120,22 +133,25 @@ export class FixListMarkdown {
     return lines.join('\n');
   }
 
-  /** Every PR's list of a run in one file, a section per repo with fixes; says which reviews aren't finished. */
-  public renderRun(input: { readonly runId: string; readonly repos: readonly { readonly repo: string; readonly fixes: readonly ReviewFix[]; readonly done: boolean }[] }): string {
-    const withFixes = input.repos.filter(r => r.fixes.length > 0);
+  /**
+   * Every PR's list of a run in one file, a section per PR with fixes (its title: the repo and the
+   * slice), in the run's PR order; says which reviews aren't finished.
+   */
+  public renderRun(input: { readonly runId: string; readonly prs: readonly { readonly title: string; readonly fixes: readonly ReviewFix[]; readonly done: boolean }[] }): string {
+    const withFixes = input.prs.filter(r => r.fixes.length > 0);
     const total = withFixes.reduce((sum, r) => sum + r.fixes.length, 0);
     const lines = [`# Fixes: run ${input.runId}`, ''];
     if (total === 0) {
       lines.push('No fixes were logged.', '');
       return lines.join('\n');
     }
-    lines.push(`${count(total, 'fix', 'fixes')} from the review of ${count(withFixes.length, 'repo', 'repos')}. Make each fix in the code of its repo.`, '');
-    const unfinished = input.repos.filter(r => !r.done).map(r => r.repo);
+    lines.push(`${count(total, 'fix', 'fixes')} from the review of ${count(withFixes.length, 'PR', 'PRs')}. Make each fix in the code of its PR: its repo, and for a slice's PR that slice.`, '');
+    const unfinished = input.prs.filter(r => !r.done).map(r => r.title);
     if (unfinished.length > 0) {
       lines.push(`Not finished yet: the review of ${unfinished.join(', ')}.`, '');
     }
-    for (const { repo, fixes } of withFixes) {
-      lines.push(`## Repo ${repo}`, '', ...this.groups(fixes, '###'));
+    for (const { title, fixes } of withFixes) {
+      lines.push(`## PR ${title}`, '', ...this.groups(fixes, '###'));
     }
     return lines.join('\n');
   }

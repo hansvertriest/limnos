@@ -92,8 +92,11 @@ export async function startUiServer(options: UiServerOptions): Promise<UiServer>
   const buddy = new ReviewBuddy(
     {
       review: (runId, pr) => reviews.review(runId, pr),
-      repoDir: async (runId, pr) => (await reviews.pr(runId, pr))?.binding.path,
-      repos: async runId => (await reviews.prs(runId))?.map(pr => pr.id),
+      pr: async (runId, id) => {
+        const pr = await reviews.pr(runId, id);
+        return pr === undefined ? undefined : { id: pr.id, key: pr.key, repo: pr.binding.name, repoDir: pr.binding.path, title: await reviews.title(pr) };
+      },
+      prs: async runId => (await reviews.prs(runId))?.map(pr => pr.id),
     },
     options.buddyAgent ?? new SdkBuddyAgent(),
     new FileBuddyLogStore(join(options.config.projectRoot, REVIEWS_DIR)),

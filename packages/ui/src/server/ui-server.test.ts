@@ -378,7 +378,7 @@ describe('the UI server', () => {
     expect((await call<ApiError>('POST', routes.buddyFinish(runId, 'nope'))).status).toBe(404);
     const all = await call<RunFixes>('GET', routes.runFixes(runId));
     expect(all.status).toBe(200);
-    expect(all.body.repos.map(r => r.repo)).toContain('a');
+    expect(all.body.prs.map(r => r.repo)).toContain('a');
     expect(all.body.file).toBe(join(project.root, '.limnos/reviews', runId, 'run-fixes.md'));
     expect((await call<ApiError>('GET', routes.runFixes('no-such-run'))).status).toBe(404);
     expect((await call<ApiError>('POST', routes.buddyMessages(runId, 'a'), { text: '  ' })).status).toBe(400);

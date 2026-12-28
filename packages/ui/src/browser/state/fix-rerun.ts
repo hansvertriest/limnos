@@ -10,7 +10,7 @@
  */
 import { computed, signal } from '@preact/signals';
 import type { ReadonlySignal, Signal } from '@preact/signals';
-import type { NodeView, ReviewFix, RerunMode, RunFixes, RunFixesRepo, RunStatus } from '../../contract/ui-api-contract';
+import type { NodeView, ReviewFix, RerunMode, RunFixes, RunFixesPr, RunStatus } from '../../contract/ui-api-contract';
 import { RerunForm, initialDraft, pointOf, rerunCommandLine } from './rerun-form';
 import type { Debouncer, RerunGateway } from './rerun-form';
 
@@ -145,13 +145,13 @@ export class FixRerun {
   /** Every PR's logged fixes, once loaded. */
   public get allFixes(): readonly ReviewFix[] {
     const load = this.fixesState.value;
-    return load.kind === 'ready' ? load.fixes.repos.flatMap(r => r.fixes) : [];
+    return load.kind === 'ready' ? load.fixes.prs.flatMap(r => r.fixes) : [];
   }
 
   /** The PRs whose review isn't finished, once loaded: their list may still grow. */
-  public get unfinished(): readonly RunFixesRepo[] {
+  public get unfinished(): readonly RunFixesPr[] {
     const load = this.fixesState.value;
-    return load.kind === 'ready' ? load.fixes.repos.filter(r => !r.done) : [];
+    return load.kind === 'ready' ? load.fixes.prs.filter(r => !r.done) : [];
   }
 
   /** The point suggested for all PRs' fixes; undefined before they load or when no fix knows its step. */
