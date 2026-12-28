@@ -18,7 +18,7 @@ function node(path: string, order: number, overrides: Partial<NodeView> = {}): N
 }
 
 function view(nodes: NodeView[], overrides: Partial<RunView> = {}): RunView {
-  return { run: run(), nodes, refs: null, owned: true, ...overrides };
+  return { run: run(), nodes, refs: null, owned: true, pauseRequested: false, ...overrides };
 }
 
 let seq = 0;
@@ -160,6 +160,30 @@ describe('run-view-store reducer', () => {
     expect(snap.warnings).toEqual([{ message: 'scope changed', path: 'a', changed: ['inputs'] }]);
     expect(snap.lastSeq).toBe(2);
     expect(snap.nodes[0]?.status).toBe('failed');
+  });
+
+  it('toggles a pause request, pauses before the next node, resumes in place, and drops a request when the run ends', () => {
+    seq = 50;
+    const start = reducer.initial(view([node('a', 0, { status: 'running' }), node('b', 1)]), 50);
+    expect(start.pauseRequested).toBe(false);
+    const asked = fold(start, ev({ type: 'PauseRequested' }));
+    expect(asked.pauseRequested).toBe(true);
+    expect(fold(asked, ev({ type: 'PauseCancelled' })).pauseRequested).toBe(false);
+
+    const paused = fold(asked,
+      ev({ type: 'StepFinished', path: 'a', durationMs: 10, outputs: {} }),
+      ev({ type: 'RunPaused', before: 'b', durationMs: 4200 }));
+    expect(paused.pauseRequested).toBe(false);
+    expect(paused.run).toMatchObject({ status: 'paused', pausedBefore: 'b', pausedAt: '2026-12-25T08:00:54.000Z', durationMs: 4200 });
+
+    const resumed = fold(paused, ev({ type: 'RunResumed', before: 'b' }));
+    expect(resumed.run.status).toBe('running');
+    expect(resumed.run.pausedBefore).toBeUndefined();
+    expect(resumed.run.pausedAt).toBeUndefined();
+
+    expect(fold(resumed, ev({ type: 'PauseRequested' }), ev({ type: 'RunFinished', durationMs: 1, costUsd: 0 })).pauseRequested).toBe(false);
+    expect(fold(resumed, ev({ type: 'PauseRequested' }), ev({ type: 'RunFailed', error: 'x', durationMs: 1 })).pauseRequested).toBe(false);
+    expect(reducer.initial(view([], { pauseRequested: true }), 1).pauseRequested).toBe(true);
   });
 
   it('opens a finished run on its failed node, else the last one that succeeded', () => {

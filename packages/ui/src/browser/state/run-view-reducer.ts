@@ -27,6 +27,7 @@ export class RunViewReducer {
       nodes: [],
       refs: view.refs,
       owned: view.owned,
+      pauseRequested: view.pauseRequested,
       warnings: [],
       sliceTitles: {},
       live: {},
@@ -72,6 +73,7 @@ export class RunViewReducer {
       nodes,
       refs: view.refs,
       owned: view.owned,
+      pauseRequested: view.pauseRequested,
       warnings,
       lastSeq: seq > 0 ? seq : state.lastSeq,
       lastEventAt: activity > state.lastEventAt ? activity : state.lastEventAt,
@@ -102,9 +104,19 @@ export class RunViewReducer {
       case 'SliceFailed':
         return next;
       case 'RunFinished':
-        return { ...next, run: { ...next.run, status: 'succeeded', durationMs: event.durationMs, costUsd: event.costUsd, finishedAt: event.time } };
+        return { ...next, pauseRequested: false, run: { ...next.run, status: 'succeeded', durationMs: event.durationMs, costUsd: event.costUsd, finishedAt: event.time } };
       case 'RunFailed':
-        return { ...next, run: { ...next.run, status: 'failed', error: event.error, durationMs: event.durationMs, finishedAt: event.time } };
+        return { ...next, pauseRequested: false, run: { ...next.run, status: 'failed', error: event.error, durationMs: event.durationMs, finishedAt: event.time } };
+      case 'PauseRequested':
+        return { ...next, pauseRequested: true };
+      case 'PauseCancelled':
+        return { ...next, pauseRequested: false };
+      case 'RunPaused':
+        return { ...next, pauseRequested: false, run: { ...next.run, status: 'paused', pausedBefore: event.before, pausedAt: event.time, durationMs: event.durationMs } };
+      case 'RunResumed': {
+        const { pausedBefore: _before, pausedAt: _at, ...run } = next.run;
+        return { ...next, run: { ...run, status: 'running' } };
+      }
       case 'StepStarted': {
         const started = this.updateNode(next, event.path, event.kind, (node): StepRun => {
           const { error: _error, finishedAt: _finished, durationMs: _duration, ...rest } = node;

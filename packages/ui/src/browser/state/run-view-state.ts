@@ -38,6 +38,8 @@ export interface RunViewState {
   readonly nodes: readonly LiveNode[];
   readonly refs: Refs | null;
   readonly owned: boolean;
+  /** A running run that was asked to pause: it pauses after its current step. */
+  readonly pauseRequested: boolean;
   readonly warnings: readonly WarningView[];
   /** Slice titles by slice path (`build/02-auth-api`), from SliceStarted. */
   readonly sliceTitles: Readonly<Record<string, string>>;
