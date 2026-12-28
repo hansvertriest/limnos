@@ -10,6 +10,7 @@ import type { RepoEdits, TestProject } from '../../testing/ui-test-kit.js';
 import { AnalysisJobs } from './analysis-jobs.js';
 import { InlineChangeAnalyzer } from './change-analyzer.js';
 import { REVIEW_CACHE_DIR, ReviewCache } from './review-cache.js';
+import { GitRepo } from './git-repo.js';
 import { ReviewService } from './review-service.js';
 
 const PIPELINE = `name: review-demo
@@ -191,6 +192,28 @@ describe('a NestJS repo', () => {
     // A new server (fresh jobs) answers ready at once from the cache.
     const fresh = new ReviewService(engine, new AnalysisJobs(new InlineChangeAnalyzer(), cache));
     expect((await fresh.review(runId, 'a'))?.summary.checks.status).toBe('ready');
+  });
+
+  it('keeps a built review: asking again blames nothing, and a new server builds it once', async () => {
+    const runId = await runDemo();
+    await ready(runId);
+    let blames = 0;
+    const counting = new ReviewService(engine, jobs, dir => {
+      const git = new GitRepo(dir);
+      return Object.assign(Object.create(git) as GitRepo, {
+        blame: (head: string, path: string) => {
+          blames += 1;
+          return git.blame(head, path);
+        },
+      });
+    });
+    const first = await counting.review(runId, 'a');
+    expect(first?.summary.checks.status).toBe('ready');
+    const afterFirst = blames;
+    expect(afterFirst).toBe(2);
+    expect(await counting.review(runId, 'a')).toBe(first);
+    expect(await counting.review(runId, 'a')).toBe(first);
+    expect(blames).toBe(afterFirst);
   });
 
   it('reviews a running run as far as it is committed, flagged partial', async () => {

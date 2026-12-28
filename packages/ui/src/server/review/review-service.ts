@@ -1,7 +1,7 @@
 /**
  * @mechanic pr-review
  * @responsibility Turn a run's repos into reviewable PRs: per repo the commits from the run's base to the top of its branches, each change tied to the node that made it, with dyffle's symbols and checks when the project supports them.
- * @hides Choosing the PR head from the run's refs (the last slice branch, else the run branch), reading git (log, diff, blame), attributing commits and lines to nodes, the background dyffle analysis and its on-disk cache, and the plain-diff fallback for unsupported projects or a failed analysis.
+ * @hides Choosing the PR head from the run's refs (the last slice branch, else the run branch), reading git (log, diff, blame), attributing commits and lines to nodes, the background dyffle analysis and its on-disk cache, keeping built reviews in memory by run, repo, head, run and node state and checks status, and the plain-diff fallback for unsupported projects or a failed analysis.
  * @interface list(run id) → run review (a summary per repo) | undefined; review(run id, repo) → PR review | undefined. Both answer at once: checks still indexing are reported as such, with the plain diff.
  * @dependsOn engine-api, ui-api-contract
  * @rejected Reading `runs/` for the branch state: the engine's getRun and getRefs give it (r20). Running dyffle on the run's worktree: a running step changes it; temp worktrees at the commits are stable.
@@ -24,6 +24,8 @@ import { StepAttribution } from './step-attribution.js';
 
 /** How many PRs' git data (commits, parsed diff) stay in memory. */
 const KEEP_GIT_DATA = 16;
+/** How many built PR reviews stay in memory: a buddy turn and a Log fix reuse the review they see. */
+const KEEP_REVIEWS = 8;
 
 /** One repo of a run, resolved to a PR. */
 interface Pr {
@@ -44,6 +46,7 @@ interface GitData {
 /** Builds PR reviews of runs (Facade over git, attribution, dyffle jobs and the builder). */
 export class ReviewService {
   private readonly gitData = new Map<string, Promise<GitData>>();
+  private readonly built = new Map<string, Promise<PrReview>>();
   private readonly support = new Map<string, Promise<Support>>();
   private readonly projects = new ProjectSupport();
 
@@ -79,8 +82,28 @@ export class ReviewService {
     }
     const pr = this.pr(details.run, details.steps, binding, await this.engine.getRefs(runId, repo));
     const data = await this.data(pr);
+    const checks = await this.checks(pr, data);
+    // Everything a built review depends on: the run's state, the head, the checks and the nodes that own commits.
+    const key = [runId, repo, pr.headSha, details.run.status, checks.status, ...pr.nodes.map(n => `${n.path}:${n.status}:${n.commits[repo] ?? ''}`)].join('\0');
+    let built = this.built.get(key);
+    if (built === undefined) {
+      built = this.build(pr, data, checks);
+      // A failed build is not kept, so the next request tries again.
+      built.catch(() => this.built.delete(key));
+      remember(this.built, key, built, KEEP_REVIEWS);
+    }
+    const review = await built;
+    // While indexing, the progress moves on without a rebuild.
+    return checks.status === 'indexing' ? { ...review, summary: { ...review.summary, checks } } : review;
+  }
+
+  /** Builds one PR's review: blames every changed file, so it is kept (see {@link review}). */
+  private async build(pr: Pr, data: GitData, ready: ReviewChecks): Promise<PrReview> {
+    const { run, binding } = pr;
+    const repo = binding.name;
+    const runId = run.id;
     const attribution = new StepAttribution(repo, pr.nodes, data.commits);
-    let checks = await this.checks(pr, data);
+    let checks = ready;
     const index = checks.status === 'ready' && data.diff.length > 0 ? await this.jobs.result(this.request(pr)) : undefined;
     if (checks.status === 'ready' && data.diff.length > 0 && index === undefined) {
       checks = { status: 'failed', message: 'the dyffle analysis is no longer in the cache' };
@@ -94,7 +117,7 @@ export class ReviewService {
     const counts = builder.counts();
     return {
       runId,
-      runStatus: details.run.status,
+      runStatus: run.status,
       summary: this.summary(pr, data, attribution, checks, counts),
       steps: await this.steps(pr, data.commits, attribution),
       commits: data.commits.map((commit): ReviewCommit => ({ sha: commit.sha, subject: commit.subject, step: attribution.stepOf(commit.sha) ?? null })),
