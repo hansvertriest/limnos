@@ -2,7 +2,7 @@
  * @mechanic ui-api-client
  * @responsibility Be the browser's only way to reach the server.
  * @hides A browser module. Hides URLs, fetch, JSON, multipart for extra-context files, turning 422 bodies into validation errors keyed by field, one multiplexed EventSource per tab for every stream (stream-mux.ts) with reconnect, and the offline state (server unreachable) as one signal the shell shows.
- * @interface One typed method per route (listRuns, getRun, readOutput, cancel, pause, resume, …) returning ui-api-contract shapes; streamRun(id, onFrame), streamRuns(onFrame), streamBuddy(id, repo, onFrame) and streamViewer(id, pr, onEvent) → unsubscribe; the `online` signal.
+ * @interface One typed method per route (listRuns, getRun, readOutput, getSteps, getStepProvenance, getStepReview and its comment, overall and viewed writes, cancel, pause, resume, …) returning ui-api-contract shapes; streamRun(id, onFrame), streamRuns(onFrame), streamBuddy(id, repo, onFrame) and streamViewer(id, pr, onEvent) → unsubscribe; the `online` signal.
  * @dependsOn ui-api-contract
  * @rejected Screens calling fetch themselves: URLs and error handling get copied into every screen and drift from the server.
  */
@@ -10,7 +10,7 @@ import { signal } from '@preact/signals';
 import type { ReadonlySignal } from '@preact/signals';
 import { StreamMux } from './stream-mux';
 import { RERUN_FILES_FIELD, RERUN_REQUEST_FIELD, routes } from '../../contract/ui-api-contract';
-import type { ApiError, BuddyContext, BuddyFrame, BuddyView, CancelBody, CancelResult, ExtraContextItem, FixesMarkdown, FixPatch, LogStream, NodeContextEntry, NodeLog, NodeOutput, PauseAnswer, PipelineEntry, RerunBody, RerunPreview, RunFixes, RunListFrame, RunPipeline, RunReview, RunStreamFrame, RunSummary, RunView, SavedFix, SpeechStatus, StartedRun, StartRunBody, TranscriptEntry, TranscriptionResult, ValidationError } from '../../contract/ui-api-contract';
+import type { ApiError, BuddyContext, BuddyFrame, BuddyView, CancelBody, CancelResult, ExtraContextItem, FixesMarkdown, FixPatch, LogStream, NodeContextEntry, NodeLog, NodeOutput, OutputCommentBody, OutputCommentPatch, OutputOverallBody, OutputReview, OutputViewedBody, PauseAnswer, PipelineEntry, RerunBody, RerunPreview, RunFixes, RunListFrame, RunPipeline, RunReview, RunStreamFrame, RunSummary, RunView, SavedFix, SpeechStatus, StartedRun, StartRunBody, StepProvenance, StepReviewList, TranscriptEntry, TranscriptionResult, ValidationError } from '../../contract/ui-api-contract';
 
 /** A call the server answered with a non-2xx status, or that never reached it (`status` 0). */
 export class ApiFailure extends Error {
@@ -123,10 +123,45 @@ export class UiApiClient {
     return this.json('GET', routes.context(runId, path));
   }
 
-  /** Cancels a run this server started; `force` kills the current step at once. */
   /** The PRs of a run, one per repo; asking starts the dyffle checks in the background. */
   public getReview(runId: string): Promise<RunReview> {
     return this.json('GET', routes.review(runId));
+  }
+
+  /** The run's Steps group: every listed node and its outputs, with viewed marks, comment and fix counts. */
+  public getSteps(runId: string): Promise<StepReviewList> {
+    return this.json('GET', routes.steps(runId));
+  }
+
+  /** How a node's outputs were made (`path` in storage form). */
+  public getStepProvenance(runId: string, path: string): Promise<StepProvenance> {
+    return this.json('GET', routes.step(runId, path));
+  }
+
+  /** The user's review of a step's outputs: line comments, overall comment, viewed marks. */
+  public getStepReview(runId: string, path: string): Promise<OutputReview> {
+    return this.json('GET', routes.stepReview(runId, path));
+  }
+
+  public addStepComment(runId: string, path: string, body: OutputCommentBody): Promise<OutputReview> {
+    return this.json('POST', routes.stepComments(runId, path), body);
+  }
+
+  public updateStepComment(runId: string, path: string, comment: string, patch: OutputCommentPatch): Promise<OutputReview> {
+    return this.json('PATCH', routes.stepComment(runId, path, comment), patch);
+  }
+
+  public removeStepComment(runId: string, path: string, comment: string): Promise<OutputReview> {
+    return this.json('DELETE', routes.stepComment(runId, path, comment));
+  }
+
+  public setStepOverall(runId: string, path: string, body: OutputOverallBody): Promise<OutputReview> {
+    return this.json('PUT', routes.stepOverall(runId, path), body);
+  }
+
+  /** Marks an output viewed (or not); the server stamps the mark with the output's current hash. */
+  public setStepViewed(runId: string, path: string, body: OutputViewedBody): Promise<OutputReview> {
+    return this.json('PUT', routes.stepViewed(runId, path), body);
   }
 
   public getBuddy(runId: string, repo: string): Promise<BuddyView> {
@@ -291,7 +326,7 @@ export class UiApiClient {
     });
   }
 
-  private async json<T>(method: 'GET' | 'POST' | 'PATCH' | 'DELETE', url: string, body?: unknown, files: readonly File[] = []): Promise<T> {
+  private async json<T>(method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE', url: string, body?: unknown, files: readonly File[] = []): Promise<T> {
     const init: RequestInit = { method, headers: { accept: 'application/json' } };
     if (files.length > 0) {
       const form = new FormData();

@@ -54,12 +54,20 @@ All under `/api`.
 | `GET /runs/:id` | | `RunView`: `{ run, nodes, refs, owned, pauseRequested, pauseAfter? }` (the pending pause request of a running run: `pauseRequested` for a plain one, Pause now, that pauses after the current step; `pauseAfter` for a target chosen at launch, canonical user form like `build:02-api`, with `pauseRequested: false`; both gone once it paused or ended); `nodes` in run order, each a `StepRun` plus `label` |
 | `GET /runs/:id/pipeline` | | The run's snapshot pipeline: `{ valid: true, pipeline }` or `{ valid: false, errors }` |
 | `GET /runs/:id/extra-context` | | `ExtraContextItem[]` (inherited first, each with its text) |
-| `GET /runs/:id/nodes/:path/output/:name` | | `{ name, text }` |
+| `GET /runs/:id/nodes/:path/output/:name` | | `NodeOutput` `{ name, text, type, hash }`: `type` is the output's type from the snapshot's output spec (`md`, `json`, `slices`, `text` for an untyped one, `summary` for an agent's final message), `hash` the sha-256 of its bytes (hex), the hash a viewed mark is set on |
 | `GET /runs/:id/nodes/:path/transcript` | | `TranscriptEntry[]` |
 | `GET /runs/:id/nodes/:path/logs/stdout` (or `stderr`) | | `{ stream, text }`; `text` is `null` when the node wrote nothing there |
 | `GET /runs/:id/nodes/:path/context` | | `{ label, path, text }[]`: the files the engine wrote into the node's `context/` folder (text inputs, the current slice) |
 | `GET /runs/:id/review` | | `RunReview`: `{ runId, runStatus, partial, prs }`, one `PrSummary` per repo of the run (see [Review](#review-dyffle)) |
 | `GET /runs/:id/review/:repo` | | `PrReview`: the full review of one repo's PR; `404` for a repo the run doesn't have |
+| `GET /runs/:id/steps` | | `StepReviewList` `{ runId, entries, progress }`: the review's Steps group (see [Step review](#step-review)) |
+| `GET /runs/:id/steps/:path` | | `StepProvenance`: how the node's outputs were made; `404` for a node the Steps group doesn't list |
+| `GET /runs/:id/steps/:path/review` | | `OutputReview` `{ path, comments, overall, viewed }`: the user's review of the step's outputs |
+| `POST /runs/:id/steps/:path/review/comments` | `{ output, line, text }` | `200 OutputReview` with the new line comment; `400` when the output takes no comments (only `md` and `summary` do), doesn't exist, or the line is out of range |
+| `PATCH /runs/:id/steps/:path/review/comments/:cid` | `{ text }` | `200 OutputReview`; `400` for empty text or an unknown comment |
+| `DELETE /runs/:id/steps/:path/review/comments/:cid` | | `200 OutputReview`; `400` for an unknown comment |
+| `PUT /runs/:id/steps/:path/review/overall` | `{ text }` | `200 OutputReview` with the step's overall comment (`''` clears it) |
+| `PUT /runs/:id/steps/:path/review/viewed` | `{ output, viewed }` | `200 OutputReview`; the mark is stamped with the output's current hash and drops when the output changes |
 | `GET /runs/:id/review/:repo/buddy` | | `BuddyView`: the PR's Review Buddy conversation and fix list (see [Review Buddy](#review-buddy)) |
 | `POST /runs/:id/review/:repo/buddy/start` | | `200 BuddyView`; starts the greeting turn when the conversation is empty and no turn runs, else does nothing |
 | `POST /runs/:id/review/:repo/buddy/messages` | `{ text, context?, voice? }` | `202 BuddyView` with the user's entry (`voice: true` when it was said, not typed); the reply streams on the buddy stream. `409` while a turn runs, `400` for empty text |
@@ -246,6 +254,28 @@ cache and outside the engine's `runs/` layout:
 `{ runId, repo, status: 'idle' | 'thinking' | 'streaming' | 'error', error?, entries, fixes, done }`;
 a reply still streaming is the last entry, with its text so far.
 
+**A step's buddy.** Each listed step (run + node) has a buddy too, with the same routes under
+`/runs/:id/steps/:path/buddy` (`:path` in storage form, URL-encoded): the subject key
+`~steps/<path>` names it everywhere a PR's id does (the mux topic, the review folder
+`<reviews>/<run-id>/~steps/<path>/`). Its `BuddyView` has `subject: { kind: 'step', path, label }`
+and `pr`/`repo` `''`. Its `BuddyContext` can name an output (`output`, by name) and a line of its
+source text (`line`, 1-based), or an output comment (`comment`, its id). Its fixes have `pr` and
+`repo` `''`; a plain fix may point at an output and line, and pipeline fixes work as in a PR.
+
+## Step review
+
+`GET /runs/:id/steps` lists the nodes whose outputs can be reviewed, in run order: an agent node
+always (its `summary`), a command node only when it declares outputs. A stack is one entry
+`{ type: 'stack', path, label, status, slices }`, each slice `{ key, label, title?, nodes }`; a node
+is `{ type: 'node', path, label, kind, status, outputs, fixes }`. Each output is `{ name, type,
+exists, hash?, size?, viewed, comments }`: `viewed` holds only at the output's current hash.
+`progress` `{ viewed, present }` counts the viewed outputs of those that exist; it never feeds the
+PRs' reviewed badge.
+
+The step's review is stored as `<reviews>/<run-id>/~steps/<path>/output-review.json`
+(`formatVersion: 1`): line comments `{ id, output, line, text, createdAt, updatedAt }`, the overall
+comment, and per output its viewed mark with the hash it was set on.
+
 ## Speech
 
 The Review Buddy's voice. Both services are optional and run outside Limnos; the server only
@@ -282,7 +312,7 @@ Each topic is a `t` query parameter holding a JSON topic, 1 to 8 of them:
 | --- | --- | --- |
 | `{"kind":"runs"}` | the run list | `GET /api/events` |
 | `{"kind":"run","runId":"…","after":12}` | one run; with `after`, only the events after that `seq` (a reconnect needs no snapshot) | `GET /api/runs/:id/events` |
-| `{"kind":"buddy","runId":"…","pr":"app:2"}` | a PR's Review Buddy | `GET /api/runs/:id/review/:pr/buddy/events` |
+| `{"kind":"buddy","runId":"…","pr":"app:2"}` | a review subject's Review Buddy: `pr` is its subject key, a PR's id (`app:2`) or a step's `~steps/<path>` (`~steps/build/02-auth-api/implement`) | `GET /api/runs/:id/review/:pr/buddy/events`, or `GET /api/runs/:id/steps/:path/buddy/events` for a step |
 | `{"kind":"viewer","runId":"…","pr":"app:2"}` | what changes for the PR's dyffle page: `status` (checks indexing), `views` (a new head), `review` (a saved review) | the page's own `events` |
 
 A topic's key is `runs`, `run:<runId>` or `<kind>:<runId>:<pr>`. The stream sends two SSE events:
@@ -325,19 +355,22 @@ for such a run while it runs.
 
 An unknown run answers `404` instead of a stream.
 
-### `GET /api/runs/:id/review/:repo/buddy/events`
+### `GET /api/runs/:id/review/:repo/buddy/events` and `GET /api/runs/:id/steps/:path/buddy/events`
 
-A PR's Review Buddy, live: `snapshot` `{ type, view: BuddyView }` first, then
+A PR's or a step's Review Buddy, live: `snapshot` `{ type, view: BuddyView }` first, then
 
 - `entry` `{ type, entry }`: an entry added, or replaced by its `id` (a card logged or declined, a
   streamed reply finished);
 - `delta` `{ type, entryId, text }`: reply text to append to that entry (a `buddy` entry to create
   when it isn't there yet). A tool call ends a reply, so a card lands between the text around it;
 - `status` `{ type, status, error? }`;
-- `fixes` `{ type, fixes, done }`: the whole fix list, after every change.
+- `fixes` `{ type, fixes, done }`: the whole fix list, after every change;
+- `comments` `{ type, count, review? }`: the user saved their comments on the subject, `count` how
+  many there are now; for a step, `review` is its whole `OutputReview` as saved (comments, overall,
+  viewed), so another tab or device stays current.
 
 The stream stays open until the client closes it; there are no SSE ids, so a reconnect starts with a
-fresh snapshot. An unknown run or repo answers `404`.
+fresh snapshot. An unknown run, repo or step answers `404`.
 
 ### `GET /api/events`
 
