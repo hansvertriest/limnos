@@ -58,7 +58,7 @@ run <pipeline> [--input k=v]... [--repo name=path]... [--to <step>] [--quiet|--v
 rerun <run-id> --from <step>[:<slice>] [--snapshot | --pipeline <path>] [--input k=v]... [--context-text <text>]... [--context-file <path>]... [--to <step>] [--patch] [--dry-run [--json]] [--quiet|--verbose]
 list [--pipeline <name>] [--limit N] [--json]
 show <run-id> [--step <id>[:<slice>[/<sub-step>]]] [--repo <name>] [--transcript] [--json]
-ui [--host <addr>] [--port N] [--no-open]
+ui [--host <addr>] [--port N] [--no-open] [--whisper-url <url>] [--tts-url <url>]
 ```
 
 ## The UI
@@ -79,6 +79,17 @@ IPs). It then also answers to your machine's LAN IPv4 addresses, its hostname an
 prints those URLs, and warns you: **anyone on the network can start paid agent runs**, as there is no
 login. Requests with any other `Host` or `Origin` are still refused (no DNS rebinding, no cross-site
 posts).
+
+The Review Buddy can be talked to. Give `limnos ui` a speech-to-text server (a whisper.cpp
+`whisper-server`) with `--whisper-url <url>` or `LIMNOS_WHISPER_URL`, and for spoken replies an
+OpenAI-compatible TTS server (such as Kokoro-FastAPI) with `--tts-url <url>` or `LIMNOS_TTS_URL`:
+
+```sh
+npx limnos ui --whisper-url http://127.0.0.1:8080 --tts-url http://127.0.0.1:8880
+```
+
+Without a Whisper server the mic is off; without a TTS server replies stay text only. See
+[Speech](docs/ui-http-api.md#speech).
 
 Runs you start from the UI can be cancelled there; runs started from a terminal show up too (polled
 every few seconds) but are cancelled with Ctrl-C in their own terminal. **Ctrl-C** on `limnos ui`

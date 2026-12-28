@@ -67,6 +67,9 @@ All under `/api`.
 | `POST /runs/:id/review/:repo/buddy/proposals/:pid` | `{ decision: 'log' \| 'decline' }` | `200 BuddyView`: Log fix or No change on a card; `409` when it is no longer pending |
 | `PATCH /runs/:id/review/:repo/buddy/fixes/:fid` | `FixPatch` | `200 BuddyView`; `400` when the result isn't a valid fix |
 | `DELETE /runs/:id/review/:repo/buddy/fixes/:fid` | | `200 BuddyView`; `404` for an unknown fix |
+| `GET /speech` | | `SpeechStatus`: `{ transcribe, speak }`, each true when its service is configured and answers (see [Speech](#speech)) |
+| `POST /speech/transcribe` | the recording (`content-type: audio/wav`, `audio/webm`, `audio/ogg`, `audio/mpeg` or `audio/mp4`) | `200 { text }` (`''` when nothing was heard); `415` another type, `400` empty, `413` over 25 MB, `503` no Whisper, `502` Whisper failed |
+| `POST /speech/speak` | `{ text }` (at most 4000 characters) | `200` the audio bytes (`content-type` from the TTS server, usually `audio/mpeg`); `400` bad or empty text, `503` no TTS, `502` it failed |
 | `POST /runs/:id/rerun/preview` | `RerunBody` | `200 RerunPreview` (from `planRerun`, nothing is created), or `422` |
 | `POST /runs/:id/rerun` | `RerunBody` | `201 { runId }`, or `422`. The server owns the run. |
 | `POST /runs/:id/cancel` | `{ force? }` (optional) | `202 { runId, cancelled: true, force }`, or `409` if this server doesn't own the run. `force: true` kills the current step at once, like a second Ctrl-C in the CLI |
@@ -200,6 +203,24 @@ cache and outside the engine's `runs/` layout:
 "Logged fix #2") and `done` (`summary`). Every entry has an `id` and an `at` time. A `BuddyView` is
 `{ runId, repo, status: 'idle' | 'thinking' | 'streaming' | 'error', error?, entries, fixes, done }`;
 a reply still streaming is the last entry, with its text so far.
+
+## Speech
+
+The Review Buddy's voice. Both services are optional and run outside Limnos; the server only
+passes requests on, so nothing goes to a cloud service unless you point it at one.
+
+- **Speech to text**: a whisper.cpp `whisper-server`, set with `limnos ui --whisper-url <url>` or
+  `LIMNOS_WHISPER_URL`. A recording goes to `POST <url>/inference` as multipart (`file`,
+  `response_format=json`, `temperature=0`, `language=auto`, `suppress_nst=true`); a transcript of
+  only non-speech tags (`[BLANK_AUDIO]`) counts as nothing heard.
+- **Text to speech**: an OpenAI-compatible server (Kokoro-FastAPI, a Piper wrapper), set with
+  `--tts-url <url>` or `LIMNOS_TTS_URL`. Text goes to `POST <url>/v1/audio/speech` as
+  `{ model: "kokoro", voice: "af_heart", input, response_format: "mp3" }`.
+
+A flag wins over its variable. A service counts as available when any HTTP request to its URL gets
+an answer; that is asked at most every 30 s, and again right after a failed request. The reason a
+service failed is logged on the server, not sent to the browser. When the browser drops a
+`speak` request (Stop), the request to the TTS server is aborted too.
 
 ## Event streams (SSE)
 

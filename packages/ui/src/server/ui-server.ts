@@ -1,9 +1,9 @@
 /**
  * @mechanic ui-server
  * @responsibility Start and stop the local UI: build one engine, serve the browser bundle and mount the API and event stream on one localhost port.
- * @hides A composition root (Node `http`, no framework). Hides building the engine from the config the CLI hands over, binding to 127.0.0.1 by default or to the opt-in `host` (e.g. 0.0.0.0 for the LAN, which also lets the guard accept the machine's LAN IPv4 addresses, hostname and `<hostname>.local`), port choice and fallback to the next free port, opening the browser, serving the prebuilt static bundle with no CDN, the localhost guard in front of every request, and shutdown: close() cancels the runs this server owns through live-run-registry, waits for them to end, stops the Review Buddy's turns and removes its checkouts, then closes the streams and the server.
- * @interface startUiServer({ config, host?, port?, open?, staticDir?, pollMs?, heartbeatMs? }) → { url, port, lanUrls?, close() }. Called by the CLI's `ui` command.
- * @dependsOn engine-api, ui-http-api, run-event-stream, live-run-registry, pr-review, review-buddy, buddy-agent, buddy-log-store, buddy-event-stream
+ * @hides A composition root (Node `http`, no framework). Hides building the engine from the config the CLI hands over, binding to 127.0.0.1 by default or to the opt-in `host` (e.g. 0.0.0.0 for the LAN, which also lets the guard accept the machine's LAN IPv4 addresses, hostname and `<hostname>.local`), port choice and fallback to the next free port, opening the browser, serving the prebuilt static bundle with no CDN, the localhost guard in front of every request (speech routes included), building the speech adapters from the speech settings it is given, and shutdown: close() cancels the runs this server owns through live-run-registry, waits for them to end, stops the Review Buddy's turns and removes its checkouts, then closes the streams and the server.
+ * @interface startUiServer({ config, host?, port?, open?, staticDir?, pollMs?, heartbeatMs?, speech? }) → { url, port, lanUrls?, close() }. Called by the CLI's `ui` command.
+ * @dependsOn engine-api, ui-http-api, run-event-stream, live-run-registry, pr-review, review-buddy, buddy-agent, buddy-log-store, buddy-event-stream, speech-adapters, speech-http-api, speech-settings
  * @rejected A dev server (Vite) or Express in production: a second toolchain and dependency tree for a single-user localhost tool that serves one bundle and a dozen routes.
  */
 import { spawn } from 'node:child_process';
@@ -28,6 +28,10 @@ import { defaultChangeAnalyzer } from './review/change-analyzer.js';
 import type { ChangeAnalyzer } from './review/change-analyzer.js';
 import { REVIEW_CACHE_DIR, ReviewCache } from './review/review-cache.js';
 import { ReviewService } from './review/review-service.js';
+import { OpenAiTtsSynthesizer } from './speech/openai-tts-synthesizer.js';
+import { SpeechHttpApi } from './speech/speech-http-api.js';
+import type { SpeechSettings, Synthesizer, Transcriber } from './speech/speech-services.js';
+import { WhisperTranscriber } from './speech/whisper-transcriber.js';
 import { LocalhostGuard, sendJson, UiHttpApi } from './ui-http-api.js';
 import { StaticFiles } from './static-files.js';
 import { UploadStager } from './upload-stager.js';
@@ -55,6 +59,11 @@ export interface UiServerOptions {
   readonly reviewAnalyzer?: ChangeAnalyzer;
   /** The Review Buddy's agent; defaults to the Claude Agent SDK. */
   readonly buddyAgent?: BuddyAgent;
+  /** The speech services for the buddy's voice; without them the mic is hidden and replies are text only. */
+  readonly speech?: SpeechSettings;
+  /** Stand-ins for the services `speech` names, for tests. */
+  readonly transcriber?: Transcriber;
+  readonly synthesizer?: Synthesizer;
 }
 
 export interface UiServer {
@@ -82,6 +91,7 @@ export async function startUiServer(options: UiServerOptions): Promise<UiServer>
   const heartbeatMs = options.heartbeatMs ?? 15000;
   const streams = new RunEventStream(engine, registry, views, { pollMs: options.pollMs ?? 2000, heartbeatMs });
   const buddyStreams = new BuddyEventStream(buddy, heartbeatMs);
+  const speech = new SpeechHttpApi(options.transcriber ?? transcriberFor(options.speech), options.synthesizer ?? synthesizerFor(options.speech));
   const files = new StaticFiles(options.staticDir ?? fileURLToPath(new URL('../../static', import.meta.url)));
 
   const host = options.host ?? DEFAULT_HOST;
@@ -102,7 +112,7 @@ export async function startUiServer(options: UiServerOptions): Promise<UiServer>
       return;
     }
     const url = new URL(request.url ?? '/', 'http://limnos.invalid');
-    if (await streams.handle(request, response, url) || await buddyStreams.handle(request, response, url) || await api.handle(request, response, url)) {
+    if (await streams.handle(request, response, url) || await buddyStreams.handle(request, response, url) || await speech.handle(request, response, url) || await api.handle(request, response, url)) {
       return;
     }
     await files.serve(url.pathname, response);
@@ -136,6 +146,16 @@ export async function startUiServer(options: UiServerOptions): Promise<UiServer>
       return closing;
     },
   };
+}
+
+function transcriberFor(settings: SpeechSettings | undefined): Transcriber | undefined {
+  return settings?.whisperUrl !== undefined ? new WhisperTranscriber({ url: settings.whisperUrl, ...settings.language !== undefined ? { language: settings.language } : {} }) : undefined;
+}
+
+function synthesizerFor(settings: SpeechSettings | undefined): Synthesizer | undefined {
+  return settings?.ttsUrl !== undefined
+    ? new OpenAiTtsSynthesizer({ url: settings.ttsUrl, ...settings.ttsModel !== undefined ? { model: settings.ttsModel } : {}, ...settings.ttsVoice !== undefined ? { voice: settings.ttsVoice } : {} })
+    : undefined;
 }
 
 /** Listens on `host`, trying the next ports when one is taken; resolves to the port it got. */

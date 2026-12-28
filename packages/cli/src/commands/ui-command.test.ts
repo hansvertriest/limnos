@@ -5,10 +5,10 @@ import { EXIT_FAILED, EXIT_OK, EXIT_USAGE } from '../support/command.js';
 import { UiCommand } from './ui-command.js';
 import type { UiModule } from './ui-command.js';
 
-function setup(load: () => Promise<UiModule>) {
+function setup(load: () => Promise<UiModule>, env: Record<string, string> = {}) {
   let out = '';
   let interrupt: (() => void) | undefined;
-  const app = new CliApp([new UiCommand(load)], {
+  const app = new CliApp([new UiCommand(load, env)], {
     cwd: '/project',
     out: text => (out += `${text}\n`),
     err: text => (out += `${text}\n`),
@@ -69,5 +69,37 @@ describe('limnos ui', () => {
     const missing = setup(() => Promise.reject(new Error('Cannot find package')));
     expect(await missing.app.main(['ui'])).toBe(EXIT_FAILED);
     expect(missing.output()).toContain('the UI package is not available');
+  });
+
+  it('passes the speech URLs from the flags, else from the environment', async () => {
+    const calls: { speech?: { whisperUrl?: string; ttsUrl?: string } }[] = [];
+    const ui = (): Promise<UiModule> => Promise.resolve({
+      startUiServer: options => {
+        calls.push(options);
+        return Promise.resolve({ url: 'http://127.0.0.1:4317/', close: () => Promise.resolve() });
+      },
+    });
+    const flags = setup(ui, { LIMNOS_WHISPER_URL: 'http://env-whisper:1', LIMNOS_TTS_URL: 'http://env-tts:2' });
+    const running = flags.app.main(['ui', '--no-open', '--whisper-url', 'https://whisper.example:8448']);
+    await new Promise(resolve => setTimeout(resolve, 10));
+    flags.interrupt();
+    expect(await running).toBe(EXIT_OK);
+    expect(calls[0]?.speech).toEqual({ whisperUrl: 'https://whisper.example:8448', ttsUrl: 'http://env-tts:2' });
+    expect(flags.output()).toContain('voice: speech to text https://whisper.example:8448, reading aloud http://env-tts:2');
+
+    const none = setup(ui);
+    const plain = none.app.main(['ui', '--no-open']);
+    await new Promise(resolve => setTimeout(resolve, 10));
+    none.interrupt();
+    expect(await plain).toBe(EXIT_OK);
+    expect(calls[1]?.speech).toBeUndefined();
+    expect(none.output()).toContain('voice: speech to text off, reading aloud off');
+  });
+
+  it('rejects a speech URL that is not http(s)', async () => {
+    const bad = setup(() => Promise.reject(new Error('not loaded')));
+    expect(await bad.app.main(['ui', '--tts-url', 'ftp://x'])).toBe(EXIT_USAGE);
+    expect(bad.output()).toContain('--tts-url must be an http(s) URL');
+    expect(await setup(() => Promise.reject(new Error('not loaded')), { LIMNOS_WHISPER_URL: 'nonsense' }).app.main(['ui'])).toBe(EXIT_USAGE);
   });
 });

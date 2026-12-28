@@ -8,7 +8,7 @@ import { createEngine } from '@limnos/engine';
 import type { EngineConfig } from '@limnos/engine';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { routes } from '../contract/ui-api-contract.js';
-import type { ApiError, BuddyFrame, BuddyView, NodeLog, PipelineEntry, PrReview, RunListFrame, RunReview, RunStreamFrame, RunView, StartedRun } from '../contract/ui-api-contract.js';
+import type { ApiError, BuddyFrame, BuddyView, NodeLog, PipelineEntry, PrReview, RunListFrame, RunReview, RunStreamFrame, RunView, SpeechStatus, StartedRun } from '../contract/ui-api-contract.js';
 import { FakeBuddyAgent, says } from '../testing/fake-buddy-agent.js';
 import { GatedExecutor, SseReader, testProject } from '../testing/ui-test-kit.js';
 import type { TestProject } from '../testing/ui-test-kit.js';
@@ -95,6 +95,13 @@ describe('the UI server', () => {
     const post = await call<ApiError>('POST', routes.runs(), { pipeline: 'pipelines/ui-demo.yaml' }, { origin: 'http://evil.example' });
     expect(post.status).toBe(403);
     expect(await readdir(project.root)).not.toContain('runs');
+  });
+
+  it('serves the speech routes behind the same guard; no services configured means no voice', async () => {
+    const host = `127.0.0.1:${server.port}`;
+    expect(await call<SpeechStatus>('GET', routes.speech())).toEqual({ status: 200, body: { transcribe: false, speak: false } });
+    expect(await raw(routes.speech(), { host, origin: 'http://evil.example' })).toBe(403);
+    expect((await call<ApiError>('POST', routes.speechSpeak(), { text: 'hi' })).status).toBe(503);
   });
 
   it('lists and validates pipelines, with 422 and line numbers for a broken one', async () => {
