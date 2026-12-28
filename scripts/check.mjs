@@ -19,6 +19,7 @@
 // --url <ui url> --run <id> [--repo <repo>] [--plain <repo>]: shoot only the review flow of run <id>
 // on a `limnos ui` that is already running (a real buddy session: it costs, and is slow).
 import { execFileSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -208,6 +209,26 @@ function freePort() {
 }
 
 /**
+ * The fixes the stub buddy proposes, per repo, one per turn and in this order: a repeat of a fix in
+ * the list is refused ("already fix #N"), so every turn proposes the next one that is not.
+ */
+const STUB_FIXES = {
+  // Each pass over the screens (desktop and phone, dark and light) logs one or two of these.
+  app: [
+    ['An empty or blank input passes through as an empty string.', 'Throw a BadRequestException when the trimmed input is empty.', 'must'],
+    ['`handle` accepts input of any length.', 'Reject input longer than 1 kB.', 'nice'],
+  ].flatMap(([problem, fix, priority]) => [1, 2, 3].map(n => ({
+    file: `src/${SLICES.slices[n - 1].id}/${SLICES.slices[n - 1].id}.service.ts`,
+    symbol: `Slice${n}Service.handle`,
+    line: 6,
+    problem,
+    fix,
+    priority,
+  }))).concat([{ file: 'src/app.service.ts', problem: 'The SLICE_* constants are appended one per slice, with no list of them.', fix: 'Export one SLICES array next to the constants.', priority: 'nice' }]),
+  notes: [{ file: 'NOTES.md', line: 3, problem: 'The notes name no slices.', fix: 'List the three slices by id.', priority: 'nice' }],
+};
+
+/**
  * Stub Review Buddy: a scripted agent, so the check costs nothing. The first turn greets; "done"
  * finishes the review; any other message gets a short answer and one proposed fix.
  */
@@ -219,23 +240,23 @@ const stubBuddy = {
         await new Promise(done => setTimeout(done, 5));
       }
     };
+    const repo = existsSync(join(turn.cwd, 'NOTES.md')) ? 'notes' : 'app';
     if (turn.sessionId === undefined) {
-      await say('This PR adds **three slice services** under `src/` and a constant per slice in `app.service.ts`. Start with `Slice1Service`, the others follow its shape.');
+      await say(repo === 'app'
+        ? 'This PR adds **three slice services** under `src/` and a constant per slice in `app.service.ts`. Start with `Slice1Service`, the others follow its shape.'
+        : 'This PR adds `NOTES.md`: one line on how the feature was built.');
     } else if (/\bdone\b/i.test(turn.prompt)) {
       sink.toolUse('finish_review');
       await turn.tools.finishReview('The services are small and alike. One fix: trim input once, at the edge.');
     } else {
       sink.toolUse('Read');
       await say('`handle` trims its input, but nothing checks for an empty string. I propose a fix.');
-      sink.toolUse('propose_fix');
-      await turn.tools.proposeFix({
-        file: 'src/auth-api/auth-api.service.ts',
-        symbol: 'Slice1Service.handle',
-        line: 6,
-        problem: 'An empty or blank input passes through as an empty string.',
-        fix: 'Throw a BadRequestException when the trimmed input is empty.',
-        priority: 'must',
-      });
+      for (const draft of STUB_FIXES[repo]) {
+        sink.toolUse('propose_fix');
+        if ((await turn.tools.proposeFix(draft)).startsWith('Proposed')) {
+          break;
+        }
+      }
     }
     return { ok: true, sessionId: 'check-session' };
   },
@@ -317,6 +338,10 @@ function reviewScreens(runId, repo = 'app', plainRepo = 'notes') {
   const review = `#/run/${runId}/review`;
   const screensOf = [
     { name: 'review', hash: `${review}?repo=${repo}`, act: reviewReady },
+    { name: 'buddy-layout', hash: `${review}?repo=${repo}`, grow: false, act: async page => {
+      await reviewReady(page);
+      await buddyLayout(page);
+    } },
     {
       name: 'review-symbol',
       hash: `${review}?repo=${repo}`,
@@ -347,12 +372,18 @@ function reviewScreens(runId, repo = 'app', plainRepo = 'notes') {
     } },
     { name: 'fix-rerun', hash: `${review}?repo=${repo}`, grow: false, act: async page => {
       await reviewReady(page);
+      if (plainRepo !== undefined) {
+        await ensureFixIn(page, runId, plainRepo);
+      }
       await ensureDone(page);
       await page.locator('button[data-review-done]').click();
       await page.waitForSelector('.frp', { timeout: 10000 });
       const preview = page.waitForResponse(r => r.url().includes('/rerun/preview') && r.status() === 200, { timeout: 30000 });
       await page.locator('.frp button.mode', { hasText: 'Patch' }).click();
       await preview;
+      if (plainRepo !== undefined) {
+        await fixesOfAllRepos(page, [repo, plainRepo]);
+      }
     } },
   ];
   if (plainRepo !== undefined) {
@@ -420,8 +451,107 @@ async function ensureDone(page) {
   await ensureLogged(page);
   await idle(page);
   await page.locator('.bdt button', { hasText: 'Fixes' }).click();
+  const finish = page.waitForRequest(r => r.method() === 'POST' && new URL(r.url()).pathname.endsWith('/buddy/finish'), { timeout: 10000 });
   await page.locator('.bdfin button', { hasText: 'Finish review' }).click();
+  await finish.catch(() => {
+    throw new Error('Finish review sent no POST …/buddy/finish');
+  });
   await page.waitForSelector('button[data-review-done="true"]', { timeout: WAIT });
+}
+
+/**
+ * The overlay's defaults: below 1280px it starts as the "Buddy" pill and opens on tap; from 1280px
+ * it opens with the review, and the pane gets a right gutter so the overlay covers neither the
+ * commits' "made by" column nor the diffs.
+ */
+async function buddyLayout(page) {
+  const width = page.viewportSize().width;
+  if (width < 1280) {
+    if (await page.locator('.bdo').count() > 0 || await page.locator('.bdp').count() === 0) {
+      throw new Error(`at ${width}px the buddy should start as the pill`);
+    }
+    await page.locator('.bdp').click();
+    await page.waitForSelector('.bdo', { timeout: 5000 });
+    return;
+  }
+  await page.waitForSelector('.bdo', { timeout: 5000 }).catch(() => {
+    throw new Error(`at ${width}px the buddy should open with the review`);
+  });
+  if (await page.locator('.rvx.bdg').count() === 0) {
+    throw new Error('the open buddy gives the review pane no gutter (.rvx.bdg)');
+  }
+  /* eslint-disable no-undef -- runs in the browser */
+  const covered = await page.evaluate(() => {
+    const overlay = document.querySelector('.bdo').getBoundingClientRect();
+    // The overview's commit rows (with their "made by" column) and its header.
+    const boxes = [...document.querySelectorAll('.rvx .rvp .rvcm, .rvx .rvp .tsh')].map(el => el.getBoundingClientRect()).filter(box => box.width > 0);
+    return boxes.length === 0 ? null : boxes
+      .filter(box => box.right > overlay.left + 1 && box.bottom > overlay.top && box.top < overlay.bottom)
+      .map(box => `${Math.round(box.left)}–${Math.round(box.right)}`);
+  });
+  /* eslint-enable no-undef */
+  if (covered === null) {
+    throw new Error('the review overview shows no commit rows to check the overlay against');
+  }
+  if (covered.length > 0) {
+    throw new Error(`the overlay covers review content at x ${covered.join(', ')}`);
+  }
+}
+
+/** The PR `repo` has at least one logged fix, made through the API (its own buddy, no screen). */
+async function ensureFixIn(page, runId, repo) {
+  const error = await page.evaluate(async ({ runId, repo, wait }) => {
+    const base = `/api/runs/${encodeURIComponent(runId)}/review/${encodeURIComponent(repo)}/buddy`;
+    const call = async (method, path, body) => {
+      const response = await fetch(base + path, { method, headers: { 'content-type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
+      return response.ok ? response.json() : Promise.reject(new Error(`${method} ${path}: HTTP ${response.status}`));
+    };
+    const settle = async () => {
+      const until = Date.now() + wait;
+      for (;;) {
+        const view = await call('GET', '');
+        if (view.status !== 'thinking' && view.status !== 'streaming') {
+          return view;
+        }
+        if (Date.now() > until) {
+          throw new Error(`the ${repo} buddy stays ${view.status}`);
+        }
+        await new Promise(done => setTimeout(done, 200));
+      }
+    };
+    try {
+      let view = await call('GET', '');
+      if (view.fixes.length > 0) {
+        return undefined;
+      }
+      await call('POST', '/start');
+      await settle();
+      await call('POST', '/messages', { text: 'Is anything missing from the notes? Propose one fix with propose_fix.' });
+      view = await settle();
+      const card = view.entries.find(entry => entry.kind === 'proposal' && entry.state === 'pending');
+      if (card === undefined) {
+        return `the ${repo} buddy proposed no fix: ${JSON.stringify(view).slice(0, 600)}`;
+      }
+      await call('POST', `/proposals/${encodeURIComponent(card.id)}`, { decision: 'log' });
+      await call('POST', '/finish');
+      return undefined;
+    } catch (failure) {
+      return failure.message;
+    }
+  }, { runId, repo, wait: WAIT });
+  if (error !== undefined) {
+    throw new Error(error);
+  }
+}
+
+/** The fix-rerun panel carries the fixes of every repo: in its strip and in the extra context. */
+async function fixesOfAllRepos(page, repos) {
+  const strip = await page.locator('.frp [data-fix-repos]').textContent({ timeout: 5000 }).catch(() => '');
+  const note = await page.locator('.frp textarea').inputValue();
+  const missing = repos.filter(r => !new RegExp(`\\b${r}\\b`).test(strip) || !note.includes(r));
+  if (missing.length > 0) {
+    throw new Error(`the rerun panel lacks the fixes of ${missing.join(', ')}`);
+  }
 }
 
 /**
