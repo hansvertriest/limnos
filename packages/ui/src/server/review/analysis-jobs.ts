@@ -6,29 +6,43 @@ import type { ReviewCache } from './review-cache.js';
 
 /** Finished analyses kept in memory; older ones are read back from the cache when asked for. */
 const KEEP_IN_MEMORY = 6;
+/** A failed analysis is tried again on the next request after this long, doubling per failure up to {@link MAX_RETRY_MS}. */
+export const RETRY_AFTER_MS = 10_000;
+const MAX_RETRY_MS = 5 * 60_000;
 
 interface Job {
   checks: ReviewChecks;
   readonly done: Promise<void>;
+  /** When it failed, and how many times in a row. */
+  failedAt?: number;
+  failures: number;
 }
 
 /**
  * The background dyffle analyses of PRs, one at a time (indexing is CPU heavy), keyed by repo and
  * commits. Asking for a PR's state starts its analysis when there is none; the answer is at once:
- * `indexing` with progress, `ready`, or `failed` with the reason. A failed one is not retried
- * until the server restarts (the commits it analysed don't change).
+ * `indexing` with progress, `ready`, or `failed` with the reason. A failed one (a transient git lock,
+ * node_modules not installed yet) is started again by a request after a short back-off, which
+ * doubles with each failure in a row.
  */
 export class AnalysisJobs {
   private readonly jobs = new Map<string, Job>();
   private readonly results = new Map<string, Index>();
   private queue: Promise<void> = Promise.resolve();
 
-  constructor(private readonly analyzer: ChangeAnalyzer, private readonly cache: ReviewCache) {}
+  constructor(
+    private readonly analyzer: ChangeAnalyzer,
+    private readonly cache: ReviewCache,
+    private readonly clock: () => number = Date.now,
+  ) {}
 
   /** The analysis state of a PR, starting it if needed. */
   public checks(request: Omit<AnalysisRequest, 'cacheDir'>): ReviewChecks {
     const key = keyOf(request);
     const job = this.jobs.get(key);
+    if (job?.failedAt !== undefined && this.clock() - job.failedAt >= Math.min(RETRY_AFTER_MS * 2 ** (job.failures - 1), MAX_RETRY_MS)) {
+      return this.start(key, request, job.failures).checks;
+    }
     if (job !== undefined) {
       return job.checks;
     }
@@ -57,9 +71,10 @@ export class AnalysisJobs {
     await this.jobs.get(keyOf(request))?.done;
   }
 
-  private start(key: string, request: Omit<AnalysisRequest, 'cacheDir'>): Job {
+  private start(key: string, request: Omit<AnalysisRequest, 'cacheDir'>, failures = 0): Job {
     const full: AnalysisRequest = { ...request, cacheDir: this.cache.dir };
     const job: Job = {
+      failures,
       checks: { status: 'indexing', progress: { phase: 'queued' } },
       done: this.queue.then(async () => {
         job.checks = { status: 'indexing', progress: { phase: 'base' } };
@@ -71,6 +86,8 @@ export class AnalysisJobs {
           job.checks = { status: 'ready' };
         } catch (error) {
           job.checks = { status: 'failed', message: error instanceof Error ? error.message : String(error) };
+          job.failedAt = this.clock();
+          job.failures = failures + 1;
         }
       }),
     };

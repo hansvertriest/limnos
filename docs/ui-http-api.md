@@ -121,7 +121,7 @@ lines), which gives every hunk and symbol its `steps` (storage paths, in run ord
 |---|---|
 | `indexing` | dyffle runs in the background; `progress` is `{ phase: 'queued' \| 'base' \| 'change', done?, total? }` (files indexed). The plain diff is there already: ask again to get the checks |
 | `ready` | `counts` on the summary; `symbols` per file and `findings` in the review |
-| `failed` | dyffle could not analyse it (`message`); the plain diff stays |
+| `failed` | dyffle could not analyse it (`message`); the plain diff stays. A request 10 s after the failure starts it again (the wait doubles with each failure in a row, up to 5 min) |
 | `unsupported` | not a NestJS or Vue project (no `@nestjs/core`, `@nestjs/common`, `vue` or `nuxt` in the root `package.json` at the head); a plain diff only |
 
 The first request for a PR starts its analysis; analyses run one at a time, in a worker thread so
