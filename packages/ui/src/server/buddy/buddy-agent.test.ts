@@ -57,8 +57,9 @@ describe('SdkBuddyAgent', () => {
     expect(options).toMatchObject({
       cwd: '/co', systemPrompt: 'SYSTEM', settingSources: [], permissionPrompts: 'none', tools: ['Read', 'Grep', 'Glob'], includePartialMessages: true, model: 'claude-x',
     });
-    expect(options?.allowedTools).toEqual(['Read', 'Grep', 'Glob', 'mcp__review__propose_fix', 'mcp__review__log_fix', 'mcp__review__finish_review', 'mcp__review__show_diff']);
+    expect(options?.allowedTools).toEqual(['mcp__review__propose_fix', 'mcp__review__log_fix', 'mcp__review__finish_review', 'mcp__review__show_diff']);
     expect(Object.keys(options?.mcpServers ?? {})).toEqual(['review']);
+    expect(options?.hooks?.PreToolUse?.[0]).toMatchObject({ matcher: 'Read|Grep|Glob', onFailure: 'block' });
     expect(options?.env?.['GIT_DIR']).toBeUndefined();
     expect(options?.resume).toBeUndefined();
   });

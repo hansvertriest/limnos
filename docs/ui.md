@@ -121,8 +121,10 @@ described [below](#rerun-with-fixes).
 
 ### Review Buddy
 
-An agent that goes over the open PR with you, one per PR (run + repo). `buddy` in `services.ts` is
-the `BuddyStore`; the review screen opens it with the PR and it follows
+An agent that goes over the open PR with you, one per PR (run + repo). It reads code with Read,
+Grep and Glob only, and only inside its checkout of the PR head: a PreToolUse hook refuses any path
+that resolves outside it, through `..` or a symlink (`server/buddy/checkout-read-guard.ts`). It has
+no write or shell tools. `buddy` in `services.ts` is the `BuddyStore`; the review screen opens it with the PR and it follows
 `GET …/review/:repo/buddy/events` (see [Review Buddy](ui-http-api.md#review-buddy)).
 
 - **Overlay.** A floating panel at the bottom right of the review, open when the review opens. The

@@ -1,16 +1,17 @@
 /**
  * @mechanic buddy-agent
  * @responsibility Run one turn of the Review Buddy as an Agent SDK session: read-only code tools, the fix tools, and the reply streamed as text deltas.
- * @hides An Adapter over the SDK's `query()`. Hides the session options (the system prompt as given, no machine settings, only Read, Grep and Glob plus the in-process `review` MCP server, nobody to approve so everything else is denied, partial messages on), mapping stream events to text deltas and tool calls, resuming the session by id and falling back to a fresh session with a recap when it can't be resumed, aborting, and the zod schemas of the fix tools.
+ * @hides An Adapter over the SDK's `query()`. Hides the session options (the system prompt as given, no machine settings, only Read, Grep and Glob, kept inside the checkout by a PreToolUse hook that resolves symlinks, plus the in-process `review` MCP server, nobody to approve so everything else is denied, partial messages on), mapping stream events to text deltas and tool calls, resuming the session by id and falling back to a fresh session with a recap when it can't be resumed, aborting, and the zod schemas of the fix tools.
  * @interface run(turn, sink, signal) → { ok, sessionId?, error? }; the turn carries the prompts, the checkout to work in, the session to resume and the toolset that handles the fix tools.
  * @dependsOn ui-api-contract
  * @rejected A long-lived streaming-input session per review: it dies with the server, while resume-by-id survives a restart and a turn is one request.
- * @invariant The buddy never writes: its only built-in tools are Read, Grep and Glob, and the fix tools change the fix list, never code.
+ * @invariant The buddy never writes: its only built-in tools are Read, Grep and Glob, they never read outside the PR checkout, and the fix tools change the fix list, never code.
  */
 import { createSdkMcpServer, query as sdkQuery, tool } from '@anthropic-ai/claude-agent-sdk';
-import type { Options, SDKMessage } from '@anthropic-ai/claude-agent-sdk';
+import type { HookCallback, Options, SDKMessage } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
 import type { FixDraft } from '../../contract/ui-api-contract.js';
+import { CODE_TOOLS, checkReadInside } from './checkout-read-guard.js';
 
 /** What the fix tools do; the buddy service implements it. Each answers the text the agent reads back. */
 export interface BuddyToolset {
@@ -60,7 +61,6 @@ export interface SdkBuddyAgentOptions {
 
 const CLIENT_APP = 'limnos-ui/0.0.0';
 const SERVER = 'review';
-const CODE_TOOLS = ['Read', 'Grep', 'Glob'];
 const FIX_TOOLS = ['propose_fix', 'log_fix', 'finish_review', 'show_diff'];
 
 const draftShape = {
@@ -156,7 +156,10 @@ export class SdkBuddyAgent implements BuddyAgent {
       permissionMode: 'default',
       permissionPrompts: 'none',
       tools: [...CODE_TOOLS],
-      allowedTools: [...CODE_TOOLS, ...FIX_TOOLS.map(name => `mcp__${SERVER}__${name}`)],
+      // The code tools are not in allowedTools: a bare rule there allows every path. The hook allows
+      // them only inside the checkout instead.
+      allowedTools: FIX_TOOLS.map(name => `mcp__${SERVER}__${name}`),
+      hooks: { PreToolUse: [{ matcher: CODE_TOOLS.join('|'), hooks: [readGuard(turn.cwd)], onFailure: 'block' }] },
       mcpServers: { [SERVER]: fixServer(turn.tools) },
       includePartialMessages: true,
       maxTurns: this.options.maxTurns ?? 40,
@@ -166,6 +169,23 @@ export class SdkBuddyAgent implements BuddyAgent {
       env: { ...env, CLAUDE_AGENT_SDK_CLIENT_APP: CLIENT_APP },
     };
   }
+}
+
+/** The PreToolUse hook that keeps Read, Grep and Glob inside the checkout, symlinks included. */
+export function readGuard(root: string): HookCallback {
+  return async input => {
+    if (input.hook_event_name !== 'PreToolUse') {
+      return {};
+    }
+    const decision = await checkReadInside(root, input.tool_name, input.tool_input);
+    return {
+      hookSpecificOutput: {
+        hookEventName: 'PreToolUse',
+        permissionDecision: decision.allow ? 'allow' : 'deny',
+        ...decision.allow ? {} : { permissionDecisionReason: decision.reason },
+      },
+    };
+  };
 }
 
 /** The in-process MCP server with the fix tools. */
