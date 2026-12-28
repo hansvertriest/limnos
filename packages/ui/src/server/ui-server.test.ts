@@ -35,7 +35,8 @@ steps:
     git: { commit: none }
   - id: last
     kind: command
-    run: echo last
+    # The gated executor holds a command with "wait" in it while closed.
+    run: echo last wait
     git: { commit: none }
 `;
 
@@ -173,6 +174,12 @@ describe('the UI server', () => {
     expect(badFrom.status).toBe(422);
     expect(badFrom.body.errors[0]?.path).toBe('from');
     expect((await call<{ errors: { code: string }[] }>('POST', routes.rerun(parent), { from: 'nope' })).status).toBe(422);
+    for (const route of [routes.rerunPreview(parent), routes.rerun(parent)]) {
+      const patchWithFixes = await call<{ errors: { path: string; message: string }[] }>('POST', route, { from: 'wait', mode: 'patch', pipelineDir: '.limnos/reviews/x/suggested-pipeline' });
+      expect(patchWithFixes.status).toBe(422);
+      expect(patchWithFixes.body.errors[0]?.path).toBe('mode');
+      expect(patchWithFixes.body.errors[0]?.message).toMatch(/is a Reforge/);
+    }
 
     await writeFile(join(project.root, 'notes.md'), 'use JWT');
     const form = new FormData();
@@ -261,13 +268,22 @@ describe('the UI server', () => {
     expect((await call<ApiError>('POST', routes.pause(runId))).status).toBe(409);
     expect((await call<ApiError>('POST', routes.pause('20261224-0000-abc'))).status).toBe(404);
     expect((await call<ApiError>('POST', routes.resume('20261224-0000-abc'))).status).toBe(404);
+    // The resumed step is held until the stream has switched to live, however long its poll takes.
+    executor.close();
     expect(await call('POST', routes.resume(runId))).toEqual({ status: 202, body: { runId } });
     expect((await call<ApiError>('POST', routes.resume(runId))).status).toBe(409);
 
     // Followed live again: a fresh snapshot of the owned run, its events from RunResumed on, then end.
+    let live: SseFrame | undefined;
+    while (live === undefined) {
+      const frame = await reader.next();
+      expect(frame?.event).not.toBe('end');
+      if (frame?.event === 'snapshot' && (frame.data as Extract<RunStreamFrame, { type: 'snapshot' }>).view.owned) {
+        live = frame;
+      }
+    }
+    executor.open();
     const rest = await reader.rest();
-    const snapshot = rest.find(frame => frame.event === 'snapshot' && (frame.data as Extract<RunStreamFrame, { type: 'snapshot' }>).view.owned);
-    expect(snapshot).toBeDefined();
     expect(rest.at(-1)).toEqual({ event: 'end', data: { type: 'end', status: 'succeeded' } });
     const done = await settle(runId);
     expect(done.run.status).toBe('succeeded');

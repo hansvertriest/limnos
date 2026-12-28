@@ -233,6 +233,10 @@ export class UiHttpApi {
     if (!from.ok) {
       return invalid(from.errors.map(error => ({ ...error, path: 'from' })));
     }
+    if (body['mode'] === 'patch' && body['pipelineDir'] !== undefined) {
+      // A pipeline fix means Reforge: a patch keeps the nodes' results, so a changed pipeline can't apply to them.
+      return invalid([{ code: 'invalid-value', path: 'mode', message: 'a rerun with a suggested pipeline (`pipelineDir`) is a Reforge: `mode: patch` can\'t carry pipeline fixes' }]);
+    }
     const staged: StagedUploads = await this.uploads.stage(uploads);
     try {
       const rerun = rerunRequest(parent, from.value, body, staged.files);
