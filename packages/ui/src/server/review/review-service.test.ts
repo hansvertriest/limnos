@@ -9,7 +9,7 @@ import { ScriptedExecutor, seedRepo, testProject } from '../../testing/ui-test-k
 import type { RepoEdits, TestProject } from '../../testing/ui-test-kit.js';
 import { AnalysisJobs } from './analysis-jobs.js';
 import { InlineChangeAnalyzer } from './change-analyzer.js';
-import { REVIEW_CACHE_DIR, ReviewCache } from './review-cache.js';
+import { DYFFLE_VERSION, REVIEW_CACHE_DIR, ReviewCache } from './review-cache.js';
 import { GitRepo } from './git-repo.js';
 import { ReviewService } from './review-service.js';
 
@@ -188,6 +188,9 @@ describe('a NestJS repo', () => {
     const review = await ready(runId);
     const cache = new ReviewCache(join(project.root, REVIEW_CACHE_DIR));
     expect(cache.readSync(cache.basePath(review.summary.baseSha))?.kind).toBe('base');
+    // Keyed by the dyffle version and the review format, so an upgrade never reads an old index.
+    expect(cache.basePath(review.summary.baseSha)).toBe(join(project.root, REVIEW_CACHE_DIR, `dyffle-${DYFFLE_VERSION}.f1`, `base-${review.summary.baseSha}.json`));
+    expect(DYFFLE_VERSION).toMatch(/^\d+\.\d+\.\d+/);
     expect(cache.hasChange(review.summary.baseSha, review.summary.headSha)).toBe(true);
     // A new server (fresh jobs) answers ready at once from the cache.
     const fresh = new ReviewService(engine, new AnalysisJobs(new InlineChangeAnalyzer(), cache));

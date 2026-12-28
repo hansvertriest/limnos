@@ -129,10 +129,12 @@ the server stays responsive. Each commit is indexed in a detached temporary work
 repo (removed afterwards, borrowing a `node_modules` from the run's worktree or the source repo
 for types), so the run's own worktree is never read.
 
-**Cache.** dyffle's indexes are kept in `<project>/.limnos/review-cache/`: `base-<sha>.json` is the
-base index of a commit (built once per base commit, shared by every run that starts there) and
-`change-<base>-<head>.json` the analysed PR. Both are keyed by commits, so they never go stale;
-deleting the folder only costs a rebuild.
+**Cache.** dyffle's indexes are kept in `<project>/.limnos/review-cache/dyffle-<version>.f<n>/`, a
+folder per installed dyffle version and limnos review format (`REVIEW_FORMAT_VERSION`), so an
+upgrade of either starts a fresh cache instead of reading indexes of an older shape (old folders can
+be deleted). In it, `base-<sha>.json` is the base index of a commit (built once per base commit,
+shared by every run that starts there) and `change-<base>-<head>.json` the analysed PR. Both are
+keyed by commits, so they never go stale; deleting the folder only costs a rebuild.
 
 **Shapes** (all in the contract):
 
