@@ -2,14 +2,16 @@
  * @mechanic output-view-store
  * @responsibility Hold the open step output in the browser: its content, its state, the How it was made tab, its line comments and overall comment, and its viewed mark.
  * @hides A reducer behind a small reactive store (Preact signals). Hides loading an output and the node's provenance once per node, the output and How it was made tabs, the line a comment is being written on (a tap on the gutter on a phone), saving comments and viewed marks through the API and applying the step buddy stream's `comments` frames so another tab or device stays current, and turning failed calls into one message.
- * @interface open(runId, listed node, output?), retry(), close(); setTab(output | making), setViewed(viewed); a listener hears each saved step review; the `state` signal. Line comments, the overall comment and ask(line comment) come with the comments step.
- * @dependsOn ui-api-client, ui-api-contract, output-view-state, output-presentation
+ * @interface open(runId, listed node, output?), retry(), close(); setTab(output | making), setViewed(viewed); startComment(line), cancelComment(), saveComment(text), editComment(id, text), removeComment(id), setOverall(text); ask(line?, comment id?) opens the step's buddy about the output shown; dismiss(); a listener hears each step review saved here or relayed by the step buddy; the `state` signal.
+ * @dependsOn ui-api-client, ui-api-contract, output-view-state, output-presentation, buddy-view-store
  * @rejected Putting the open output in review-store: the picker and the buddy follow the subject, while comments, tabs and content belong only to the output pane, and would re-render the picker on every keystroke.
  */
 import { signal } from '@preact/signals';
 import type { ReadonlySignal } from '@preact/signals';
 import type { UiApiClient } from '../api/ui-api-client';
+import { subjectKey } from '../../contract/ui-api-contract';
 import type { NodeOutput, OutputReview, StepProvenance, StepReviewNode } from '../../contract/ui-api-contract';
+import type { BuddyStore } from './buddy-store';
 import { outputState } from '../presentation/output-presentation';
 import { OutputViewReducer } from './output-view-reducer';
 import type { OutputViewAction } from './output-view-reducer';
@@ -17,6 +19,13 @@ import type { OutputTab, OutputViewState } from './output-view-state';
 
 /** Hears every step review this store saved, so the picker's ticks and progress follow (review-store). */
 export type StepReviewListener = (review: OutputReview) => void;
+
+/** What this store needs of the step's Review Buddy: open it on the step, ask about a line or comment, hear its relayed reviews. */
+export type StepBuddy = Pick<BuddyStore, 'open' | 'ask' | 'onStepReview'>;
+
+const NO_BUDDY: StepBuddy = { open: () => undefined, ask: () => undefined, onStepReview: () => () => undefined };
+
+type ReviewApi = Pick<UiApiClient, 'getStepReview' | 'addStepComment' | 'updateStepComment' | 'removeStepComment' | 'setStepOverall'>;
 
 /** The open step output, folded by {@link OutputViewReducer}. Outputs are cached by hash, provenance by node. */
 export class OutputViewStore {
@@ -27,12 +36,22 @@ export class OutputViewStore {
   /** What is shown: the output's cache key (or its state), so showing it again is a no-op. */
   private shownKey: string | null = null;
   private provenanceKey: string | null = null;
+  /** The node whose review was asked for, so it loads once per node. */
+  private reviewKey: string | null = null;
   private generation = 0;
 
   constructor(
-    private readonly api: Pick<UiApiClient, 'readOutput' | 'getStepProvenance' | 'setStepViewed'>,
+    private readonly api: Pick<UiApiClient, 'readOutput' | 'getStepProvenance' | 'setStepViewed'> & ReviewApi,
     private readonly onReview: StepReviewListener = () => undefined,
-  ) {}
+    private readonly buddy: StepBuddy = NO_BUDDY,
+  ) {
+    this.buddy.onStepReview((runId, review) => {
+      if (this.current.value?.runId === runId) {
+        this.dispatch({ type: 'review', review });
+      }
+      this.onReview(review);
+    });
+  }
 
   public get state(): ReadonlySignal<OutputViewState | null> {
     return this.current;
@@ -66,6 +85,7 @@ export class OutputViewStore {
     if (availability.kind !== 'didnt-run') {
       this.loadProvenance(runId, node);
     }
+    this.loadReview(runId, node.path);
   }
 
   /** Reads the output shown again (the Retry of a failed load). */
@@ -83,6 +103,7 @@ export class OutputViewStore {
     this.generation += 1;
     this.shownKey = null;
     this.provenanceKey = null;
+    this.reviewKey = null;
     this.current.value = null;
   }
 
@@ -107,6 +128,111 @@ export class OutputViewStore {
         this.dispatch({ type: 'failed', message: `Couldn't save the viewed mark: ${messageOf(error)}` });
       }
     }
+  }
+
+  /** Opens a composer on a source line of the output shown (only where it takes a comment). */
+  public startComment(line: number): void {
+    this.dispatch({ type: 'comment-line', line });
+  }
+
+  public cancelComment(): void {
+    this.dispatch({ type: 'comment-line', line: null });
+  }
+
+  /** Saves the comment being written; the composer stays open with its text when the save fails. */
+  public async saveComment(text: string): Promise<boolean> {
+    const state = this.current.value;
+    const body = text.trim();
+    if (state === null || state.output === null || state.commentLine === null || body === '') {
+      return false;
+    }
+    const { output, commentLine: line } = state;
+    const saved = await this.save(state, 'Couldn\'t save the comment', () => this.api.addStepComment(state.runId, state.path, { output, line, text: body }));
+    if (saved && this.current.value?.commentLine === line) {
+      this.dispatch({ type: 'comment-line', line: null });
+    }
+    return saved;
+  }
+
+  public editComment(id: string, text: string): Promise<boolean> {
+    const state = this.current.value;
+    const body = text.trim();
+    if (state === null || body === '') {
+      return Promise.resolve(false);
+    }
+    return this.save(state, 'Couldn\'t save the comment', () => this.api.updateStepComment(state.runId, state.path, id, { text: body }));
+  }
+
+  public removeComment(id: string): Promise<boolean> {
+    const state = this.current.value;
+    if (state === null) {
+      return Promise.resolve(false);
+    }
+    return this.save(state, 'Couldn\'t remove the comment', () => this.api.removeStepComment(state.runId, state.path, id));
+  }
+
+  /** Saves the step's overall comment ('' clears it); an unchanged text is not saved. */
+  public setOverall(text: string): Promise<boolean> {
+    const state = this.current.value;
+    const body = text.trim();
+    if (state === null || body === state.overall) {
+      return Promise.resolve(false);
+    }
+    return this.save(state, 'Couldn\'t save the overall comment', () => this.api.setStepOverall(state.runId, state.path, { text: body }));
+  }
+
+  /** Opens the step's buddy on the output shown, about a line or one of its comments when given. */
+  public ask(line?: number, commentId?: string): void {
+    const state = this.current.value;
+    if (state === null) {
+      return;
+    }
+    this.buddy.open(state.runId, subjectKey({ kind: 'step', path: state.path }));
+    this.buddy.ask({
+      ...state.output === null ? {} : { output: state.output },
+      ...line === undefined ? {} : { line },
+      ...commentId === undefined ? {} : { comment: commentId },
+    });
+  }
+
+  /** Clears the last error. */
+  public dismiss(): void {
+    this.dispatch({ type: 'dismiss' });
+  }
+
+  /** One review write: fold the review it returns and tell the listener, or say why it failed. */
+  private async save(state: OutputViewState, failure: string, write: () => Promise<OutputReview>): Promise<boolean> {
+    try {
+      const review = await write();
+      if (this.current.value?.runId === state.runId) {
+        this.dispatch({ type: 'review', review });
+      }
+      this.onReview(review);
+      return true;
+    } catch (error) {
+      if (this.current.value?.runId === state.runId && this.current.value.path === state.path) {
+        this.dispatch({ type: 'failed', message: `${failure}: ${messageOf(error)}` });
+      }
+      return false;
+    }
+  }
+
+  /** The node's output review, once per node; the buddy stream and the writes keep it current after. */
+  private loadReview(runId: string, path: string): void {
+    const key = [runId, path].join('\0');
+    if (key === this.reviewKey) {
+      return;
+    }
+    this.reviewKey = key;
+    this.api.getStepReview(runId, path).then(review => {
+      if (this.reviewKey === key) {
+        this.dispatch({ type: 'review', review });
+      }
+    }, (error: unknown) => {
+      if (this.reviewKey === key) {
+        this.dispatch({ type: 'failed', message: `Couldn't load the comments: ${messageOf(error)}` });
+      }
+    });
   }
 
   private async loadOutput(generation: number, runId: string, path: string, name: string): Promise<void> {

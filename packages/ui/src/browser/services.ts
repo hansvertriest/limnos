@@ -22,10 +22,10 @@ export const runView = new RunViewStore(api);
 export const theme = new Theme();
 /** The open review: the run's Steps group and PRs, and the subject shown. */
 export const review = new ReviewStore(api);
-/** The step output shown in the review; a saved viewed mark moves the picker's tick and progress. */
-export const outputView = new OutputViewStore(api, saved => review.applyStepReview(saved));
-/** The Review Buddy of the PR shown. */
+/** The Review Buddy of the subject shown: a PR or a step. */
 export const buddy = new BuddyStore(api);
+/** The step output shown in the review; a saved (or relayed) review moves the picker's ticks, counts and progress. */
+export const outputView = new OutputViewStore(api, saved => review.applyStepReview(saved), buddy);
 /** The review frame's dyffle page: its live events come over the tab's one stream. */
 export const viewerBridge = new ViewerBridge(api, window);
 /** An edited fix list on its way from the Rerun with fixes panel to the full Reforge / Patch form. */
