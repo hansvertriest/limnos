@@ -2,7 +2,7 @@ import { useEffect, useState } from 'preact/hooks';
 import type { ExtraContextItem } from '../../contract/ui-api-contract';
 import { ApiFailure } from '../api/ui-api-client';
 import {
-  axisTicks, cancelAction, displayNode, displayRun, formatDuration, formatTime, formatTokens, formatUsd, pauseAction, shortSha,
+  axisTicks, cancelAction, displayNode, displayRun, formatDuration, formatTime, formatTokens, formatUsd, pauseAction, pauseTargetText, shortSha,
   sliceDisplay, timelineRows,
 } from '../presentation/node-presentation';
 import type { TimelineRow } from '../presentation/node-presentation';
@@ -80,7 +80,7 @@ function RunHeader({ state }: { readonly state: RunViewState }) {
   const display = displayRun(run, { owned: state.owned, lastEventAt: state.lastEventAt, now: now.value });
   const failedNode = state.nodes.find(n => n.status === 'failed' && n.kind !== 'stack');
   const cancel = cancelAction(run, state.owned);
-  const pause = pauseAction(run, state.pauseRequested, state.nodes);
+  const pause = pauseAction(run, state.pauseRequested, state.nodes, state.pauseAfter);
   const [pauseError, setPauseError] = useState<string | null>(null);
   const [pauseBusy, setPauseBusy] = useState(false);
   const callPause = async (call: () => Promise<unknown>): Promise<void> => {
@@ -139,6 +139,9 @@ function RunHeader({ state }: { readonly state: RunViewState }) {
           {pause.kind === 'pause' && (
             <button class="sec" disabled={pauseBusy} title="Let the current step finish, then stop the run as paused" onClick={() => void callPause(() => api.pause(run.id))}>Pause</button>
           )}
+          {pause.kind === 'target' && (
+            <button class="sec" disabled={pauseBusy} title="Pause after the current step instead of the chosen one" onClick={() => void callPause(() => api.pause(run.id))}>Pause now</button>
+          )}
           {pause.kind === 'resume' && (
             <button class="pri" disabled={pauseBusy} title="Continue this run where it paused, on its snapshot" onClick={() => void callPause(() => api.resume(run.id))}>Resume</button>
           )}
@@ -170,6 +173,14 @@ function RunHeader({ state }: { readonly state: RunViewState }) {
         <div class="strip lvs pause">
           <span>Pausing after {pause.after !== undefined ? <span class="mono">{pause.after}</span> : 'the current step'}…</span>
           <span class="fnt">the step finishes first</span>
+          <span class="sp" />
+          <button class="lnk" disabled={pauseBusy} onClick={() => void callPause(() => api.pause(run.id, { cancel: true }))}>Undo</button>
+        </div>
+      )}
+      {pause.kind === 'target' && (
+        <div class="strip lvs pause">
+          <span>{pauseTargetText('')}<span class="mono">{pause.after}</span></span>
+          <span class="fnt">chosen at launch · it pauses once that step has finished</span>
           <span class="sp" />
           <button class="lnk" disabled={pauseBusy} onClick={() => void callPause(() => api.pause(run.id, { cancel: true }))}>Undo</button>
         </div>

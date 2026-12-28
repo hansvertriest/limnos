@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Run, StepRun } from '../../contract/ui-api-contract';
 import {
-  axisTicks, cancelAction, displayNode, displayRun, displaySummary, formatDuration, formatTokens, formatUsd, pauseAction, previewActionDisplay, sliceDisplay, slicesOf, STALE_AFTER_MS,
+  axisTicks, cancelAction, displayNode, displayRun, displaySummary, formatDuration, formatTokens, formatUsd, pauseAction, pauseTargetText, previewActionDisplay, sliceDisplay, slicesOf, STALE_AFTER_MS,
   tabsFor, timelineRows, transcriptLine,
 } from './node-presentation';
 
@@ -71,6 +71,9 @@ describe('node-presentation', () => {
     expect(displaySummary({ status: 'running', pauseRequested: true })).toMatchObject({ tone: 'L', aside: 'pausing' });
     expect(displaySummary({ status: 'running' })).toMatchObject({ aside: 'forging' });
     expect(displaySummary({ status: 'paused' }, 'patch')).toMatchObject({ patched: true });
+    expect(displaySummary({ status: 'running', pauseAfter: 'build:02' })).toMatchObject({ tone: 'L', aside: 'will pause after build:02' });
+    expect(displaySummary({ status: 'running', pauseAfter: 'build:02', pauseRequested: true })).toMatchObject({ aside: 'pausing' });
+    expect(pauseTargetText('plan')).toBe('Will pause after plan');
   });
 
   it('offers Pause on a running run, Undo while pausing and Resume on a paused one, owned or not', () => {
@@ -87,6 +90,9 @@ describe('node-presentation', () => {
     expect(pauseAction(run({ status: 'paused', pausedBefore: 'gone' }), false, nodes)).toEqual({ kind: 'resume', before: 'gone' });
     expect(pauseAction(run({ status: 'succeeded' }), true, nodes)).toEqual({ kind: 'none' });
     expect(pauseAction(run({ status: 'failed' }), false, nodes)).toEqual({ kind: 'none' });
+    expect(pauseAction(run(), false, nodes, 'build:02')).toEqual({ kind: 'target', after: 'build:02' });
+    expect(pauseAction(run(), true, nodes, 'build:02')).toEqual({ kind: 'pausing', after: 'build:02/implement' });
+    expect(pauseAction(run({ status: 'paused', pausedBefore: 'report' }), false, nodes, 'build:02')).toEqual({ kind: 'resume', before: 'report' });
   });
 
   it('shows a half-done slice of a paused run as paused, not live', () => {

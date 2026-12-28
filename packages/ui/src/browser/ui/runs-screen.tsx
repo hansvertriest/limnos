@@ -1,6 +1,6 @@
 import type { RunSummary, RunView } from '../../contract/ui-api-contract';
 import {
-  displayNode, displayRun, displaySummary, displaySummaryStatus, formatDuration, formatTime, formatUsd, lastActivity,
+  displayNode, displayRun, displaySummary, displaySummaryStatus, formatDuration, formatTime, formatUsd, lastActivity, pauseTargetText,
 } from '../presentation/node-presentation';
 import { api, router, runsList } from '../services';
 import { OfflineBanner } from './offline-banner';
@@ -99,6 +99,7 @@ function LiveCard({ summary, view }: { readonly summary: RunSummary; readonly vi
   const done = leaves.filter(node => ['succeeded', 'reused', 'failed'].includes(node.status)).length;
   const run = view?.run;
   const pausing = summary.pauseRequested === true || view?.pauseRequested === true;
+  const target = pausing ? undefined : view?.pauseAfter ?? summary.pauseAfter;
   const display = run === undefined
     ? displaySummaryStatus('running')
     : displayRun(run, { owned: view?.owned ?? false, lastEventAt: lastActivity(run, view?.nodes ?? []), now: now.value });
@@ -110,6 +111,7 @@ function LiveCard({ summary, view }: { readonly summary: RunSummary; readonly vi
         <span class="fnt">· {display.status === 'stale' ? 'stale, no events for 20 min' : pausing ? 'pausing after' : 'forging'}</span>{' '}
         <span class="mono" style={{ color: 'var(--em)' }}>{current?.label ?? ''}</span>
         {pausing && <span class="fnt">…</span>}
+        {target !== undefined && <span class="fnt"> · {pauseTargetText('')}<span class="mono">{target}</span></span>}
       </div>
       <div class="mx">
         {view !== undefined && <span>{done} / {leaves.length} nodes</span>}

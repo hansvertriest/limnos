@@ -2,7 +2,7 @@
  * @mechanic node-presentation
  * @responsibility Decide how a run or node is shown: its display status, metal, marks and labels.
  * @hides Pure functions. Hides the mapping from stored state to what the user sees: cancelled derived from a failed status with the cancel error, reused shown as tempered (steel), succeeded as bronze, running as ember, a paused run as banked ember (still), skipped and pending as ash, the patch hammer, a running run not owned by this server with no event for 20 minutes shown as stale, durations, cost and the node label (the `step[:slice]` user form arrives with the run view, since the browser can't use step-path-codec).
- * @interface displayNode(node) / displayRun(run, liveness) / displaySummary(summary, mode?) → { status, tone, word, patched }; sliceDisplay(sub-nodes, runStatus?); timelineRows(nodes); transcriptLine(entry); previewActionDisplay(action); cancelAction(run, owned) (Cancel on a running run this server owns, and on any paused run); pauseAction(run, pauseRequested, nodes); axisTicks(total); formatDuration, formatUsd, formatTokens, shortSha.
+ * @interface displayNode(node) / displayRun(run, liveness) / displaySummary(summary, mode?) → { status, tone, word, patched }; sliceDisplay(sub-nodes, runStatus?); timelineRows(nodes); transcriptLine(entry); previewActionDisplay(action); cancelAction(run, owned) (Cancel on a running run this server owns, and on any paused run); pauseAction(run, pauseRequested, nodes, pauseAfter) (a pending target is `target`, worded by pauseTargetText as r28 says); axisTicks(total); formatDuration, formatUsd, formatTokens, shortSha.
  * @dependsOn ui-api-contract
  * @rejected Status rules inside each screen's markup: the derived states (cancelled, tempered, stale) are exactly the ones that drift when written twice.
  */
@@ -80,14 +80,22 @@ export function displaySummaryStatus(status: Run['status'], mode?: Run['mode']):
   return display(status, mode === 'patch');
 }
 
-/** How a run summary looks with its pause state: `paused · before X`, or `running · pausing`. */
-export function displaySummary(summary: Pick<RunSummary, 'status' | 'pausedBefore' | 'pauseRequested'>, mode?: Run['mode']): Display {
+/** How every surface names a pending target chosen at launch (r28). */
+export function pauseTargetText(after: string): string {
+  return `Will pause after ${after}`;
+}
+
+/** How a run summary looks with its pause state: `paused · before X`, `running · pausing`, or `running · will pause after X`. */
+export function displaySummary(summary: Pick<RunSummary, 'status' | 'pausedBefore' | 'pauseRequested' | 'pauseAfter'>, mode?: Run['mode']): Display {
   const patched = mode === 'patch';
   if (summary.status === 'paused') {
     return display('paused', patched, summary.pausedBefore === undefined ? undefined : `before ${summary.pausedBefore}`);
   }
   if (summary.status === 'running' && summary.pauseRequested === true) {
     return display('running', patched, 'pausing');
+  }
+  if (summary.status === 'running' && summary.pauseAfter !== undefined) {
+    return display('running', patched, `will pause after ${summary.pauseAfter}`);
   }
   return display(summary.status, patched);
 }
@@ -290,18 +298,20 @@ export function cancelAction(run: Run, owned: boolean): CancelAction {
     : { shown: true, enabled: false, hint: 'Started from a terminal: cancel it with Ctrl-C there.' };
 }
 
-/** What the run header offers for pausing: Pause, the pending request with Undo, or Resume. */
+/** What the run header offers for pausing: Pause, a pending target with Undo (Pause now still offered), the pending request with Undo, or Resume. */
 export type PauseAction =
   | { readonly kind: 'none' }
   | { readonly kind: 'pause' }
+  | { readonly kind: 'target'; readonly after: string }
   | { readonly kind: 'pausing'; readonly after?: string }
   | { readonly kind: 'resume'; readonly before?: string };
 
 /**
  * The pause controls of a run. A pause works wherever the run executes, so ownership doesn't
  * matter. `labels` maps storage step-paths to the user form; `after` is the step running now.
+ * A plain request wins over a target (Pause now replaces it).
  */
-export function pauseAction(run: Run, pauseRequested: boolean, nodes: readonly Pick<NodeView, 'path' | 'kind' | 'status' | 'label'>[] = []): PauseAction {
+export function pauseAction(run: Run, pauseRequested: boolean, nodes: readonly Pick<NodeView, 'path' | 'kind' | 'status' | 'label'>[] = [], pauseAfter: string | null = null): PauseAction {
   const labelOf = (path: string): string => nodes.find(n => n.path === path)?.label ?? path;
   if (run.status === 'paused') {
     return run.pausedBefore === undefined ? { kind: 'resume' } : { kind: 'resume', before: labelOf(run.pausedBefore) };
@@ -310,7 +320,7 @@ export function pauseAction(run: Run, pauseRequested: boolean, nodes: readonly P
     return { kind: 'none' };
   }
   if (!pauseRequested) {
-    return { kind: 'pause' };
+    return pauseAfter === null ? { kind: 'pause' } : { kind: 'target', after: pauseAfter };
   }
   const current = nodes.find(n => n.status === 'running' && n.kind !== 'stack');
   return current === undefined ? { kind: 'pausing' } : { kind: 'pausing', after: current.label };

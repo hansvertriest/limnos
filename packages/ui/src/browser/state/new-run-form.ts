@@ -1,8 +1,8 @@
 /**
  * @mechanic new-run-form
  * @responsibility Own the New run form: build a run request from a pipeline's declared inputs and start it.
- * @hides A form controller. Hides which inputs are required (no value and no default), splitting values into inputs (file, text) and repo paths (git), leaving out empty values so the engine applies its defaults, and putting the server's validation errors on their fields.
- * @interface new NewRunForm(gateway); select(entry); setValue(name, value); setTo(step); missing(); start() → new run id or undefined.
+ * @hides A form controller. Hides which inputs are required (no value and no default), splitting values into inputs (file, text) and repo paths (git), leaving out empty values so the engine applies its defaults, the Pause after choices (the pipeline's top-level steps in run order up to `to`, a stack as a whole since its slices don't exist yet, "don't pause" first and the default), and putting the server's validation errors on their fields (`pauseAfter` included).
+ * @interface new NewRunForm(gateway); select(entry); setValue(name, value); setTo(step); setPauseAfter(step | none); pauseChoices(); missing(); start() → new run id or undefined.
  * @dependsOn ui-api-client, ui-api-contract, validation-error
  * @rejected Validating paths or repos in the browser: the engine's input binder already does, and its errors come back on the same fields.
  */
@@ -10,7 +10,7 @@ import { signal } from '@preact/signals';
 import type { ReadonlySignal } from '@preact/signals';
 import { ApiFailure, NO_ERRORS } from '../api/ui-api-client';
 import type { FieldErrors } from '../api/ui-api-client';
-import type { InputSpec, PipelineEntry, StartRunBody, StartedRun } from '../../contract/ui-api-contract';
+import type { InputSpec, PipelineEntry, PipelineStepEntry, StartRunBody, StartedRun } from '../../contract/ui-api-contract';
 
 /** The server call the form makes (a slice of ui-api-client). */
 export interface StartRunGateway {
@@ -32,8 +32,17 @@ export function missingInputs(entry: PipelineEntry, values: Readonly<Record<stri
   return entry.inputs.filter(input => isRequired(input) && (values[input.name] ?? '').trim() === '');
 }
 
+/**
+ * The steps a new run can pause after: the top-level steps before the one it stops at (`to`, or
+ * the last step), in run order. A stack is one choice: its slices don't exist before the run.
+ */
+export function pauseChoices(entry: PipelineEntry, to: string): PipelineStepEntry[] {
+  const stop = to === '' ? entry.steps.length - 1 : entry.steps.findIndex(step => step.id === to);
+  return entry.steps.slice(0, Math.max(stop, 0));
+}
+
 /** The run request: git inputs as repo paths, the rest as input values, empty ones left out. */
-export function buildStartRunBody(entry: PipelineEntry, values: Readonly<Record<string, string>>, to: string): StartRunBody {
+export function buildStartRunBody(entry: PipelineEntry, values: Readonly<Record<string, string>>, to: string, pauseAfter = ''): StartRunBody {
   const inputs: Record<string, string> = {};
   const repos: Record<string, string> = {};
   for (const input of entry.inputs) {
@@ -47,6 +56,7 @@ export function buildStartRunBody(entry: PipelineEntry, values: Readonly<Record<
     ...Object.keys(inputs).length > 0 ? { inputs } : {},
     ...Object.keys(repos).length > 0 ? { repos } : {},
     ...to !== '' ? { to } : {},
+    ...pauseAfter !== '' ? { pauseAfter } : {},
   };
 }
 
@@ -55,6 +65,8 @@ export class NewRunForm {
   private readonly entryState = signal<PipelineEntry | undefined>(undefined);
   private readonly valueState = signal<Readonly<Record<string, string>>>({});
   private readonly toState = signal('');
+  private readonly pauseState = signal('');
+  private readonly pauseHintState = signal<string | undefined>(undefined);
   private readonly errorState = signal<FieldErrors>(NO_ERRORS);
   private readonly startingState = signal(false);
 
@@ -70,6 +82,16 @@ export class NewRunForm {
 
   public get to(): ReadonlySignal<string> {
     return this.toState;
+  }
+
+  /** The step to pause after; empty for "don't pause". */
+  public get pauseAfter(): ReadonlySignal<string> {
+    return this.pauseState;
+  }
+
+  /** Why the Pause after choice was reset to "don't pause", until it is chosen again. */
+  public get pauseHint(): ReadonlySignal<string | undefined> {
+    return this.pauseHintState;
   }
 
   public get errors(): ReadonlySignal<FieldErrors> {
@@ -89,6 +111,8 @@ export class NewRunForm {
     this.entryState.value = entry;
     this.valueState.value = Object.fromEntries(Object.entries(this.valueState.value).filter(([name]) => names.has(name)));
     this.toState.value = '';
+    this.pauseState.value = '';
+    this.pauseHintState.value = undefined;
     this.errorState.value = NO_ERRORS;
   }
 
@@ -96,8 +120,26 @@ export class NewRunForm {
     this.valueState.value = { ...this.valueState.value, [name]: value };
   }
 
+  /** Sets `to`; a pause choice it leaves out is reset to "don't pause", with a hint. */
   public setTo(step: string): void {
     this.toState.value = step;
+    const chosen = this.pauseState.value;
+    if (chosen !== '' && !this.pauseChoices().some(choice => choice.id === chosen)) {
+      this.pauseState.value = '';
+      this.pauseHintState.value = `Pause after ${chosen} was reset: the run now stops ${step === '' ? 'at the last step' : `after ${step}`}, so it can't pause after ${chosen}.`;
+    }
+  }
+
+  /** Sets the step to pause after; empty for "don't pause". */
+  public setPauseAfter(step: string): void {
+    this.pauseState.value = step;
+    this.pauseHintState.value = undefined;
+  }
+
+  /** The steps the run can pause after, given `to`. */
+  public pauseChoices(): PipelineStepEntry[] {
+    const entry = this.entryState.value;
+    return entry === undefined ? [] : pauseChoices(entry, this.toState.value);
   }
 
   public missing(): InputSpec[] {
@@ -107,7 +149,7 @@ export class NewRunForm {
 
   /** The fields a validation error can land on. */
   public fields(): string[] {
-    return ['pipeline', 'to', ...(this.entryState.value?.inputs ?? []).map(fieldOf)];
+    return ['pipeline', 'to', 'pauseAfter', ...(this.entryState.value?.inputs ?? []).map(fieldOf)];
   }
 
   /** Starts the run; its id, or undefined when it was refused (the errors say why). */
@@ -118,7 +160,7 @@ export class NewRunForm {
     }
     this.startingState.value = true;
     try {
-      const started = await this.gateway.startRun(buildStartRunBody(entry, this.valueState.value, this.toState.value));
+      const started = await this.gateway.startRun(buildStartRunBody(entry, this.valueState.value, this.toState.value, this.pauseState.value));
       this.errorState.value = NO_ERRORS;
       return started.runId;
     } catch (error) {

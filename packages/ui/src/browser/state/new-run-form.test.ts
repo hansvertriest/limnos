@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { ApiFailure } from '../api/ui-api-client';
 import type { PipelineEntry, StartRunBody, StartedRun } from '../../contract/ui-api-contract';
-import { NewRunForm, buildStartRunBody, missingInputs } from './new-run-form';
+import { NewRunForm, buildStartRunBody, missingInputs, pauseChoices } from './new-run-form';
 
 const entry: PipelineEntry = {
   path: 'pipelines/feature.yaml', valid: true, name: 'feature', errors: [],
@@ -63,5 +63,43 @@ describe('new-run-form', () => {
     form.select({ ...entry, path: 'pipelines/other.yaml', inputs: [{ name: 'scope', type: 'file', required: true }] });
     expect(form.values.value).toEqual({ scope: 'a.md' });
     expect(form.to.value).toBe('');
+  });
+
+  it('offers the top-level steps before the stop step as Pause after choices, a stack as a whole', () => {
+    const three: PipelineEntry = { ...entry, steps: [{ id: 'plan', kind: 'agent' }, { id: 'build', kind: 'stack' }, { id: 'report', kind: 'command' }] };
+    expect(pauseChoices(three, '').map(step => step.id)).toEqual(['plan', 'build']);
+    expect(pauseChoices(three, 'build').map(step => step.id)).toEqual(['plan']);
+    expect(pauseChoices(three, 'plan')).toEqual([]);
+    expect(buildStartRunBody(three, {}, '', 'build')).toEqual({ pipeline: 'pipelines/feature.yaml', pauseAfter: 'build' });
+  });
+
+  it('sends pauseAfter, resets it with a hint when `to` leaves it out, and puts its 422 on the field', async () => {
+    const three: PipelineEntry = { ...entry, inputs: [], steps: [{ id: 'plan', kind: 'agent' }, { id: 'build', kind: 'stack' }, { id: 'report', kind: 'command' }] };
+    const sent: StartRunBody[] = [];
+    let refuse = true;
+    const form = new NewRunForm({
+      startRun: body => {
+        sent.push(body);
+        return refuse ? Promise.reject(new ApiFailure(422, 'bad', [{ code: 'invalid-value', path: 'pauseAfter', message: 'no' }])) : Promise.resolve({ runId: 'r1' });
+      },
+    });
+    form.select(three);
+    expect(form.pauseAfter.value).toBe('');
+    form.setPauseAfter('build');
+    form.setTo('report');
+    expect(form.pauseAfter.value).toBe('build');
+    expect(form.pauseHint.value).toBeUndefined();
+    expect(await form.start()).toBeUndefined();
+    expect(form.errors.value.byField.get('pauseAfter')?.[0]?.message).toBe('no');
+    refuse = false;
+    expect(await form.start()).toBe('r1');
+    expect(sent.at(-1)).toEqual({ pipeline: 'pipelines/feature.yaml', to: 'report', pauseAfter: 'build' });
+    form.setTo('build');
+    expect(form.pauseAfter.value).toBe('');
+    expect(form.pauseHint.value).toContain('build');
+    form.setPauseAfter('plan');
+    expect(form.pauseHint.value).toBeUndefined();
+    form.select({ ...three, path: 'pipelines/other.yaml' });
+    expect(form.pauseAfter.value).toBe('');
   });
 });

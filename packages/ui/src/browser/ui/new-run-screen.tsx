@@ -80,7 +80,19 @@ export function NewRunScreen({ pipeline }: { readonly pipeline?: string | undefi
                 <FieldError errors={errors} field="to" />
               </div>
             </div>
-            <div class="cli"><b>limnos run</b> {cliLine(entry, values, form.to.value)}</div>
+            <div class="fld">
+              <div class="l">Pause after <small><code>pauseAfter</code> · optional</small></div>
+              <div>
+                <select value={form.pauseAfter.value} onChange={e => form.setPauseAfter((e.target as HTMLSelectElement).value)}>
+                  <option value="">— don't pause</option>
+                  {form.pauseChoices().map(step => <option key={step.id} value={step.id}>{step.kind === 'stack' ? `${step.id} (every slice)` : step.id}</option>)}
+                </select>
+                {form.pauseHint.value !== undefined && <div class="fnt" style={{ fontSize: '11px', marginTop: '5px' }}>{form.pauseHint.value}</div>}
+                {form.pauseAfter.value !== '' && <div class="fnt" style={{ fontSize: '11px', marginTop: '5px' }}>The run pauses once <code>{form.pauseAfter.value}</code> has finished; Resume continues it.</div>}
+                <FieldError errors={errors} field="pauseAfter" />
+              </div>
+            </div>
+            <div class="cli"><b>limnos run</b> {cliLine(entry, values, form.to.value, form.pauseAfter.value)}</div>
             {errors.general.map((message, i) => <div key={i} class="ferr"><Ticked text={message} /></div>)}
             <div class="act">
               <button class="pri" disabled={missing.size > 0 || form.starting.value || !online} onClick={() => void start()}>{form.starting.value ? 'Starting…' : 'Start run'}</button>
@@ -130,7 +142,7 @@ export function FieldError({ errors, field }: { readonly errors: FieldErrors; re
   return <>{(errors.byField.get(field) ?? []).map((error, i) => <div key={i} class="ferr"><Ticked text={error.message} /></div>)}</>;
 }
 
-function cliLine(entry: PipelineEntry, values: Readonly<Record<string, string>>, to: string): string {
+function cliLine(entry: PipelineEntry, values: Readonly<Record<string, string>>, to: string, pauseAfter: string): string {
   const parts = [entry.path];
   for (const input of entry.inputs) {
     const value = (values[input.name] ?? '').trim();
@@ -140,6 +152,9 @@ function cliLine(entry: PipelineEntry, values: Readonly<Record<string, string>>,
   }
   if (to !== '') {
     parts.push(`--to ${to}`);
+  }
+  if (pauseAfter !== '') {
+    parts.push(`--pause-after ${pauseAfter}`);
   }
   return parts.join(' ');
 }

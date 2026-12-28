@@ -186,6 +186,19 @@ describe('run-view-store reducer', () => {
     expect(reducer.initial(view([], { pauseRequested: true }), 1).pauseRequested).toBe(true);
   });
 
+  it('holds a target chosen at launch: from the snapshot, replaced by Pause now, withdrawn by Undo, dropped on pause', () => {
+    seq = 70;
+    const start = reducer.initial(view([node('a', 0, { status: 'running' }), node('b', 1)], { pauseAfter: 'a' }), 70);
+    expect(start).toMatchObject({ pauseRequested: false, pauseAfter: 'a' });
+    expect(reducer.initial(view([]), 1).pauseAfter).toBeNull();
+    const now = fold(start, ev({ type: 'PauseRequested' }));
+    expect(now).toMatchObject({ pauseRequested: true, pauseAfter: null });
+    const target = fold(reducer.initial(view([node('a', 0, { status: 'running' })]), 70), ev({ type: 'PauseRequested', after: 'b' }));
+    expect(target).toMatchObject({ pauseRequested: false, pauseAfter: 'b' });
+    expect(fold(target, ev({ type: 'PauseCancelled' }))).toMatchObject({ pauseRequested: false, pauseAfter: null });
+    expect(fold(start, ev({ type: 'StepFinished', path: 'a', durationMs: 1, outputs: {} }), ev({ type: 'RunPaused', before: 'b', durationMs: 5 })).pauseAfter).toBeNull();
+  });
+
   it('opens a finished run on its failed node, else the last one that succeeded', () => {
     expect(defaultNode([node('a', 0, { status: 'succeeded' }), node('b', 1, { status: 'failed' }), node('c', 2, { status: 'skipped' })])).toBe('b');
     expect(defaultNode([node('a', 0, { status: 'succeeded' }), node('b', 1, { status: 'succeeded' }), node('c', 2)])).toBe('b');
