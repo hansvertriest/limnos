@@ -1,6 +1,5 @@
 /** @mechanic buddy-view-store */
 import type { BuddyContext, BuddyEntry, BuddyFrame, BuddyView, ReviewFix } from '../../contract/ui-api-contract';
-import type { ReviewContext } from './review-reducer';
 import type { BuddyPhase, BuddyState } from './buddy-state';
 
 export type BuddyAction =
@@ -108,17 +107,9 @@ export function fixNumber(state: BuddyState, fixId: string): number {
   return fixesOf(state).findIndex(fix => fix.id === fixId) + 1;
 }
 
-/** What goes with a message: the review's selection (when it is this PR) and the finding asked about. */
-export function buddyContext(review: ReviewContext | null, state: BuddyState): BuddyContext | undefined {
-  const here = review !== null && review.repo === state.repo;
-  const line = here ? review.line : null;
-  const context: BuddyContext = {
-    ...here && review.file !== undefined ? { file: review.file.path } : line !== null ? { file: line.file } : {},
-    ...here && review.symbol !== undefined ? { symbol: review.symbol.id } : line?.symbol !== undefined ? { symbol: line.symbol } : {},
-    ...line !== null ? { line: { side: line.side, line: line.line, t: line.t, text: line.text } } : {},
-    ...state.finding !== null ? { finding: state.finding } : {},
-  };
-  return Object.keys(context).length > 0 ? context : undefined;
+/** What goes with a message: the finding asked about, if any. The buddy knows the PR it belongs to and reads its dyffle comments on the server. */
+export function buddyContext(state: BuddyState): BuddyContext | undefined {
+  return state.finding !== null ? { finding: state.finding } : undefined;
 }
 
 /** The "About:" line over the composer, in words; null for the PR as a whole. */

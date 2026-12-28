@@ -14,7 +14,7 @@ describe('ui-router hash codec', () => {
       { screen: 'rerun', runId: '20261225-0812-4b8', from: 'build:02', mode: 'patch' },
       { screen: 'rerun', runId: 'x', from: 'build:01', fixes: 'backend' },
       { screen: 'review', runId: '20261225-0812-4b8' },
-      { screen: 'review', runId: '20261225-0812-4b8', repo: 'backend', file: 'src/a b.ts', sym: 'src/a b.ts#A.run' },
+      { screen: 'review', runId: '20261225-0812-4b8', pr: 'backend:2', view: 'classic' },
       { screen: 'new' },
       { screen: 'new', pipeline: 'pipelines/a.yaml' },
       { screen: 'validate', path: 'pipelines/a.yaml' },

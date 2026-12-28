@@ -2,8 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { BuddyFrame } from '../../contract/ui-api-contract';
 import { BuddyReducer, aboutText, buddyContext, buddyPhase, isBusy, reviewDone } from './buddy-reducer';
 import type { BuddyState } from './buddy-state';
-import type { ReviewContext } from './review-reducer';
-import { buddyView, file, reviewFix, symbol } from './review-fixtures.test-support';
+import { buddyView, reviewFix } from './review-fixtures.test-support';
 
 const reducer = new BuddyReducer();
 const frame = (state: BuddyState, f: BuddyFrame): BuddyState => reducer.reduce(state, { type: 'frame', frame: f });
@@ -83,24 +82,10 @@ describe('buddy-reducer selectors', () => {
     expect(buddyPhase(start(), true)).toBe('thinking');
   });
 
-  const sym = symbol('src/orders/orders.service.ts#OrdersService.create');
-  const review = (overrides: Partial<ReviewContext> = {}): ReviewContext => ({
-    runId: 'r', repo: 'backend', file: file('src/orders/orders.service.ts'), symbol: sym, line: null, steps: [], ...overrides,
-  });
-
-  it('builds the context from the selection of this PR and the finding', () => {
-    const line = { repo: 'backend', file: 'src/orders/orders.service.ts', side: 'n' as const, line: 22, t: '+' as const, text: 'x', steps: [] };
-    const context = buddyContext(review({ line }), { ...start(), finding: 'untested' });
-    expect(context).toEqual({
-      file: 'src/orders/orders.service.ts', symbol: sym.id, line: { side: 'n', line: 22, t: '+', text: 'x' }, finding: 'untested',
-    });
-    expect(aboutText(context)).toBe('OrdersService.create · new line 22 · untested');
-  });
-
-  it('ignores the selection of another PR and sends nothing for the PR as a whole', () => {
-    expect(buddyContext(review({ repo: 'frontend' }), start())).toBeUndefined();
-    expect(buddyContext(null, start())).toBeUndefined();
+  it('sends the finding asked about, and nothing for the PR as a whole', () => {
+    expect(buddyContext({ ...start(), finding: 'untested' })).toEqual({ finding: 'untested' });
+    expect(buddyContext(start())).toBeUndefined();
     expect(aboutText(undefined)).toBeNull();
-    expect(aboutText({ file: 'src/a/b.ts', line: { side: 'o', line: 3, t: '-', text: '' } })).toBe('b.ts · old line 3');
+    expect(aboutText({ file: 'src/a/b.ts', symbol: 'src/a/b.ts#B.run' })).toBe('B.run');
   });
 });

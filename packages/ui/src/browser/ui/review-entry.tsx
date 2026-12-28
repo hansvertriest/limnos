@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import type { Run, RunReview } from '../../contract/ui-api-contract';
-import { reviewBadge, reviewSummary, summaryParts } from '../presentation/review-presentation';
-import { api, reviewMarks, router } from '../services';
+import { reviewSummary, summaryParts } from '../presentation/review-presentation';
+import { api, router } from '../services';
 import { useResource } from './use-resource';
 
 const REPOLL_INDEXING_MS = 3000;
@@ -47,20 +47,16 @@ export function ReviewButton({ run, review }: { readonly run: Run; readonly revi
   );
 }
 
-/** The dyffle strip under the run's facts: what changed, what needs a look, and whether you reviewed it. */
-export function ReviewStrip({ run, review }: { readonly run: Run; readonly review: RunReview | null }) {
+/** The dyffle strip under the run's facts: how many PRs, what changed and what needs a look. */
+export function ReviewStrip({ review }: { readonly review: RunReview | null }) {
   if (review === null) {
     return null;
   }
   const summary = reviewSummary(review);
-  const badge = reviewBadge(reviewMarks.progress(run.id));
   return (
     <div class="strip rvsum">
       <b>dyffle</b>
-      <span>
-        {summaryParts(summary).join(' · ')}
-        {summary.changed && <span class={badge?.done === true ? 'fnt' : 'rvnr'}> · {badge?.word ?? 'not reviewed yet'}</span>}
-      </span>
+      <span>{summaryParts(summary).join(' · ')}</span>
     </div>
   );
 }

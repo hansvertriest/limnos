@@ -154,7 +154,7 @@ function RunHeader({ state }: { readonly state: RunViewState }) {
           <span key={repo.name}>{repo.name} <b class="mono">{repo.base}@{shortSha(repo.baseSha)}</b> → <span class="mono">{repo.branch}</span></span>
         ))}
       </div>
-      <ReviewStrip run={run} review={review} />
+      <ReviewStrip review={review} />
       {state.warnings.map(warning => (
         <div key={warning.message} class="strip w">
           <span>⚠</span>

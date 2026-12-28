@@ -1,9 +1,9 @@
 /**
  * @mechanic buddy-view-store
- * @responsibility Hold one PR's Review Buddy in the browser: follow its stream, start it when the review opens, send messages with the review's selection, answer fix cards, edit and remove fixes, and expose whether the review is done.
- * @hides A reducer behind a small reactive store (Preact signals). Hides the buddy stream (snapshot, entries, reply deltas, status, fixes), asking the server to greet once per PR, building the context of a message from review-store's selection and the finding asked about, the overlay's open/collapsed state (open by default only on a screen of at least 1280 px, then as the user left it) and tab, and turning failed calls into one message the overlay shows.
+ * @responsibility Hold one PR's Review Buddy in the browser: follow its stream, start it when the review opens, send messages (the PR is the context), answer fix cards, edit and remove fixes, and expose whether the review is done.
+ * @hides A reducer behind a small reactive store (Preact signals). Hides the buddy stream (snapshot, entries, reply deltas, status, fixes), asking the server to greet once per PR, building the context of a message (the finding asked about), the overlay's open/collapsed state (open by default only on a screen of at least 1280 px, then as the user left it) and tab, and turning failed calls into one message the overlay shows.
  * @interface open(runId, repo), close(); send(), stop(), finish(), decide(proposal, decision), updateFix(id, patch), removeFix(id); setOpen, setTab, compose(text), ask(finding?); the `state`, `done` and `fixes` signals.
- * @dependsOn ui-api-client, ui-api-contract, buddy-view-state, review-store
+ * @dependsOn ui-api-client, ui-api-contract, buddy-view-state
  * @rejected Reply text in component state: the review head (fix count, done) and the voice conversation read the same conversation.
  */
 import { computed, signal } from '@preact/signals';
@@ -13,7 +13,6 @@ import type { UiApiClient } from '../api/ui-api-client';
 import { BuddyReducer, buddyContext, fixesOf, reviewDone } from './buddy-reducer';
 import type { BuddyAction } from './buddy-reducer';
 import type { BuddyState } from './buddy-state';
-import type { ReviewContext } from './review-reducer';
 
 export type BuddyApi = Pick<UiApiClient, 'startBuddy' | 'sendBuddy' | 'stopBuddy' | 'finishBuddy' | 'decideProposal' | 'updateFix' | 'removeFix' | 'streamBuddy'>;
 
@@ -39,7 +38,6 @@ export class BuddyStore {
 
   constructor(
     private readonly api: BuddyApi,
-    private readonly review: () => ReviewContext | null,
     /** Whether the screen has room for the overlay next to the review (≥ {@link WIDE_PX}); true without a window. */
     private readonly wide: () => boolean = wideScreen,
   ) {}
@@ -95,14 +93,14 @@ export class BuddyStore {
     this.dispatch({ type: 'ask', finding });
   }
 
-  /** Sends what was typed (or `text`) with the review's selection. The voice conversation sends its transcript here, with `voice`. */
+  /** Sends what was typed (or `text`). The voice conversation sends its transcript here, with `voice`. */
   public async send(text?: string, options: { readonly voice?: boolean } = {}): Promise<boolean> {
     const state = this.current.value;
     const message = (text ?? state?.compose ?? '').trim();
     if (state === null || message === '') {
       return false;
     }
-    const context = buddyContext(this.review(), state);
+    const context = buddyContext(state);
     const sent = await this.call(state.runId, state.repo, () => this.api.sendBuddy(state.runId, state.repo, message, context, options.voice === true));
     if (sent) {
       this.dispatchFor(state.runId, state.repo, { type: 'sent' });

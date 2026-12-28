@@ -1,6 +1,6 @@
 /**
  * @mechanic voice-conversation
- * @responsibility Run the Review Buddy's voice conversation for the open PR in either mode, push to talk (the default) or hands-free: send what the user says as a message with the review's selection, answer a fix card when the user says "log it" or "no change" (and say "Logged" back), read the buddy's replies and fix cards aloud, and let the user stop the reading.
+ * @responsibility Run the Review Buddy's voice conversation for the open PR in either mode, push to talk (the default) or hands-free: send what the user says as a message to the open PR's buddy, answer a fix card when the user says "log it" or "no change" (and say "Logged" back), read the buddy's replies and fix cards aloud, and let the user stop the reading.
  * @hides The voice session's state machine (push to talk: ready → hearing while held → transcribing → thinking → speaking → ready; hands-free: listening ⇄ hearing → transcribing → thinking → speaking → listening), opening the mic and unlocking audio within the user's tap, a hold that starts the session, pressing to talk stopping the reading, holding back new reading while held, not listening hands-free while a reply is read, asking the server what speech it offers, ending the session when the PR changes, what Stop drops (what is queued and the rest of what is on screen, never the buddy's turn), and the mode preference in localStorage.
  * @interface `check()`, `start()`, `stop()`, `press()`, `release()`, `stopTalking()`, `setMode(mode)`, `dismissFailure()`, `dispose()`; the `state` (voice-state) and `phase` signals.
  * @dependsOn voice-state, voice-listener, speech-playback, reply-narration, buddy-view-store, ui-api-client, ui-api-contract
@@ -258,7 +258,7 @@ export class VoiceStore {
     }
   }
 
-  /** What the user said: an answer to the pending fix card, or a message with the review's selection. */
+  /** What the user said: an answer to the pending fix card, or a message to the buddy. */
   private async heard(text: string): Promise<void> {
     const buddy = this.deps.buddy.state.peek();
     if (buddy === null || this.current.peek().session !== 'on') {

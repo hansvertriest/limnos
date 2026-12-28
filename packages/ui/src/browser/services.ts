@@ -6,7 +6,6 @@ import { api } from './api/ui-api-client';
 import { UiRouter } from './router/ui-router';
 import { BuddyStore } from './state/buddy-store';
 import { FixNoteHandoff } from './state/fix-rerun';
-import { ReviewMarks } from './state/review-marks';
 import { ReviewStore } from './state/review-store';
 import { RunsListStore, RunViewStore } from './state/run-view-store';
 import { storedModePreference, VoiceStore } from './state/voice-store';
@@ -19,12 +18,10 @@ export const router = new UiRouter();
 export const runsList = new RunsListStore(api);
 export const runView = new RunViewStore(api);
 export const theme = new Theme();
-/** Viewed marks in localStorage; the runs list reads its badges from them. */
-export const reviewMarks = new ReviewMarks();
-/** The open review; its `context` signal is what the Review Buddy reads. */
-export const review = new ReviewStore(api, reviewMarks);
-/** The open PR's Review Buddy; it reads the review's selection as the context of each message. */
-export const buddy = new BuddyStore(api, () => review.context.value);
+/** The open review: the run's PRs and the PR shown. */
+export const review = new ReviewStore(api);
+/** The Review Buddy of the PR shown. */
+export const buddy = new BuddyStore(api);
 /** An edited fix list on its way from the Rerun with fixes panel to the full Reforge / Patch form. */
 export const fixNotes = new FixNoteHandoff();
 export { api };

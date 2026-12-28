@@ -2,8 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { BuddyContext, BuddyFrame, BuddyView } from '../../contract/ui-api-contract';
 import { BuddyStore } from './buddy-store';
 import type { BuddyApi } from './buddy-store';
-import type { ReviewContext } from './review-reducer';
-import { buddyView, file } from './review-fixtures.test-support';
+import { buddyView } from './review-fixtures.test-support';
 
 /** A fake server: records calls, lets the test push frames and hold answers back. */
 class FakeBuddyApi implements BuddyApi {
@@ -58,11 +57,9 @@ class FakeBuddyApi implements BuddyApi {
   }
 }
 
-const review: ReviewContext = { runId: 'r', repo: 'backend', file: file('src/a.ts'), line: null, steps: [] };
-
 describe('buddy-store', () => {
   it('opens with the review on a wide screen, as the pill on a narrower one, then as the user left it', async () => {
-    const narrow = new BuddyStore(new FakeBuddyApi(), () => review, () => false);
+    const narrow = new BuddyStore(new FakeBuddyApi(), () => false);
     narrow.open('r', 'backend');
     await Promise.resolve();
     expect(narrow.state.value?.open).toBe(false);
@@ -71,7 +68,7 @@ describe('buddy-store', () => {
     narrow.setOpen(true);
     narrow.open('r', 'frontend');
     expect(narrow.state.value?.open).toBe(true);
-    const wide = new BuddyStore(new FakeBuddyApi(), () => review, () => true);
+    const wide = new BuddyStore(new FakeBuddyApi(), () => true);
     wide.open('r', 'backend');
     expect(wide.state.value?.open).toBe(true);
     wide.setOpen(false);
@@ -81,7 +78,7 @@ describe('buddy-store', () => {
 
   it('finishes the review on the server, without a message to the buddy', async () => {
     const api = new FakeBuddyApi();
-    const store = new BuddyStore(api, () => review);
+    const store = new BuddyStore(api);
     store.open('r', 'backend');
     await Promise.resolve();
     expect(await store.finish()).toBe(true);
@@ -91,7 +88,7 @@ describe('buddy-store', () => {
 
   it('follows the stream and asks the buddy to start when a PR opens', async () => {
     const api = new FakeBuddyApi();
-    const store = new BuddyStore(api, () => review);
+    const store = new BuddyStore(api);
     store.open('r', 'backend');
     await Promise.resolve();
     expect(api.starts).toEqual(['backend']);
@@ -103,21 +100,21 @@ describe('buddy-store', () => {
     expect(api.starts).toEqual(['backend']);
   });
 
-  it('sends what was typed with the review selection and clears the composer', async () => {
+  it('sends what was typed with the finding asked about and clears the composer', async () => {
     const api = new FakeBuddyApi();
-    const store = new BuddyStore(api, () => review);
+    const store = new BuddyStore(api);
     store.open('r', 'backend');
     store.compose('  why this?  ');
     store.ask('broken reference');
     expect(await store.send()).toBe(true);
-    expect(api.sent).toEqual([{ text: 'why this?', context: { file: 'src/a.ts', finding: 'broken reference' } }]);
+    expect(api.sent).toEqual([{ text: 'why this?', context: { finding: 'broken reference' } }]);
     expect(store.state.value).toMatchObject({ compose: '', finding: null });
     expect(store.state.value?.view?.status).toBe('thinking');
   });
 
   it('sends a given text (the voice transcript) and refuses an empty one', async () => {
     const api = new FakeBuddyApi();
-    const store = new BuddyStore(api, () => null);
+    const store = new BuddyStore(api);
     store.open('r', 'backend');
     expect(await store.send('   ')).toBe(false);
     expect(await store.send('typed words')).toBe(true);
@@ -128,7 +125,7 @@ describe('buddy-store', () => {
   it('shows a failed send and keeps what was typed', async () => {
     const api = new FakeBuddyApi();
     api.failSend = 'buddy is busy';
-    const store = new BuddyStore(api, () => review);
+    const store = new BuddyStore(api);
     store.open('r', 'backend');
     store.compose('hello');
     expect(await store.send()).toBe(false);
@@ -140,7 +137,7 @@ describe('buddy-store', () => {
   it('drops a late answer for a PR that is no longer open', async () => {
     const api = new FakeBuddyApi();
     api.hold = () => undefined;
-    const store = new BuddyStore(api, () => review);
+    const store = new BuddyStore(api);
     store.open('r', 'backend');
     const answer = api.hold;
     api.hold = null;
@@ -155,7 +152,7 @@ describe('buddy-store', () => {
   });
 
   it('keeps the overlay collapsed across PRs once the user collapsed it', () => {
-    const store = new BuddyStore(new FakeBuddyApi(), () => null);
+    const store = new BuddyStore(new FakeBuddyApi());
     store.open('r', 'backend');
     store.setOpen(false);
     store.open('r', 'frontend');

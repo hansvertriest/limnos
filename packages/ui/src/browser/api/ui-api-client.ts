@@ -9,7 +9,7 @@
 import { signal } from '@preact/signals';
 import type { ReadonlySignal } from '@preact/signals';
 import { RERUN_FILES_FIELD, RERUN_REQUEST_FIELD, routes } from '../../contract/ui-api-contract';
-import type { ApiError, BuddyContext, BuddyFrame, BuddyView, CancelBody, CancelResult, ExtraContextItem, FixesMarkdown, FixPatch, LogStream, NodeContextEntry, NodeLog, NodeOutput, PipelineEntry, PrReview, RerunBody, RerunPreview, RunFixes, RunListFrame, RunPipeline, RunReview, RunStreamFrame, RunSummary, RunView, SpeechStatus, StartedRun, StartRunBody, TranscriptEntry, TranscriptionResult, ValidationError } from '../../contract/ui-api-contract';
+import type { ApiError, BuddyContext, BuddyFrame, BuddyView, CancelBody, CancelResult, ExtraContextItem, FixesMarkdown, FixPatch, LogStream, NodeContextEntry, NodeLog, NodeOutput, PipelineEntry, RerunBody, RerunPreview, RunFixes, RunListFrame, RunPipeline, RunReview, RunStreamFrame, RunSummary, RunView, SpeechStatus, StartedRun, StartRunBody, TranscriptEntry, TranscriptionResult, ValidationError } from '../../contract/ui-api-contract';
 
 /** A call the server answered with a non-2xx status, or that never reached it (`status` 0). */
 export class ApiFailure extends Error {
@@ -123,10 +123,6 @@ export class UiApiClient {
   /** The PRs of a run, one per repo; asking starts the dyffle checks in the background. */
   public getReview(runId: string): Promise<RunReview> {
     return this.json('GET', routes.review(runId));
-  }
-
-  public getPrReview(runId: string, repo: string): Promise<PrReview> {
-    return this.json('GET', routes.prReview(runId, repo));
   }
 
   public getBuddy(runId: string, repo: string): Promise<BuddyView> {

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import type { BuddyEntry, FixDraft, FixPriority, ReviewFix } from '../../contract/ui-api-contract';
-import { api, buddy, review, talk, voice } from '../services';
+import { api, buddy, talk, voice } from '../services';
 import { aboutText, buddyContext, buddyPhase, declined, fixNumber, isBusy } from '../state/buddy-reducer';
 import type { BuddyState } from '../state/buddy-state';
 import { VOICE_LABEL, voiceHint } from '../state/voice-reducer';
@@ -51,7 +51,7 @@ export function BuddyOverlay() {
         <button class={state.tab === 'chat' ? 'on' : ''} onClick={() => buddy.setTab('chat')}>Chat</button>
         <button class={state.tab === 'fixes' ? 'on' : ''} onClick={() => buddy.setTab('fixes')}>Fixes <span class="kd">{fixes.length}</span></button>
         <span class="sp" />
-        <span class="kd">{state.repo}</span>
+        <span class="kd">{state.view?.title ?? state.repo}</span>
       </div>
       {state.failure !== null && (
         <div class="bderr"><span>{state.failure}</span><span class="sp" /><button class="kd" onClick={() => buddy.dismissFailure()}>dismiss</button></div>
@@ -142,7 +142,7 @@ function ProposalCard({ entry, state }: { readonly entry: BuddyEntry & { kind: '
 }
 
 function Composer({ state }: { readonly state: BuddyState }) {
-  const context = buddyContext(review.context.value, state);
+  const context = buddyContext(state);
   const about = aboutText(context);
   const busy = isBusy(state);
   const send = (): void => {
