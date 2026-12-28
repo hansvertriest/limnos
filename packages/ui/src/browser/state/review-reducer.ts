@@ -16,7 +16,9 @@ export type ReviewAction =
   /** The URL or a click picked a subject; undefined for the default (the first PR with changes). */
   | { readonly type: 'select'; readonly shown: ReviewShown | undefined }
   /** A step's review was saved (a viewed mark set, a comment added): its outputs' marks and counts follow. */
-  | { readonly type: 'step-review'; readonly review: OutputReview };
+  | { readonly type: 'step-review'; readonly review: OutputReview }
+  /** A step's buddy logged, edited or removed a fix: the picker's fix count of that step follows. */
+  | { readonly type: 'step-fixes'; readonly path: string; readonly count: number };
 
 /** Folds the lists and picks into review-state (a Reducer: state in, new state out). */
 export class ReviewReducer {
@@ -38,6 +40,8 @@ export class ReviewReducer {
         return resolved({ ...state, shown: action.shown ?? null }, true);
       case 'step-review':
         return state.steps === null ? state : { ...state, steps: withStepReview(state.steps, action.review) };
+      case 'step-fixes':
+        return state.steps === null ? state : { ...state, steps: withStepFixes(state.steps, action.path, action.count) };
     }
   }
 }
@@ -59,6 +63,19 @@ export function withStepReview(list: StepReviewList, review: OutputReview): Step
     : { ...entry, slices: entry.slices.map(slice => ({ ...slice, nodes: slice.nodes.map(apply) })) });
   const outputs = stepNodes({ ...list, entries }).flatMap(node => node.outputs).filter(output => output.exists);
   return { ...list, entries, progress: { viewed: outputs.filter(output => output.viewed).length, present: outputs.length } };
+}
+
+/** The step list with one node's fix count as its buddy's fix list has it; the same list when nothing changes. */
+export function withStepFixes(list: StepReviewList, path: string, count: number): StepReviewList {
+  const node = stepNodes(list).find(n => n.path === path);
+  if (node === undefined || node.fixes === count) {
+    return list;
+  }
+  const apply = (n: StepReviewNode): StepReviewNode => n.path === path ? { ...n, fixes: count } : n;
+  const entries = list.entries.map(entry => entry.type === 'node'
+    ? apply(entry)
+    : { ...entry, slices: entry.slices.map(slice => ({ ...slice, nodes: slice.nodes.map(apply) })) });
+  return { ...list, entries };
 }
 
 /** The state with its wanted subject resolved against the lists in; `fresh`: a new pick (null asks for the default). */

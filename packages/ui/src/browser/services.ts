@@ -1,7 +1,8 @@
 /**
  * The composition root of the browser app: one of each store and service, wired together.
  */
-import { computed } from '@preact/signals';
+import { computed, effect } from '@preact/signals';
+import { parseSubjectKey } from '../contract/ui-api-contract';
 import { api } from './api/ui-api-client';
 import { UiRouter } from './router/ui-router';
 import { BuddyStore } from './state/buddy-store';
@@ -26,6 +27,14 @@ export const review = new ReviewStore(api);
 export const buddy = new BuddyStore(api);
 /** The step output shown in the review; a saved (or relayed) review moves the picker's ticks, counts and progress. */
 export const outputView = new OutputViewStore(api, saved => review.applyStepReview(saved), buddy);
+/** A step buddy's fix list moves that step's fix count in the picker. */
+effect(() => {
+  const state = buddy.state.value;
+  const ref = state === null ? undefined : parseSubjectKey(state.subject);
+  if (state !== null && state.view !== null && ref?.kind === 'step') {
+    review.applyStepFixes(state.runId, ref.path, state.view.fixes.length);
+  }
+});
 /** The review frame's dyffle page: its live events come over the tab's one stream. */
 export const viewerBridge = new ViewerBridge(api, window);
 /** An edited fix list on its way from the Rerun with fixes panel to the full Reforge / Patch form. */

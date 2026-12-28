@@ -106,3 +106,21 @@ describe('step-review', () => {
     expect(stepNodes(next.steps)[0]?.outputs[0]?.viewed).toBe(true);
   });
 });
+
+describe('step-fixes', () => {
+  it('sets one node\'s fix count from its buddy\'s fix list, a sub-step\'s too, and leaves the others', () => {
+    const state = fold(reducer.initial('r'), { type: 'steps', steps: stepList() });
+    const next = fold(state, { type: 'step-fixes', path: 'build/01-a/implement', count: 3 });
+    expect(stepNodes(next.steps).find(n => n.path === 'build/01-a/implement')?.fixes).toBe(3);
+    expect(stepNodes(next.steps).find(n => n.path === 'scope')?.fixes).toBe(1);
+    const top = fold(next, { type: 'step-fixes', path: 'scope', count: 0 });
+    expect(stepNodes(top.steps).find(n => n.path === 'scope')?.fixes).toBe(0);
+  });
+
+  it('keeps the same list when the count is unchanged or the step isn\'t listed', () => {
+    const state = fold(reducer.initial('r'), { type: 'steps', steps: stepList() });
+    expect(fold(state, { type: 'step-fixes', path: 'scope', count: 1 }).steps).toBe(state.steps);
+    expect(fold(state, { type: 'step-fixes', path: 'gone', count: 4 }).steps).toBe(state.steps);
+    expect(fold(reducer.initial('r'), { type: 'step-fixes', path: 'scope', count: 4 }).steps).toBeNull();
+  });
+});
