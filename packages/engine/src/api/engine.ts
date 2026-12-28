@@ -2,8 +2,8 @@
  * @mechanic engine-api
  * @responsibility Be the engine's whole public surface: one facade object plus the exported types.
  * @hides A Facade and composition root (Factory: `createEngine(config)`). Hides every internal class and how they're wired; nothing else is exported from the package except step-path-codec and the entity types.
- * @interface createEngine(engine-config) → Engine { loadPipeline(path) → pipeline | validation-error[]; startRun(run-request) → RunHandle | validation-error[]; rerun(rerun request, with its pipeline (current files, the parent's snapshot, another file or a folder laid out like a snapshot), its mode (reforge, or patch: each node from the point starts from its parent result) and extra context) → RunHandle | validation-error[]; planRerun(rerun request) → rerun-preview-result | the same validation-error[]; listRuns(filter) → summaries; getRun(id) → run + step-runs; getStep(id, step-path) → step-run; getNodes(id, step-path) → the step-runs at or under it; readOutput(id, step-path, name); readExtraContext(id) → its entries with their text; readTranscript(id, step-path); readLog(id, step-path, stdout | stderr) → a command's log; readContext(id, step-path) → the files the engine wrote into the node's context folder as label + path + text; listPipelines() → the project's pipeline files (`pipelines/*.yaml`), each loaded (pipeline or validation-error[]); getRunPipeline(id) → the pipeline of a run's snapshot, loaded; loadPipelineFolder(dir) → the pipeline of a folder laid out like a snapshot, loaded; getRefs(id, repo?); subscribe(listener, filter); recoverOrphanedRuns({ quietMs? }) → the runs it ended (never a paused one); pauseRun(id) / cancelPause(id) → the run | validation-error[] (a request that reaches the run's process wherever it executes); resumeRun(id) → RunHandle | validation-error[] (a paused run, continued in place) }. RunHandle { runId, subscribe(listener) (replays the run's events published before it subscribed), cancel(), done → run }. Request errors come back as validation errors before a run is created.
- * @dependsOn run-pause, pipeline-loader, pipeline-validator, template-engine, input-binder, pipeline-runner, rerun-planner, step-runner, stack-runner, run-workspace, run-store, event-bus, event-journal, git-client, step-executor, agent-step-executor, command-step-executor, context-resolver, output-collector, fingerprinter, step-path-codec, engine-config, pipeline, run, step-run, refs, engine-event, validation-error, run-request, step-path, repo-binding, rerun-plan, extra-context, rerun-preview, rerun-preview-result, orphan-recovery
+ * @interface createEngine(engine-config) → Engine { loadPipeline(path) → pipeline | validation-error[]; startRun(run-request) → RunHandle | validation-error[]; rerun(rerun request, with its pipeline (current files, the parent's snapshot, another file or a folder laid out like a snapshot), its mode (reforge, or patch: each node from the point starts from its parent result) and extra context) → RunHandle | validation-error[]; planRerun(rerun request) → rerun-preview-result | the same validation-error[]; listRuns(filter) → summaries; getRun(id) → run + step-runs; getStep(id, step-path) → step-run; getNodes(id, step-path) → the step-runs at or under it; readOutput(id, step-path, name); readExtraContext(id) → its entries with their text; readTranscript(id, step-path); readLog(id, step-path, stdout | stderr) → a command's log; readContext(id, step-path) → the files the engine wrote into the node's context folder as label + path + text; listPipelines() → the project's pipeline files (`pipelines/*.yaml`), each loaded (pipeline or validation-error[]); getRunPipeline(id) → the pipeline of a run's snapshot, loaded; loadPipelineFolder(dir) → the pipeline of a folder laid out like a snapshot, loaded; getRefs(id, repo?); subscribe(listener, filter); recoverOrphanedRuns({ quietMs? }) → the runs it ended (never a paused one); pauseRun(id) / cancelPause(id) → the run | validation-error[] (a request that reaches the run's process wherever it executes); resumeRun(id) → RunHandle | validation-error[] (a paused run, continued in place; two resumes never both run it); cancelRun(id) → the run | validation-error[] (a paused run, ended as cancelled) }. RunHandle { runId, subscribe(listener) (replays the run's events published before it subscribed), cancel(), done → run }. Request errors come back as validation errors before a run is created.
+ * @dependsOn run-pause, pipeline-loader, pipeline-validator, template-engine, input-binder, pipeline-runner, rerun-planner, step-runner, stack-runner, run-workspace, run-store, event-bus, event-journal, git-client, step-executor, agent-step-executor, command-step-executor, context-resolver, output-collector, fingerprinter, step-path-codec, engine-config, pipeline, run, step-run, refs, engine-event, validation-error, run-request, step-path, repo-binding, rerun-plan, extra-context, rerun-preview, rerun-preview-result, orphan-recovery, run-claim
  * @rejected Exporting the classes for clients to compose: every client then depends on internals and can't survive a refactor.
  * @invariant Returns plain data or handles, never formatted text.
  * @invariant In-process only in v1; a server can wrap it later without changing it.
@@ -37,6 +37,7 @@ import type { RerunRequest, RunRequest } from '../run/run-request.js';
 import type { Run, RunDetails, RunSummary } from '../run/run.js';
 import type { StepRun } from '../run/step-run.js';
 import { OrphanRecovery } from '../runner/orphan-recovery.js';
+import { RunClaims } from '../runner/run-claim.js';
 import type { RecoveredRun, RecoverOptions } from '../runner/orphan-recovery.js';
 import { PipelineRunner } from '../runner/pipeline-runner.js';
 import type { PreparedRun } from '../runner/pipeline-runner.js';
@@ -187,6 +188,13 @@ export interface Engine {
    * patches. Errors for an unknown run, one that isn't paused, or a snapshot that doesn't load.
    */
   resumeRun(runId: string): Promise<StartResult>;
+  /**
+   * Ends a paused run the way a cancel ends a run: its pending nodes are skipped and it fails with
+   * `the run was cancelled`. Works from any process. Errors for an unknown run, or one that isn't
+   * paused (a running run is cancelled through its handle). A resume and a cancel of the same run
+   * never both act: the loser gets `invalid-run-state`.
+   */
+  cancelRun(runId: string): Promise<PauseResult>;
 }
 
 /**
@@ -245,6 +253,7 @@ class LimnosEngine implements Engine {
     git: GitClientFactory,
     private readonly projectRoot: string,
     private readonly orphans: OrphanRecovery,
+    private readonly claims: RunClaims,
   ) {
     this.previewer = new RerunPreviewer(request => this.checkRerun(request), scratch, git);
   }
@@ -298,29 +307,61 @@ class LimnosEngine implements Engine {
   }
 
   public async resumeRun(runId: string): Promise<StartResult> {
-    const read = await this.readRunSafely(runId);
-    if (!read.ok) {
-      return read;
+    // Claimed before the first await: of two resumes (or a resume and a cancel), one acts.
+    const claim = await this.claims.take(runId);
+    if (typeof claim === 'string') {
+      return claimRefused(runId, claim);
     }
-    const run = read.run;
-    if (run.status !== 'paused' || this.runner.executes(runId)) {
-      return { ok: false, errors: [{ code: 'invalid-run-state', path: 'runId', message: `run ${runId} is ${run.status}; only a paused run can be resumed` }] };
+    try {
+      const read = await this.readRunSafely(runId);
+      if (!read.ok) {
+        return read;
+      }
+      const run = read.run;
+      if (run.status !== 'paused' || this.runner.executes(runId)) {
+        return { ok: false, errors: [{ code: 'invalid-run-state', path: 'runId', message: `run ${runId} is ${run.status}; only a paused run can be resumed` }] };
+      }
+      const loaded = await this.loadPipelineFolder(this.store.snapshotDir(runId));
+      if (!loaded.ok) {
+        return loaded;
+      }
+      const refs = await this.store.readRefs(runId);
+      if (refs === undefined) {
+        return { ok: false, errors: [{ code: 'run-setup-failed', path: 'runId', message: `run ${runId} has no refs.json to resume from` }] };
+      }
+      // A request that outlived the pause would pause the run again before its first node.
+      await this.store.removePauseRequest(runId);
+      const steps = await this.store.readStepRuns(runId);
+      const activity = await this.store.lastActivity(runId);
+      this.bus.continueAfter(runId, activity?.seq ?? 0);
+      return await this.begin(async () => {
+        const treatments = await this.planner.resumeTreatments(run, steps);
+        return this.runner.resume(loaded.pipeline, run, { nodes: new Map(steps.map(step => [step.path, step])), refs, ...treatments !== undefined ? { treatments } : {} });
+      }, 'resume');
+    } finally {
+      await claim.release();
     }
-    const loaded = await this.loadPipelineFolder(this.store.snapshotDir(runId));
-    if (!loaded.ok) {
-      return loaded;
+  }
+
+  public async cancelRun(runId: string): Promise<PauseResult> {
+    const claim = await this.claims.take(runId);
+    if (typeof claim === 'string') {
+      return claimRefused(runId, claim);
     }
-    const refs = await this.store.readRefs(runId);
-    if (refs === undefined) {
-      return { ok: false, errors: [{ code: 'run-setup-failed', path: 'runId', message: `run ${runId} has no refs.json to resume from` }] };
+    try {
+      const read = await this.readRunSafely(runId);
+      if (!read.ok) {
+        return read;
+      }
+      if (read.run.status !== 'paused' || this.runner.executes(runId)) {
+        return { ok: false, errors: [{ code: 'invalid-run-state', path: 'runId', message: `run ${runId} is ${read.run.status}; only a paused run can be cancelled here (a running run is cancelled where it runs: Ctrl-C, or the UI that started it)` }] };
+      }
+      const activity = await this.store.lastActivity(runId);
+      this.bus.continueAfter(runId, activity?.seq ?? 0);
+      return { ok: true, run: await this.runner.cancelPaused(read.run) };
+    } finally {
+      await claim.release();
     }
-    const steps = await this.store.readStepRuns(runId);
-    const activity = await this.store.lastActivity(runId);
-    this.bus.continueAfter(runId, activity?.seq ?? 0);
-    return this.begin(async () => {
-      const treatments = await this.planner.resumeTreatments(run, steps);
-      return this.runner.resume(loaded.pipeline, run, { nodes: new Map(steps.map(step => [step.path, step])), refs, ...treatments !== undefined ? { treatments } : {} });
-    }, 'resume');
   }
 
   public async loadPipeline(path: string): Promise<LoadResult> {
@@ -513,6 +554,13 @@ function matches(node: StepRun, step: StepPath, mode: 'exact' | 'under'): boolea
 }
 
 /** Builds an engine: the only place that wires concrete classes (rule r10). */
+/** Why a paused run's claim wasn't taken: there is no such run, or someone else is taking it up. */
+function claimRefused(runId: string, refusal: 'held' | 'no-run'): { readonly ok: false; readonly errors: ValidationError[] } {
+  return refusal === 'no-run'
+    ? { ok: false, errors: [{ code: 'unknown-run', path: 'runId', message: `there is no run \`${runId}\`` }] }
+    : { ok: false, errors: [{ code: 'invalid-run-state', path: 'runId', message: `run ${runId} is being taken up by someone else (a resume or a cancel)` }] };
+}
+
 export function createEngine(config: EngineConfig): Engine {
   const overrides = config.overrides ?? {};
   const fileSystem = overrides.fileSystem ?? new NodeFileSystem();
@@ -547,5 +595,5 @@ export function createEngine(config: EngineConfig): Engine {
       },
     };
   };
-  return new LimnosEngine(loader, new InputBinder(fileSystem, git, config.projectRoot), runner, new RerunPlanner(store, loader, config.projectRoot, fileSystem), store, bus, scratch, git, config.projectRoot, new OrphanRecovery(store, new EventJournal(bus, store), processes, now));
+  return new LimnosEngine(loader, new InputBinder(fileSystem, git, config.projectRoot), runner, new RerunPlanner(store, loader, config.projectRoot, fileSystem), store, bus, scratch, git, config.projectRoot, new OrphanRecovery(store, new EventJournal(bus, store), processes, now), new RunClaims(store, processes, now));
 }

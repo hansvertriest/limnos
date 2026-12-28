@@ -83,6 +83,15 @@ export interface PauseRequest {
 }
 
 /**
+ * Who is taking a paused run up right now (`claim.json`): a resume or a cancel holds it from
+ * reading the run until it has written the run's new status, so only one of them acts on it.
+ * @entity run
+ */
+export interface RunClaim extends RunOwner {
+  readonly claimedAt: string;
+}
+
+/**
  * The bound value of a file or text input. A file input points at its copy in `inputs/`.
  * @entity run
  */

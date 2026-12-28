@@ -1,8 +1,8 @@
 /**
  * @mechanic run-store
  * @responsibility Be the only reader and writer of the documented `runs/<id>/` layout.
- * @hides A repository (Repository pattern) over the file system. Hides the folder layout, file names, formatVersion, run-id generation, atomic writes (write-then-rename so a crash never leaves a half file), the pipeline/context/input snapshot, the `extra-context/` folder (per run that added entries, its texts as `note.md` and copies of its files), transcript appends, copying a reused node from a parent run, seeding a patched node's output dir with copies of its previous outputs, and scratch stores (a temporary folder for dry runs that reads existing runs from the real one). the pause request file, Layout version 3: it writes 3 and still reads 1 and 2, a v1 run reading as a reforge without extra context.
- * @interface createRun() → run id + folders; write/read/removePauseRequest(id); snapshot(pipeline files, inputs, root); snapshotExtraContext(bound entries) → stored entries; readExtraContext(id) → entries with their text; write/read run, step-run, refs; nodeDirs(step-path) → output and context dirs; appendTranscript / appendLog / appendEvent; copyNode(parent, run, step-path) → the node's state with its paths moved into the run; seedOutputs(previous result, run, step-path) → copies of a patched node's previous outputs in its output dir; listRuns(filter) → summaries; readOutput, readTranscript; readLog(id, step-path, stream) → a command's stdout or stderr; readContext(id, step-path) → the files in the node's context folder with their labels; scratch() → a scratch store and its dispose().
+ * @hides A repository (Repository pattern) over the file system. Hides the folder layout, file names, formatVersion, run-id generation, atomic writes (write-then-rename so a crash never leaves a half file), the pipeline/context/input snapshot, the `extra-context/` folder (per run that added entries, its texts as `note.md` and copies of its files), transcript appends, copying a reused node from a parent run, seeding a patched node's output dir with copies of its previous outputs, and scratch stores (a temporary folder for dry runs that reads existing runs from the real one). the pause request file, the claim file (`claim.json`, created exclusively), Layout version 3: it writes 3 and still reads 1 and 2, a v1 run reading as a reforge without extra context.
+ * @interface createRun() → run id + folders; write/read/removePauseRequest(id); create/read/removeClaim(id) (an exclusive create); snapshot(pipeline files, inputs, root); snapshotExtraContext(bound entries) → stored entries; readExtraContext(id) → entries with their text; write/read run, step-run, refs; nodeDirs(step-path) → output and context dirs; appendTranscript / appendLog / appendEvent; copyNode(parent, run, step-path) → the node's state with its paths moved into the run; seedOutputs(previous result, run, step-path) → copies of a patched node's previous outputs in its output dir; listRuns(filter) → summaries; readOutput, readTranscript; readLog(id, step-path, stream) → a command's stdout or stderr; readContext(id, step-path) → the files in the node's context folder with their labels; scratch() → a scratch store and its dispose().
  * @dependsOn run, step-run, refs, step-path-codec, pipeline, engine-event, validation-error, extra-context
  * @rejected Each component writing its own files: the layout is a public contract, and scattered writers break it silently.
  * @invariant The layout it writes is exactly the documented one; a layout change bumps formatVersion.
@@ -17,7 +17,7 @@ import type { Pipeline } from '../pipeline/pipeline.js';
 import type { BoundExtraContext, ExtraContextEntry, ExtraContextItem } from '../run/extra-context.js';
 import type { Refs } from '../run/refs.js';
 import { READABLE_FORMAT_VERSIONS, summarize } from '../run/run.js';
-import type { InputValue, PauseRequest, Run, RunSummary } from '../run/run.js';
+import type { InputValue, PauseRequest, Run, RunClaim, RunSummary } from '../run/run.js';
 import type { StepRun } from '../run/step-run.js';
 import { stepPathCodec } from '../step-path/step-path-codec.js';
 
@@ -65,6 +65,7 @@ const RUN_FILE = 'run.json';
 const EVENTS_FILE = 'events.jsonl';
 const REFS_FILE = 'refs.json';
 const PAUSE_REQUEST_FILE = 'pause-request.json';
+const CLAIM_FILE = 'claim.json';
 const STATUS_FILE = 'status.json';
 const TRANSCRIPT_FILE = 'transcript.jsonl';
 const STEPS_DIR = 'steps';
@@ -313,6 +314,51 @@ export class RunStore {
   /** Withdraws a pause request, or clears it once the run paused or ended; nothing when there is none. */
   public async removePauseRequest(id: string): Promise<void> {
     await rm(join(this.runDir(id), PAUSE_REQUEST_FILE), { force: true });
+  }
+
+  // ---- claims --------------------------------------------------------------------------------
+
+  /**
+   * Takes a run's claim: creates `claim.json` only if it doesn't exist (an exclusive create, so of
+   * two processes at most one succeeds). `held` when someone holds it, `no-run` when there is no
+   * such run.
+   */
+  public async createClaim(id: string, claim: RunClaim): Promise<'taken' | 'held' | 'no-run'> {
+    if (!RunStore.isRunId(id)) {
+      return 'no-run';
+    }
+    try {
+      await writeFile(join(this.runDir(id), CLAIM_FILE), `${JSON.stringify(claim, null, 2)}\n`, { flag: 'wx' });
+      return 'taken';
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === 'EEXIST') {
+        return 'held';
+      }
+      if (code === 'ENOENT') {
+        return 'no-run';
+      }
+      throw error;
+    }
+  }
+
+  /** The current claim, or undefined when nobody holds one (or it can't be read yet). */
+  public async readClaim(id: string): Promise<RunClaim | undefined> {
+    if (!RunStore.isRunId(id)) {
+      return undefined;
+    }
+    try {
+      return await readJson<RunClaim>(join(this.runDir(id), CLAIM_FILE));
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** Releases a run's claim; nothing when there is none. */
+  public async removeClaim(id: string): Promise<void> {
+    if (RunStore.isRunId(id)) {
+      await rm(join(this.runDir(id), CLAIM_FILE), { force: true });
+    }
   }
 
   // ---- refs ----------------------------------------------------------------------------------
