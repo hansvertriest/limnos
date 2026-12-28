@@ -6,6 +6,7 @@ import { api } from './api/ui-api-client';
 import { UiRouter } from './router/ui-router';
 import { BuddyStore } from './state/buddy-store';
 import { FixNoteHandoff } from './state/fix-rerun';
+import { OutputViewStore } from './state/output-view-store';
 import { ReviewStore } from './state/review-store';
 import { RunsListStore, RunViewStore } from './state/run-view-store';
 import { ViewerBridge } from './state/viewer-bridge';
@@ -21,6 +22,8 @@ export const runView = new RunViewStore(api);
 export const theme = new Theme();
 /** The open review: the run's Steps group and PRs, and the subject shown. */
 export const review = new ReviewStore(api);
+/** The step output shown in the review; a saved viewed mark moves the picker's tick and progress. */
+export const outputView = new OutputViewStore(api, saved => review.applyStepReview(saved));
 /** The Review Buddy of the PR shown. */
 export const buddy = new BuddyStore(api);
 /** The review frame's dyffle page: its live events come over the tab's one stream. */

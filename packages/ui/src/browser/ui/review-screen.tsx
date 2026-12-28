@@ -5,13 +5,14 @@ import { checksView, noChangesReason, outputsProgress, plural, prCounts, prName,
 import type { Route } from '../router/ui-router';
 import { api, buddy, review, router, runView, viewerBridge } from '../services';
 import { rerunGate } from '../state/fix-rerun';
-import { neighbours, prGroups, selectedOutput, selectedPr, shownToUrl, subjectOf } from '../state/review-reducer';
+import { neighbours, prGroups, selectedPr, shownToUrl, subjectOf } from '../state/review-reducer';
 import type { ReviewShown, ReviewState } from '../state/review-state';
 import { BuddyOverlay } from './buddy-overlay';
 import { now } from './clock';
 import { FixRerunPanel } from './fix-rerun-panel';
 import { Empty, Glyph, Pill, Skeleton } from './glyph';
 import { OfflineBanner } from './offline-banner';
+import { OutputPane } from './output-pane';
 
 type View = 'diff' | 'classic';
 
@@ -87,7 +88,7 @@ export function ReviewScreen({ runId, subject, output, view }: {
       <ReviewHead runId={runId} state={state} />
       <div class={`rvx${buddy.state.value?.open === true ? ' bdg' : ''}`}>
         <Picker state={state} view={view} />
-        {state.shown?.kind === 'step' ? <StepPane state={state} /> : <PrFrame state={state} view={view ?? 'diff'} />}
+        {state.shown?.kind === 'step' ? <OutputPane state={state} /> : <PrFrame state={state} view={view ?? 'diff'} />}
       </div>
       <BuddyOverlay />
     </>
@@ -319,25 +320,6 @@ function StepsGroup({ state, view }: { readonly state: ReviewState; readonly vie
           }
         }
       })}
-    </div>
-  );
-}
-
-/** The step output shown; its view lands in a later step, so this names it for now. */
-function StepPane({ state }: { readonly state: ReviewState }) {
-  const picked = selectedOutput(state);
-  const shown = state.shown;
-  if (shown?.kind !== 'step') {
-    return <div class="rvm" />;
-  }
-  const name = stepOutputName(shown.path, shown.output ?? 'summary');
-  return (
-    <div class="rvm" data-step={shown.path}>
-      <div class="rvfh">
-        <span class="ttl mono">{name}</span>
-        {picked?.output !== undefined && <span class="fnt">{picked.output.type}</span>}
-      </div>
-      <Empty title={picked?.node.label ?? shown.path}>The view of this step's output comes next.</Empty>
     </div>
   );
 }

@@ -1,0 +1,345 @@
+import { Fragment } from 'preact';
+import type { ComponentChildren } from 'preact';
+import { useEffect, useState } from 'preact/hooks';
+import { formatUsd } from '../presentation/node-presentation';
+import { inlineSpans, outputFacts, provenanceSections } from '../presentation/output-presentation';
+import type { JsonNode, MarkdownRow, OutputPlan, ProvenanceSection, SliceCard } from '../presentation/output-presentation';
+import { plural, prName, stepOutputName } from '../presentation/review-presentation';
+import { outputView, router } from '../services';
+import { selectedOutput, shownToUrl, stepNodes } from '../state/review-reducer';
+import type { ReviewShown, ReviewState } from '../state/review-state';
+import type { OutputViewState } from '../state/output-view-state';
+import { Empty, Skeleton } from './glyph';
+
+/** A subject of the same review, as a link. */
+function reviewHref(runId: string, shown: ReviewShown): string {
+  return router.href({ screen: 'review', runId, ...shownToUrl(shown) });
+}
+
+/**
+ * The step output shown in the review: its header (Viewed toggle, ask buddy), and two tabs, the
+ * output rendered by type and How it was made.
+ */
+export function OutputPane({ state }: { readonly state: ReviewState }) {
+  const picked = selectedOutput(state);
+  const shown = state.shown;
+  useEffect(() => {
+    if (picked !== undefined) {
+      outputView.open(state.runId, picked.node, picked.output?.name);
+    }
+  }, [state.runId, picked?.node, picked?.output?.name]);
+  useEffect(() => () => outputView.close(), []);
+  const view = outputView.state.value;
+  if (shown?.kind !== 'step') {
+    return <div class="rvm" />;
+  }
+  if (picked === undefined) {
+    return (
+      <div class="rvm" data-step={shown.path}>
+        {state.steps === null && state.stepsError === null ? <div class="ovb"><Skeleton lines={8} full /></div> : <Empty title="No such step">This run lists no step <code>{shown.path}</code>.</Empty>}
+      </div>
+    );
+  }
+  const current = view !== null && view.path === picked.node.path && view.runId === state.runId ? view : null;
+  return (
+    <div class="rvm ovw" data-step={picked.node.path}>
+      <OutputHead state={state} view={current} />
+      <div class="tabs ovtb" role="tablist">
+        <button class={`tab${current?.tab !== 'making' ? ' on' : ''}`} role="tab" aria-selected={current?.tab !== 'making'} onClick={() => outputView.setTab('output')}>Output</button>
+        <button class={`tab${current?.tab === 'making' ? ' on' : ''}`} role="tab" aria-selected={current?.tab === 'making'} onClick={() => outputView.setTab('making')}>How it was made</button>
+      </div>
+      <div class="ovb">
+        {current === null
+          ? <Skeleton lines={8} full />
+          : current.tab === 'making' ? <MakingTab state={state} view={current} /> : <OutputTab view={current} />}
+      </div>
+    </div>
+  );
+}
+
+function OutputHead({ state, view }: { readonly state: ReviewState; readonly view: OutputViewState | null }) {
+  const picked = selectedOutput(state);
+  if (picked === undefined) {
+    return null;
+  }
+  const { node, output } = picked;
+  const provenance = view?.provenance ?? null;
+  const ready = view?.status === 'ready';
+  const viewed = view?.viewed ?? output?.viewed ?? false;
+  const run = [formatUsd(provenance?.costUsd), provenance?.turns === undefined ? '' : plural(provenance.turns, 'turn')].filter(part => part !== '').join(' · ');
+  return (
+    <div class="ovh">
+      <div class="ovn">
+        <span class="mono ovp">{stepOutputName(node.path, output?.name ?? 'summary')}</span>
+        <span class="sp" />
+        <button
+          class={`ovv${viewed ? ' on' : ''}`}
+          aria-pressed={viewed}
+          disabled={!ready}
+          title={ready ? 'Marked at this version of the output: a rerun that changes it unmarks it.' : 'Nothing to mark: the output is not shown.'}
+          onClick={() => void outputView.setViewed(!viewed)}
+        >
+          {viewed ? '✓ Viewed' : 'Viewed'}
+        </button>
+        <button
+          class="sec"
+          title="The step's Review Buddy opens here in a later step."
+          onClick={() => router.navigate({ screen: 'review', runId: state.runId, ...shownToUrl({ kind: 'step', path: node.path, ...output !== undefined ? { output: output.name } : {} }) })}
+        >
+          ask buddy
+        </button>
+      </div>
+      <div class="ovf mono">
+        {node.label}
+        {output !== undefined && <> · {outputFacts(output)}</>}
+        {run !== '' && <> · {run}</>}
+        {provenance?.reusedFrom !== undefined && <> · reused from {provenance.reusedFrom}</>}
+      </div>
+      {view?.error !== null && view?.error !== undefined && <div class="ovx">{view.error}</div>}
+    </div>
+  );
+}
+
+function OutputTab({ view }: { readonly view: OutputViewState }) {
+  switch (view.status) {
+    case 'loading':
+      return <Skeleton lines={8} full />;
+    case 'error':
+      return (
+        <div class="ban ovban">
+          <i class="g F" />
+          <span>{view.words?.title}: {view.words?.text}</span>
+          <span class="sp" />
+          <button class="sec" onClick={() => outputView.retry()}>Retry</button>
+        </div>
+      );
+    case 'ready':
+      return view.plan === null ? null : <PlanView plan={view.plan} />;
+    default:
+      return <Empty title={view.words?.title ?? ''}>{view.words?.text}</Empty>;
+  }
+}
+
+function PlanView({ plan }: { readonly plan: OutputPlan }) {
+  switch (plan.kind) {
+    case 'markdown':
+      return <MarkdownView plan={plan} />;
+    case 'slices':
+      return <SlicesView cards={plan.cards} tree={plan.tree} />;
+    case 'json':
+      return <div class="ovj"><JsonTree node={plan.tree} /></div>;
+    case 'text':
+      return (
+        <>
+          {plan.note !== undefined && <div class="ovnote">{plan.note}</div>}
+          <div class="ovl ovpre">
+            {plan.lines.map((line, i) => <Line key={i} line={i + 1}>{line}</Line>)}
+          </div>
+        </>
+      );
+  }
+}
+
+/** One gutter row: the source line number (the comment anchor) and its content. */
+function Line({ line, kind, children }: { readonly line: number; readonly kind?: string; readonly children: ComponentChildren }) {
+  return (
+    <>
+      <span class="ovno" id={`L${line}`} data-line={line}>{line}</span>
+      <div class={`ovc${kind !== undefined ? ` k-${kind}` : ''}`}>{children}</div>
+    </>
+  );
+}
+
+function Inline({ text }: { readonly text: string }) {
+  return (
+    <>
+      {inlineSpans(text).map((span, i) => {
+        switch (span.kind) {
+          case 'code':
+            return <code key={i}>{span.text}</code>;
+          case 'b':
+            return <b key={i}>{span.text}</b>;
+          case 'i':
+            return <i key={i}>{span.text}</i>;
+          case 'text':
+            return span.text;
+        }
+      })}
+    </>
+  );
+}
+
+function MarkdownView({ plan }: { readonly plan: Extract<OutputPlan, { kind: 'markdown' }> }) {
+  const jump = (line: number): void => {
+    document.getElementById(`L${line}`)?.scrollIntoView({ block: 'start', behavior: 'smooth' });
+  };
+  return (
+    <>
+      {plan.contents.length > 1 && (
+        <nav class={`ovtoc${plan.stickyContents ? ' st' : ''}`} aria-label="Contents">
+          {plan.contents.map(entry => <button key={entry.line} class={`l${entry.level}`} onClick={() => jump(entry.line)}>{entry.text}</button>)}
+        </nav>
+      )}
+      <div class="ovl ovmd">
+        {plan.rows.map(row => <Line key={row.line} line={row.line} kind={row.kind}><MarkdownRowView row={row} /></Line>)}
+      </div>
+    </>
+  );
+}
+
+function MarkdownRowView({ row }: { readonly row: MarkdownRow }) {
+  switch (row.kind) {
+    case 'li':
+      return <span class="li" style={{ paddingLeft: `${(row.depth ?? 0) * 16}px` }}><span class="bu">{row.ordered === true ? '·' : '•'}</span><Inline text={row.text} /></span>;
+    case 'code':
+      return <code class="cd">{row.text === '' ? ' ' : row.text}</code>;
+    case 'rule':
+      return <hr />;
+    default:
+      return <Inline text={row.text} />;
+  }
+}
+
+function SlicesView({ cards, tree }: { readonly cards: readonly SliceCard[]; readonly tree: JsonNode }) {
+  const [mode, setMode] = useState<'readable' | 'json'>('readable');
+  return (
+    <>
+      <div class="segb ovseg" role="group" aria-label="Slice list view">
+        <button class={mode === 'readable' ? 'on' : ''} onClick={() => setMode('readable')}>Readable</button>
+        <button class={mode === 'json' ? 'on' : ''} onClick={() => setMode('json')}>JSON</button>
+      </div>
+      {mode === 'json'
+        ? <div class="ovj"><JsonTree node={tree} /></div>
+        : cards.map((card, i) => (
+          <div key={card.id} class="ovs" data-slice={card.id}>
+            <h4><span class="mono fnt">{String(i + 1).padStart(2, '0')}</span> {card.title} <span class="mono fnt">{card.id}</span></h4>
+            {card.description !== '' && <p>{card.description}</p>}
+            {card.repos.length > 0 && <div class="ovsf"><span>repos</span> <span class="mono">{card.repos.join(', ')}</span></div>}
+            {card.dependsOn.length > 0 && <div class="ovsf"><span>depends on</span> <span class="mono">{card.dependsOn.join(', ')}</span></div>}
+            {card.acceptance.length > 0 && (
+              <>
+                <div class="ovsf"><span>acceptance</span></div>
+                <ul>{card.acceptance.map((line, k) => <li key={k}>{line}</li>)}</ul>
+              </>
+            )}
+          </div>
+        ))}
+    </>
+  );
+}
+
+function JsonTree({ node }: { readonly node: JsonNode }) {
+  const key = node.key !== undefined ? <><span class="k">{JSON.stringify(node.key)}</span>: </> : null;
+  if (node.kind === 'leaf') {
+    return <div class="lf">{key}<span class={node.type}>{node.value}</span></div>;
+  }
+  const [open, close] = node.kind === 'array' ? ['[', ']'] : ['{', '}'];
+  return (
+    <details open={node.open}>
+      <summary>{key}{open}<span class="fnt"> {node.count} </span>{close}</summary>
+      {node.children.map((child, i) => <JsonTree key={i} node={child} />)}
+    </details>
+  );
+}
+
+function MakingTab({ state, view }: { readonly state: ReviewState; readonly view: OutputViewState }) {
+  if (view.provenance === null) {
+    if (view.status === 'didnt-run') {
+      return <Empty title={view.words?.title ?? ''}>{view.words?.text}</Empty>;
+    }
+    return view.provenanceError !== null
+      ? <div class="ban ovban"><i class="g F" /><span>Couldn't load how this step was made: {view.provenanceError}</span></div>
+      : <Skeleton lines={8} full />;
+  }
+  return <div class="ovm">{provenanceSections(view.provenance).map((section, i) => <MakingSection key={i} state={state} section={section} />)}</div>;
+}
+
+function MakingSection({ state, section }: { readonly state: ReviewState; readonly section: ProvenanceSection }) {
+  switch (section.kind) {
+    case 'prompt':
+    case 'command':
+      return <section><h3>{section.title} <span class="nt">{section.note}</span></h3><pre>{section.text}</pre></section>;
+    case 'instructions':
+      return (
+        <section>
+          <h3>{section.title}</h3>
+          {section.text === undefined
+            ? <div class="mono">{section.path}</div>
+            : <details><summary class="mono">{section.path}</summary><pre>{section.text}</pre></details>}
+        </section>
+      );
+    case 'context':
+      return (
+        <section>
+          <h3>{section.title}</h3>
+          {section.files.length === 0
+            ? <div class="fnt">No context files.</div>
+            : (
+              <ul class="ovctx">
+                {section.files.map((file, i) => (
+                  <li key={i}>
+                    {file.text === undefined
+                      ? <><span class="lb">{file.label}</span><span class="mono pth">{file.path}</span></>
+                      : <details><summary><span class="lb">{file.label}</span><span class="mono pth">{file.path}</span></summary><pre>{file.text}</pre></details>}
+                  </li>
+                ))}
+              </ul>
+            )}
+        </section>
+      );
+    case 'facts':
+      return (
+        <section>
+          <h3>{section.title}</h3>
+          {section.rows.length > 0 && <div class="kv">{section.rows.map(row => <Fragment key={row.label}><span>{row.label}</span><span class="mono">{row.value}</span></Fragment>)}</div>}
+          {section.note !== undefined && <div class="ovnote">{section.note}</div>}
+        </section>
+      );
+    case 'readers':
+      return <section><h3>{section.title}</h3><Readers state={state} outputs={section.outputs} /></section>;
+    case 'transcript':
+      return (
+        <section>
+          <h3>{section.title}</h3>
+          <a class="lnk" href={router.href({ screen: 'run', runId: state.runId, node: section.path, tab: 'tx' })}>Open the transcript in the run view ›</a>
+        </section>
+      );
+  }
+}
+
+function Readers({ state, outputs }: { readonly state: ReviewState; readonly outputs: Extract<ProvenanceSection, { kind: 'readers' }>['outputs'] }) {
+  if (outputs.every(output => output.readers.length === 0)) {
+    return <div class="fnt">No later step reads these outputs.</div>;
+  }
+  const listed = new Set(stepNodes(state.steps).map(node => node.path));
+  const prs = state.list?.prs ?? [];
+  return (
+    <>
+      {outputs.filter(output => output.readers.length > 0).map(output => (
+        <div key={output.name} class="ovrd">
+          <div class="mono">{output.name}</div>
+          <ul>
+            {output.readers.map(reader => (
+              <li key={reader.path}>
+                {listed.has(reader.path)
+                  ? <a class="mono" href={reviewHref(state.runId, { kind: 'step', path: reader.path })}>{reader.label}</a>
+                  : <span class="mono">{reader.label}</span>}
+                <span class="fnt"> {reader.how}</span>
+                {reader.prs.length > 0 && (
+                  <span class="prs">
+                    {' → '}
+                    {reader.prs.map((id, i) => {
+                      const pr = prs.find(p => p.id === id);
+                      const name = pr === undefined ? id : `${pr.repo} · ${prName(pr, prs.filter(p => p.repo === pr.repo).length)}`;
+                      return <span key={id}>{i > 0 && ', '}<a class="lnk" data-pr={id} href={reviewHref(state.runId, { kind: 'pr', pr: id })}>{name}</a></span>;
+                    })}
+                  </span>
+                )}
+              </li>
+            ))}
+          </ul>
+        </div>
+      ))}
+    </>
+  );
+}
