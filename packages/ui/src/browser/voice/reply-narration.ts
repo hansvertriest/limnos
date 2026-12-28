@@ -118,7 +118,7 @@ export function announcement(entry: BuddyEntry & { kind: 'proposal' }): string {
   return `Proposed a fix: ${problem}. Log it, or no change?`;
 }
 
-/** Narration of one PR's conversation: what each entry has had said. */
+/** Narration of one review subject's conversation (a PR's or a step's): what each entry has had said. */
 export class ReplyNarration {
   /** How far each buddy entry was said; Infinity when it is done with. */
   private readonly said = new Map<string, number>();

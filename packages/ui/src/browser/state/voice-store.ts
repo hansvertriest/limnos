@@ -1,9 +1,9 @@
 /**
  * @mechanic voice-conversation
- * @responsibility Run the Review Buddy's voice conversation for the open PR in either mode, push to talk (the default) or hands-free: send what the user says as a message to the open PR's buddy, answer a fix card when the user says "log it" or "no change" (and say "Logged" back), read the buddy's replies and fix cards aloud, and let the user stop the reading.
- * @hides The voice session's state machine (push to talk: ready → hearing while held → transcribing → thinking → speaking → ready; hands-free: listening ⇄ hearing → transcribing → thinking → speaking → listening), opening the mic and unlocking audio within the user's tap, a hold that starts the session, pressing to talk stopping the reading, holding back new reading while held, not listening hands-free while a reply is read, asking the server what speech it offers, ending the session when the PR changes, what Stop drops (what is queued and the rest of what is on screen, never the buddy's turn), and the mode preference in localStorage.
+ * @responsibility Run the Review Buddy's voice conversation for the open review subject (a PR or a step) in either mode, push to talk (the default) or hands-free: send what the user says as a message to that subject's buddy, answer a fix card when the user says "log it" or "no change" (and say "Logged" back), read the buddy's replies and fix cards aloud, and let the user stop the reading.
+ * @hides The voice session's state machine (push to talk: ready → hearing while held → transcribing → thinking → speaking → ready; hands-free: listening ⇄ hearing → transcribing → thinking → speaking → listening), opening the mic and unlocking audio within the user's tap, a hold that starts the session, pressing to talk stopping the reading, holding back new reading while held, not listening hands-free while a reply is read, asking the server what speech it offers, ending the session when the subject changes (by its subject key), what Stop drops (what is queued and the rest of what is on screen, never the buddy's turn), and the mode preference in localStorage.
  * @interface `check()`, `start()`, `stop()`, `press()`, `release()`, `stopTalking()`, `setMode(mode)`, `dismissFailure()`, `dispose()`; the `state` (voice-state) and `phase` signals.
- * @dependsOn voice-state, voice-listener, speech-playback, reply-narration, buddy-view-store, ui-api-client, ui-api-contract
+ * @dependsOn voice-state, voice-listener, speech-playback, reply-narration, buddy-view-store, ui-api-client, ui-api-contract, buddy-view-state, review-subject
  * @rejected Voice logic in the overlay component: the turn state would be spread over the mic button, the composer and the chat.
  * @rejected Cutting in by voice while a reply plays (hands-free): the mic hears the reply; the user presses to talk or Stop instead.
  */
@@ -76,8 +76,8 @@ export class VoiceStore {
   private narration = new ReplyNarration();
   /** Sentences that came while held: read on release. */
   private heldBack: Utterance[] = [];
-  /** The PR the session talks about. */
-  private pr: string | undefined;
+  /** The review subject the session talks about: run and subject key. */
+  private subject: string | undefined;
   private readonly disposers: (() => void)[] = [];
 
   constructor(private readonly deps: VoiceDeps) {
@@ -134,14 +134,14 @@ export class VoiceStore {
     }
   }
 
-  /** Starts talking to the open PR's buddy. Call within the user's tap: it opens the mic and unlocks audio. */
+  /** Starts talking to the open subject's buddy (a PR's or a step's). Call within the user's tap: it opens the mic and unlocks audio. */
   public async start(): Promise<void> {
     const state = this.current.value;
     const buddy = this.deps.buddy.state.value;
     if (state.speech?.transcribe !== true || buddy === null || state.session === 'on' || state.session === 'starting') {
       return;
     }
-    this.pr = prKey(buddy);
+    this.subject = sessionKey(buddy);
     this.narration = new ReplyNarration();
     this.narration.skip(buddy.view?.entries ?? []);
     this.dispatch({ type: 'starting' });
@@ -161,7 +161,7 @@ export class VoiceStore {
     this.listener.stop();
     this.deps.playback.stop();
     this.heldBack = [];
-    this.pr = undefined;
+    this.subject = undefined;
     this.dispatch({ type: 'stopped' });
   }
 
@@ -228,13 +228,13 @@ export class VoiceStore {
     }
   }
 
-  /** Follows the buddy: a new PR ends the session; new reply sentences and cards are read. */
+  /** Follows the buddy: a new subject (another PR or step) ends the session; new reply sentences and cards are read. */
   private follow(buddy: BuddyState | null): void {
     const state = this.current.peek();
     if (state.session === 'off' || state.session === 'blocked') {
       return;
     }
-    if (buddy === null || prKey(buddy) !== this.pr) {
+    if (buddy === null || sessionKey(buddy) !== this.subject) {
       this.stop();
       return;
     }
@@ -301,7 +301,8 @@ function wasLogged(buddy: BuddyState | null, proposal: string): boolean {
   return buddy?.view?.entries.some(entry => entry.kind === 'proposal' && entry.id === proposal && entry.state === 'logged') === true;
 }
 
-function prKey(buddy: BuddyState): string {
+/** Which subject a session is about: the run and the buddy's subject key. */
+function sessionKey(buddy: BuddyState): string {
   return `${buddy.runId}\u0000${buddy.subject}`;
 }
 

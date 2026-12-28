@@ -13,6 +13,11 @@ function buddyState(view: Partial<BuddyView> = {}, repo = 'backend'): BuddyState
   return { runId: 'r', subject: repo, view: buddyView({ repo, ...view }), connected: true, open: true, tab: 'chat', compose: '', about: null, failure: null };
 }
 
+/** A step's buddy: its subject key and a step view. */
+function stepState(view: Partial<BuddyView> = {}, path = 'plan'): BuddyState {
+  return { ...buddyState(), subject: `~steps/${path}`, view: buddyView({ subject: { kind: 'step', path, label: path }, pr: '', repo: '', title: path, ...view }) };
+}
+
 const proposal = (state: 'pending' | 'logged'): BuddyEntry => ({
   kind: 'proposal', id: 'p1', at: '2026-12-28T10:00:00Z', state, draft: { problem: 'Rounds twice', fix: 'Round once', priority: 'must' },
 });
@@ -206,6 +211,34 @@ describe('voice-store fix cards', () => {
     await flush();
     expect(world.buddy.decided).toHaveLength(1);
     expect(world.playback.said).toEqual([]);
+  });
+});
+
+describe('voice-store on a step', () => {
+  it('sends what is said to the step\'s buddy and answers its fix card', async () => {
+    const world = setup();
+    world.buddy.state.value = stepState({ entries: [proposal('pending')] });
+    await on(world);
+    world.listener.events.utterance('log it');
+    await flush();
+    expect(world.buddy.decided).toEqual([{ proposal: 'p1', decision: 'log' }]);
+    expect(world.playback.said).toEqual([{ entryId: 'p1', text: LOGGED }]);
+    world.listener.events.utterance('Is the scope too wide?');
+    await flush();
+    expect(world.buddy.sent).toEqual([{ text: 'Is the scope too wide?', voice: true }]);
+    expect(world.voice.state.value.session).toBe('on');
+  });
+
+  it('a change from a PR to a step, or to another step, stops the session', async () => {
+    const world = setup();
+    await on(world);
+    world.buddy.state.value = stepState();
+    expect(world.voice.state.value.session).toBe('off');
+    world.buddy.state.value = stepState({}, 'plan');
+    await world.voice.start();
+    expect(world.voice.state.value.session).toBe('on');
+    world.buddy.state.value = stepState({}, 'build/01-a/implement');
+    expect(world.voice.state.value.session).toBe('off');
   });
 });
 
