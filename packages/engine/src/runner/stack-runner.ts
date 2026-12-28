@@ -385,7 +385,7 @@ export class StackRunner {
           scope = withOutputs(scope, sub.id, kept.outputs);
           continue;
         }
-        if (request.signal?.aborted === true) {
+        if (aborted(request.signal)) {
           // A cancel wins over a pending pause: skip the rest of the slice, don't pause before it.
           failure = 'cancelled';
           if (node !== undefined) {
@@ -492,4 +492,9 @@ function aggregate(stack: DeepReadonly<StackStep>, slices: readonly SliceOutcome
     }
   }
   return lists;
+}
+
+/** A function, not an inline check, so TypeScript doesn't narrow `aborted` across awaits. */
+function aborted(signal: AbortSignal | undefined): boolean {
+  return signal?.aborted === true;
 }
