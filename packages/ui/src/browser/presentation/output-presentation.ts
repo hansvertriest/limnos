@@ -1,7 +1,7 @@
 /**
  * @mechanic output-presentation
  * @responsibility Decide how one step output is shown, per type, as a plan the output view renders.
- * @hides Pure functions. Hides the view per type (md and summary: rendered markdown with a line gutter mapping each block to its source lines and a contents row of its headings, sticky from a length on; slices: cards with a Readable | JSON switch; json: a fold tree open two levels deep; untyped: plain text with line numbers), parsing and the fallback to plain text when an output doesn't parse as its type, which lines take comments (md and summary only), the empty-state wording (loading, output missing, step has no outputs, step didn't run), and the How it was made tab's sections and labels.
+ * @hides Pure functions. Hides the view per type (md and summary: rendered markdown with a line gutter mapping each block to its source lines (a table row by row) and a contents row of its headings, sticky from a length on; slices: cards with a Readable | JSON switch; json: a fold tree open two levels deep; untyped: plain text with line numbers), parsing and the fallback to plain text when an output doesn't parse as its type, which lines take comments (md and summary only), the empty-state wording (loading, output missing, step has no outputs, step didn't run), and the How it was made tab's sections and labels.
  * @interface outputPlan(type, text) → render plan (blocks with source line ranges, contents, or cards, or a fold tree); commentableLines(plan); outputState(node, output?) → state and its words; provenanceSections(step provenance) → sections.
  * @dependsOn ui-api-contract, node-presentation
  * @rejected Deciding this inside the output components: line anchors for comments and the gutter must agree, and only pure functions are tested without a browser.
@@ -14,7 +14,7 @@ import { formatDuration, formatUsd } from './node-presentation';
 
 /** One gutter row of rendered markdown: its kind, its text and the source lines it stands for (1-based). */
 export interface MarkdownRow {
-  readonly kind: 'h1' | 'h2' | 'h3' | 'p' | 'li' | 'code' | 'quote' | 'rule';
+  readonly kind: 'h1' | 'h2' | 'h3' | 'p' | 'li' | 'code' | 'quote' | 'rule' | 'tr';
   /** The source line the gutter shows, the one a comment anchors to. */
   readonly line: number;
   /** The last source line it stands for (a paragraph's lines joined). */
@@ -23,6 +23,10 @@ export interface MarkdownRow {
   /** A list item's depth (0 at the margin) and whether it is numbered. */
   readonly depth?: number;
   readonly ordered?: boolean;
+  /** A table row's cells (raw inline text), whether it is the header row, and the table's column count. */
+  readonly cells?: readonly string[];
+  readonly header?: boolean;
+  readonly columns?: number;
 }
 
 /** One heading of the contents row. */
@@ -120,6 +124,33 @@ const HEADING = /^(#{1,6})\s+(.*?)\s*#*\s*$/;
 const FENCE = /^\s*(```|~~~)/;
 const RULE = /^\s*([-*_])(\s*\1){2,}\s*$/;
 const QUOTE = /^\s*>\s?(.*)$/;
+const TABLE_ROW = /^\s*\|.*\|\s*$/;
+const TABLE_DIVIDER = /^\s*\|(\s*:?-+:?\s*\|)+\s*$/;
+
+/** A table row's cells: split on `|` outside code spans, an escaped `\|` kept as text. */
+function tableCells(line: string): string[] {
+  const inner = line.trim().slice(1, -1);
+  const cells: string[] = [];
+  let cell = '';
+  let inCode = false;
+  for (let k = 0; k < inner.length; k += 1) {
+    const ch = inner[k] ?? '';
+    if (ch === '\\' && inner[k + 1] === '|') {
+      cell += '|';
+      k += 1;
+    } else if (ch === '`') {
+      inCode = !inCode;
+      cell += ch;
+    } else if (ch === '|' && !inCode) {
+      cells.push(cell.trim());
+      cell = '';
+    } else {
+      cell += ch;
+    }
+  }
+  cells.push(cell.trim());
+  return cells;
+}
 
 function markdownPlan(text: string): OutputPlan {
   const lines = sourceLines(text);
@@ -163,6 +194,20 @@ function markdownPlan(text: string): OutputPlan {
       i += 1;
       continue;
     }
+    if (TABLE_ROW.test(line) && TABLE_DIVIDER.test(lines[i + 1] ?? '')) {
+      // A table: one row per source line, so each line keeps its gutter number; the divider gets none.
+      const header = tableCells(line);
+      const columns = header.length;
+      rows.push({ kind: 'tr', line: number, endLine: number, text: header.join(' | '), cells: header, header: true, columns });
+      i += 2;
+      while (i < lines.length && TABLE_ROW.test(lines[i] ?? '')) {
+        const cells = tableCells(lines[i] ?? '');
+        const fitted = Array.from({ length: columns }, (_, c) => cells[c] ?? '');
+        rows.push({ kind: 'tr', line: i + 1, endLine: i + 1, text: fitted.join(' | '), cells: fitted, columns });
+        i += 1;
+      }
+      continue;
+    }
     const quote = QUOTE.exec(line);
     if (quote !== null) {
       rows.push({ kind: 'quote', line: number, endLine: number, text: quote[1] ?? '' });
@@ -188,13 +233,16 @@ function markdownPlan(text: string): OutputPlan {
 }
 
 function startsBlock(line: string): boolean {
-  return HEADING.test(line) || FENCE.test(line) || LIST_ITEM.test(line) || QUOTE.test(line) || RULE.test(line);
+  return TABLE_ROW.test(line) || HEADING.test(line) || FENCE.test(line) || LIST_ITEM.test(line) || QUOTE.test(line) || RULE.test(line);
 }
 
-/** Inline markdown as spans: `code`, **bold**, *italics* (or _italics_); no HTML passes through. */
+/**
+ * Inline markdown as spans: `code`, **bold**, *italics* (or _italics_); no HTML passes through.
+ * Underscores emphasise only with no letter or digit on either side, so `my_file_name.ts` stays as written.
+ */
 export function inlineSpans(text: string): readonly InlineSpan[] {
   const spans: InlineSpan[] = [];
-  const pattern = /(`[^`]+`|\*\*[^*]+\*\*|__[^_]+__|\*[^*\s][^*]*\*|_[^_\s][^_]*_)/g;
+  const pattern = /(`[^`]+`|\*\*[^*]+\*\*|(?<![\p{L}\p{N}])__[^_]+__(?![\p{L}\p{N}])|\*[^*\s][^*]*\*|(?<![\p{L}\p{N}_])_[^_\s][^_]*_(?![\p{L}\p{N}_]))/gu;
   let last = 0;
   for (const match of text.matchAll(pattern)) {
     const token = match[0];

@@ -348,6 +348,12 @@ function MarkdownRowView({ row }: { readonly row: MarkdownRow }) {
       return <code class="cd">{row.text === '' ? ' ' : row.text}</code>;
     case 'rule':
       return <hr />;
+    case 'tr':
+      return (
+        <span class={`tr${row.header === true ? ' th' : ''}`} role="row" style={{ gridTemplateColumns: `repeat(${row.columns ?? 1}, minmax(0, 1fr))` }}>
+          {(row.cells ?? []).map((cell, i) => <span key={i} role={row.header === true ? 'columnheader' : 'cell'}><Inline text={cell} /></span>)}
+        </span>
+      );
     default:
       return <Inline text={row.text} />;
   }

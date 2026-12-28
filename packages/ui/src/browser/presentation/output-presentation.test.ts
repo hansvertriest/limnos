@@ -19,6 +19,25 @@ describe('outputPlan: markdown', () => {
     expect(commentableLines(plan)).toEqual([1, 3, 6, 7, 8, 11, 13, 14]);
   });
 
+  it('renders a table row by row: a header, a row per line with as many cells, no row for the divider', () => {
+    const plan = outputPlan('md', 'Intro\n| File | Change |\n|---|:-:|\n| `a|b.ts` | add \\| fix |\n| c.ts |\n\nafter');
+    expect(plan.kind).toBe('markdown');
+    if (plan.kind !== 'markdown') {
+      return;
+    }
+    expect(plan.rows.map(row => [row.kind, row.line])).toEqual([['p', 1], ['tr', 2], ['tr', 4], ['tr', 5], ['p', 7]]);
+    expect(plan.rows[1]).toMatchObject({ cells: ['File', 'Change'], header: true, columns: 2 });
+    expect(plan.rows[2]).toMatchObject({ cells: ['`a|b.ts`', 'add | fix'], columns: 2 });
+    expect(plan.rows[2]?.header).toBeUndefined();
+    expect(plan.rows[3]?.cells).toEqual(['c.ts', '']);
+    expect(commentableLines(plan)).toEqual([1, 2, 4, 5, 7]);
+  });
+
+  it('keeps pipe lines without a divider on lines of their own', () => {
+    const plan = outputPlan('md', '| a |\n| b |');
+    expect(plan.kind === 'markdown' && plan.rows.map(row => [row.kind, row.text])).toEqual([['p', '| a |'], ['p', '| b |']]);
+  });
+
   it('ends a paragraph where a heading or list starts', () => {
     const plan = outputPlan('summary', 'Done.\n## Next\n- a');
     expect(plan.kind === 'markdown' && plan.rows.map(row => row.kind)).toEqual(['p', 'h2', 'li']);
@@ -41,6 +60,14 @@ describe('inlineSpans', () => {
       { kind: 'text', text: ' ' }, { kind: 'i', text: 'c' }, { kind: 'text', text: ' d' },
     ]);
     expect(inlineSpans('<b>no html</b>')).toEqual([{ kind: 'text', text: '<b>no html</b>' }]);
+  });
+
+  it('reads underscores as emphasis only with no letter or digit on either side', () => {
+    expect(inlineSpans('open my_file_name.ts and snake_case_2')).toEqual([{ kind: 'text', text: 'open my_file_name.ts and snake_case_2' }]);
+    expect(inlineSpans('an _aside_, and __loud__.')).toEqual([
+      { kind: 'text', text: 'an ' }, { kind: 'i', text: 'aside' }, { kind: 'text', text: ', and ' }, { kind: 'b', text: 'loud' }, { kind: 'text', text: '.' },
+    ]);
+    expect(inlineSpans('x_y_ and _y_z')).toEqual([{ kind: 'text', text: 'x_y_ and _y_z' }]);
   });
 });
 
