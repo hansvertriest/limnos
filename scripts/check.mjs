@@ -218,7 +218,14 @@ async function makeRuns(root) {
   }), 'the rerun');
   const paused = await pausedRun(engine, root);
   const pausing = await pausingRun(engine, root);
-  return { parent: parent.id, rerun: rerun.id, paused: paused.id, pausing: pausing.runId, stop: () => pausing.stop() };
+  const target = await targetRun(engine, root);
+  return {
+    parent: parent.id, rerun: rerun.id, paused: paused.id, pausing: pausing.runId, target: target.runId,
+    stop: async () => {
+      await pausing.stop();
+      await target.stop();
+    },
+  };
 }
 
 /** Starts a run, once `path` starts asks it to pause; resolves with the started handle. */
@@ -257,6 +264,34 @@ async function pausingRun(engine, root) {
     handle.cancel({ force: true });
     await handle.done;
   } };
+}
+
+/** A run on a long step started with `pauseAfter: wait`: it shows "Will pause after wait" until the check cancels it. */
+async function targetRun(engine, root) {
+  const started = await engine.startRun({ pipeline: 'pipelines/check-slow.yaml', repos: { notes: join(root, 'notes') }, pauseAfter: 'wait' });
+  if (!started.ok) {
+    throw new Error(`the run with a pause target: ${started.errors.map(e => `${e.code} ${e.message}`).join('; ')}`);
+  }
+  const { handle } = started;
+  await new Promise(resolveStarted => {
+    handle.subscribe(event => {
+      if (event.type === 'StepStarted' && event.path === 'wait') {
+        resolveStarted();
+      }
+    });
+  });
+  return { runId: handle.runId, stop: async () => {
+    handle.cancel({ force: true });
+    await handle.done;
+  } };
+}
+
+/** Picks the first Pause after choice of the field whose label says Pause after. */
+async function choosePauseAfter(page) {
+  const select = page.locator('.fld', { hasText: 'Pause after' }).locator('select');
+  await select.waitFor({ timeout: 10000 });
+  await page.waitForFunction(el => el !== null && el.options.length > 1, await select.elementHandle(), { timeout: 10000 });
+  await select.selectOption({ index: 1 });
 }
 
 function freePort() {
@@ -410,7 +445,10 @@ function screens(runs) {
     { name: 'run-paused', hash: `#/run/${runs.paused}`, ready: '.rh button.pri' },
     { name: 'run-paused-slice', hash: `#/run/${runs.paused}?node=${encodeURIComponent('build/01-auth-api')}`, ready: '.rh button.pri' },
     { name: 'run-pausing', hash: `#/run/${runs.pausing}`, ready: '.strip.pause' },
+    // The runs list's "will pause after wait" pill is on the `runs` screen above.
+    { name: 'run-will-pause', hash: `#/run/${runs.target}`, ready: '.strip.pause' },
     { name: 'new-run', hash: '#/new?pipeline=pipelines%2Fcheck-demo.yaml' },
+    { name: 'new-run-pause-after', hash: '#/new?pipeline=pipelines%2Fcheck-demo.yaml', act: choosePauseAfter },
     {
       name: 'validate',
       hash: '#/validate?path=pipelines%2Fbroken.yaml',
@@ -422,6 +460,15 @@ function screens(runs) {
       act: async page => {
         await page.locator('textarea').first().fill('Sessions must be revocable per device.');
         await page.waitForResponse(r => r.url().includes('/rerun/preview') && r.status() === 200, { timeout: 10000 });
+      },
+    },
+    {
+      name: 'rerun-pause-after',
+      hash: `#/run/${runs.parent}/rerun?from=build%3A02&mode=reforge`,
+      ready: '.pv',
+      act: async page => {
+        await choosePauseAfter(page);
+        await page.waitForSelector('.pz', { timeout: 10000 });
       },
     },
     ...reviewScreens(runs.parent),
