@@ -266,6 +266,7 @@ describe('ReviewBuddy', () => {
     expect(all?.markdown).toContain('Not finished yet: the review of frontend.');
     expect(all?.markdown).toContain('## PR backend\n\n### Must fix\n\n#### 1. `src/orders/orders.service.ts` · `OrdersService.create`');
     expect(all?.markdown).toContain('## PR frontend');
+    expect(all?.suggestedPipeline).toBeUndefined();
     expect(await buddy.runFixes('nope')).toBeUndefined();
   });
 
@@ -448,6 +449,49 @@ describe('ReviewBuddy', () => {
     } finally {
       await fixture.remove();
     }
+  });
+
+  it('builds the suggested pipeline from every PR\'s pipeline fixes, in PR order, for Rerun with fixes', async () => {
+    const fixture = await pipelineFixture();
+    try {
+      const pipelines = new RunPipelines(fixture.runEngine);
+      const pipelineFixes = new SuggestedPipelines(fixture.engine, fixture.projectDir);
+      const change = { target: 'context/rules.md', step: 'implement', diff: '--- a/context/rules.md\n+++ b/context/rules.md\n@@ -1,2 +1,3 @@\n Rule one.\n Rule two.\n+Rule three: lint.\n' };
+      const agent = new FakeBuddyAgent(async (_turn, _sink, tools) => {
+        await tools.proposeFix({ kind: 'pipeline', pipeline: change, problem: 'Nothing asks for lint', fix: 'Add a lint rule', priority: 'must' });
+        return { ok: true };
+      }, says('ok'));
+      const buddy = new ReviewBuddy({ ...source(), pipelines, pipelineFixes }, agent, new MemoryBuddyLogStore(), new Checkouts());
+      await buddy.send('r', 'backend', 'propose it', undefined);
+      await buddy.idle('r', 'backend');
+      expect((await buddy.runFixes('r'))?.suggestedPipeline).toBeUndefined();
+      await buddy.decide('r', 'backend', 'p1', 'log');
+      const all = await buddy.runFixes('r');
+      expect(all?.suggestedPipeline).toMatchObject({ dir: '.limnos/reviews/r/suggested-pipeline', fixes: 1, steps: ['build'] });
+      expect(all?.suggestedPipeline?.error).toBeUndefined();
+      expect(all?.suggestedPipeline?.diff).toContain('+Rule three: lint.');
+    } finally {
+      await fixture.remove();
+    }
+  });
+
+  it('says why there is no suggested pipeline when a pipeline fix was logged but the run\'s pipeline can\'t be read', async () => {
+    const fixture = await pipelineFixture();
+    const real = new RunPipelines(fixture.runEngine);
+    let readable = true;
+    const pipelines = { load: (runId: string) => readable ? real.load(runId) : Promise.reject(new Error('gone')), readRoots: real.readRoots.bind(real), transcript: real.transcript.bind(real) };
+    const pipelineFixes = { check: () => Promise.resolve(), build: () => Promise.reject(new Error('unused')), saveToProject: () => Promise.reject(new Error('unused')) };
+    const agent = new FakeBuddyAgent(async (_turn, _sink, tools) => {
+      await tools.proposeFix({ kind: 'pipeline', pipeline: { target: 'pipeline.yaml', step: 'plan', diff: '@@ -1 +1 @@\n-a\n+b\n' }, problem: 'p', fix: 'f', priority: 'nice' });
+      return { ok: true };
+    }, says('ok'));
+    const buddy = new ReviewBuddy({ ...source(), pipelines, pipelineFixes }, agent, new MemoryBuddyLogStore(), new Checkouts());
+    await buddy.send('r', 'backend', 'propose it', undefined);
+    await buddy.idle('r', 'backend');
+    await buddy.decide('r', 'backend', 'p1', 'log');
+    readable = false;
+    expect((await buddy.runFixes('r'))?.suggestedPipeline).toEqual({ dir: '', fixes: 1, steps: [], diff: '', error: 'the run\'s pipeline is not available, so its pipeline fixes can\'t be applied' });
+    await fixture.remove();
   });
 
   it('refuses Log fix on a pipeline card that no longer checks out, shows why on the card and tells the agent', async () => {

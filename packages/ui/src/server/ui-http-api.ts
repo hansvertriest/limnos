@@ -433,6 +433,7 @@ function rerunRequest(parent: string, from: StepPath, body: Record<string, unkno
     throw new BadRequest('`snapshot` must be true or false');
   }
   const pipeline = stringField(body, 'pipeline', false);
+  const pipelineDir = stringField(body, 'pipelineDir', false);
   const to = stringField(body, 'to', false);
   const inputs = recordField(body, 'inputs');
   const texts = stringList(body, 'contextTexts');
@@ -443,6 +444,7 @@ function rerunRequest(parent: string, from: StepPath, body: Record<string, unkno
     ...mode !== undefined ? { mode } : {},
     ...snapshot !== undefined ? { snapshot } : {},
     ...pipeline !== undefined ? { pipeline } : {},
+    ...pipelineDir !== undefined ? { pipelineDir } : {},
     ...to !== undefined ? { to } : {},
     ...inputs !== undefined ? { inputs } : {},
     ...texts.length > 0 || files.length > 0 ? { extraContext: { ...texts.length > 0 ? { texts } : {}, ...files.length > 0 ? { files } : {} } } : {},

@@ -241,7 +241,20 @@ export class ReviewBuddy {
     }
     const markdown = this.markdown.renderRun({ runId, prs });
     const file = await this.store.saveRunFixes?.(runId, markdown);
-    return { runId, markdown, prs, ...file !== undefined ? { file } : {} };
+    const suggestedPipeline = await this.suggestedPipeline(runId, prs.flatMap(pr => pr.fixes));
+    return { runId, markdown, prs, ...file !== undefined ? { file } : {}, ...suggestedPipeline !== undefined ? { suggestedPipeline } : {} };
+  }
+
+  /** With a pipeline fix in the run's lists (in PR order): the suggested pipeline built from them; undefined without one. */
+  private async suggestedPipeline(runId: string, fixes: readonly ReviewFix[]): Promise<SuggestedPipeline | undefined> {
+    if (!fixes.some(fix => fix.pipeline !== undefined)) {
+      return undefined;
+    }
+    const run = await this.pipeline(runId);
+    if (run === undefined || this.source.pipelineFixes === undefined) {
+      return { dir: '', fixes: fixes.filter(fix => fix.pipeline !== undefined).length, steps: [], diff: '', error: 'the run\'s pipeline is not available, so its pipeline fixes can\'t be applied' };
+    }
+    return this.source.pipelineFixes.build(run, fixes);
   }
 
   /** The user saved their dyffle comments of a PR (by its key): a loaded buddy tells its listeners the new count. The next turn reads the text. */
