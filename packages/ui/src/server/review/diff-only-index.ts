@@ -15,7 +15,8 @@ export interface DiffOnlyFacts {
  * A merged dyffle index with the PR's diff and nothing indexed (Builder): every changed file is an
  * unindexed one, as dyffle lists a file it could not analyse. dyffle's diff view shows these files'
  * diffs, so a PR opens in it while its analysis runs, after the analysis failed, or in a project
- * dyffle doesn't support; there are no symbols, map or checks.
+ * dyffle doesn't support; there are no symbols or map, and its checks are empty (dyffle's diff view
+ * refuses a merged index without checks).
  */
 export function diffOnlyIndex(diff: readonly DiffFile[], facts: DiffOnlyFacts, now: Date = new Date()): Index {
   return {
@@ -46,6 +47,27 @@ export function diffOnlyIndex(diff: readonly DiffFile[], facts: DiffOnlyFacts, n
         deletions: file.deletions,
         hunks: file.hunks,
       })),
+    },
+    checks: {
+      danglingReferences: [],
+      signatureChanges: [],
+      newModuleDependencies: [],
+      removedModuleDependencies: [],
+      newCycles: [],
+      cycles: [],
+      newFileCycles: [],
+      fileCycles: [],
+      affectedRoutes: [],
+      tests: [],
+      untested: [],
+      summary: {
+        filesChanged: diff.length,
+        additions: diff.reduce((sum, file) => sum + file.additions, 0),
+        deletions: diff.reduce((sum, file) => sum + file.deletions, 0),
+        symbols: { added: 0, modified: 0, removed: 0 },
+        changedModules: [],
+        affectedModules: [],
+      },
     },
   };
 }

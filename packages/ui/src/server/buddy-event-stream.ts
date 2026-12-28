@@ -2,7 +2,7 @@
  * @mechanic buddy-event-stream
  * @responsibility Stream one PR's Review Buddy to the browser as Server-Sent Events: the whole view first, then every change as it happens.
  * @hides An SSE endpoint per PR on the run event stream's connection (heartbeats, cleanup). Hides subscribing before the snapshot is taken so no frame falls between, and unsubscribing when the browser goes.
- * @interface handle(request, response, url) → whether it was the buddy stream route. GET /api/runs/:id/review/:repo/buddy/events → a `snapshot` frame, then `entry`, `delta`, `status` and `fixes` frames; it stays open until the browser closes it.
+ * @interface handle(request, response, url) → whether it was the buddy stream route. GET /api/runs/:id/review/:repo/buddy/events → a `snapshot` frame, then `entry`, `delta`, `status`, `fixes` and `comments` frames; it stays open until the browser closes it.
  * @dependsOn review-buddy, ui-api-contract, run-event-stream
  * @rejected Streaming each reply in the POST that sent the message: a reload, a second tab or the greeting (which no message starts) would miss it.
  */

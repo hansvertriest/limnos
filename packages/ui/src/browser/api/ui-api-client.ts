@@ -173,7 +173,7 @@ export class UiApiClient {
 
   /** Follows a PR's buddy: a snapshot, then every change; a reconnect starts with a fresh snapshot. */
   public streamBuddy(runId: string, repo: string, onFrame: (frame: BuddyFrame) => void): Unsubscribe {
-    return this.stream(routes.buddyEvents(runId, repo), ['snapshot', 'entry', 'delta', 'status', 'fixes'], frame => {
+    return this.stream(routes.buddyEvents(runId, repo), ['snapshot', 'entry', 'delta', 'status', 'fixes', 'comments'], frame => {
       onFrame(frame as BuddyFrame);
       return false;
     });

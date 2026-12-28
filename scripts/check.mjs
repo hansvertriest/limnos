@@ -11,12 +11,15 @@
 //    light, and saves screenshots to check-output/. Prints the console errors, page errors and
 //    failed requests per screen, and exits 1 if there were any.
 //
-// 5. The review flow: the review of a NestJS repo (dyffle) and a plain one, a symbol, Checks, the
-//    Review Buddy (a scripted stub agent, no cost) with a fix card, its Fixes tab, and Rerun with
-//    fixes with Patch picked. The UI server runs in this process so the stubs can be injected.
+// 5. The review flow, PR per PR: the stacked NestJS repo `app` (two slices, so two PRs, with dyffle's
+//    checks) and the plain repo `notes` (one PR). The PR picker (and its phone select), dyffle's
+//    own page in the sandboxed frame (rendered, PR 2 with only its own files, Diff view / Classic
+//    map), the Review Buddy (a scripted stub agent, no cost) over it with the count of the user's
+//    dyffle comments, a fix card, its Fixes tab and Finish review, and Rerun with fixes with every
+//    PR's fixes and Patch picked. The UI server runs in this process so the stubs can be injected.
 //
 // Options: --keep (leave the temp project and print its path), --only <screen> (one screen),
-// --url <ui url> --run <id> [--repo <repo>] [--plain <repo>]: shoot only the review flow of run <id>
+// --url <ui url> --run <id> [--pr <pr>] [--second <pr>] [--plain <pr>]: shoot only the review flow of run <id>
 // on a `limnos ui` that is already running (a real buddy session: it costs, and is slow).
 import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
@@ -34,7 +37,7 @@ const keep = args.includes('--keep');
 const option = name => args.includes(name) ? args[args.indexOf(name) + 1] : undefined;
 const only = option('--only');
 // Against a running `limnos ui` (a real buddy, real speech): only the review flow of one run.
-const remote = option('--url') !== undefined ? { url: option('--url').replace(/\/?$/, '/'), run: option('--run'), repo: option('--repo') ?? 'app', plain: option('--plain') } : undefined;
+const remote = option('--url') !== undefined ? { url: option('--url').replace(/\/?$/, '/'), run: option('--run'), pr: option('--pr') ?? 'app:1', second: option('--second') ?? 'app:2', plain: option('--plain') } : undefined;
 
 const PIPELINE = `name: check-demo
 description: Command steps and a stubbed slicer, for the browser check.
@@ -86,7 +89,7 @@ steps:
     kind: command
     cwd: notes
     run: |
-      printf '# Notes\\n\\nThe auth feature is built in three slices.\\n' > NOTES.md
+      printf '# Notes\\n\\nThe auth feature is built in two slices.\\n' > NOTES.md
 
   - id: report
     kind: command
@@ -114,22 +117,22 @@ steps:
 
 const SLICES = {
   slices: [
-    { id: 'auth-api', title: 'Auth API', description: 'Login and logout **endpoints**.', acceptance: ['POST /login returns a session'] },
-    { id: 'session-store', title: 'Session store', description: 'Keep sessions in memory.', dependsOn: ['auth-api'] },
-    { id: 'login-screen', title: 'Login screen', description: 'A form that calls the API.', dependsOn: ['auth-api'] },
+    // Only `app` is stacked: `notes` gets no slice branches, so it is one plain PR.
+    { id: 'auth-api', title: 'Auth API', description: 'Login and logout **endpoints**.', repos: ['app'], acceptance: ['POST /login returns a session'] },
+    { id: 'session-store', title: 'Session store', description: 'Keep sessions in memory.', repos: ['app'], dependsOn: ['auth-api'] },
   ],
 };
 
 /** Stub agent executor: writes the declared outputs, emits a short transcript, costs nothing. */
 const stubAgent = {
   async execute(invocation, sink) {
-    sink.message('assistant', 'I will read the scope and cut it into three stackable slices.');
+    sink.message('assistant', 'I will read the scope and cut it into two stackable slices.');
     sink.message('tool', `Read ${invocation.context[0]?.path ?? 'scope.md'}`);
     sink.message('tool', `Write ${join(invocation.outputDir, 'slices.json')}`);
     for (const file of invocation.outputs) {
       await writeFile(join(invocation.outputDir, file), file.endsWith('.json') ? JSON.stringify(SLICES, null, 2) : `# ${file}\n`);
     }
-    const finalMessage = 'Three slices: **auth-api**, then session-store and login-screen on top of it.';
+    const finalMessage = 'Two slices: **auth-api**, then session-store on top of it.';
     sink.message('assistant', finalMessage);
     return { ok: true, finalMessage, costUsd: 0.0123, tokens: { input: 1200, output: 340 }, turns: 3, durationMs: 1500 };
   },
@@ -217,7 +220,7 @@ const STUB_FIXES = {
   app: [
     ['An empty or blank input passes through as an empty string.', 'Throw a BadRequestException when the trimmed input is empty.', 'must'],
     ['`handle` accepts input of any length.', 'Reject input longer than 1 kB.', 'nice'],
-  ].flatMap(([problem, fix, priority]) => [1, 2, 3].map(n => ({
+  ].flatMap(([problem, fix, priority]) => [1, 2].map(n => ({
     file: `src/${SLICES.slices[n - 1].id}/${SLICES.slices[n - 1].id}.service.ts`,
     symbol: `Slice${n}Service.handle`,
     line: 6,
@@ -225,7 +228,7 @@ const STUB_FIXES = {
     fix,
     priority,
   }))).concat([{ file: 'src/app.service.ts', problem: 'The SLICE_* constants are appended one per slice, with no list of them.', fix: 'Export one SLICES array next to the constants.', priority: 'nice' }]),
-  notes: [{ file: 'NOTES.md', line: 3, problem: 'The notes name no slices.', fix: 'List the three slices by id.', priority: 'nice' }],
+  notes: [{ file: 'NOTES.md', line: 3, problem: 'The notes name no slices.', fix: 'List the two slices by id.', priority: 'nice' }],
 };
 
 /**
@@ -243,7 +246,7 @@ const stubBuddy = {
     const repo = existsSync(join(turn.cwd, 'NOTES.md')) ? 'notes' : 'app';
     if (turn.sessionId === undefined) {
       await say(repo === 'app'
-        ? 'This PR adds **three slice services** under `src/` and a constant per slice in `app.service.ts`. Start with `Slice1Service`, the others follow its shape.'
+        ? 'This PR adds **a slice service** under `src/` and a constant for it in `app.service.ts`. Start with its `handle`.'
         : 'This PR adds `NOTES.md`: one line on how the feature was built.');
     } else if (/\bdone\b/i.test(turn.prompt)) {
       sink.toolUse('finish_review');
@@ -328,52 +331,59 @@ function screens(runs) {
 }
 
 /**
- * The review flow of one run: the review screen of its NestJS PR (dyffle) and of its plain PR, a
- * symbol, the Checks tab, the buddy with a fix card, the Fixes tab, and the fix-rerun panel with
- * Patch picked. The buddy screens build on each other through the server's state, but each act
+ * The review flow of one run, PR per PR: the picker (a list on desktop, a select on a phone), dyffle's
+ * page for a PR in the sandboxed frame, PR 2 with only its own files, the Diff view / Classic map
+ * toggle, the plain PR, the buddy overlay's layout, the count of the user's dyffle comments in the
+ * buddy, a fix card, the Fixes tab with Finish review, and the fix-rerun panel with every PR's fixes
+ * and Patch picked. The buddy screens build on each other through the server's state, but each act
  * gets there on its own, so `--only` works for any of them. Against a real buddy (`--url`) the
  * waits are long and the fix card depends on what the agent does.
  */
-function reviewScreens(runId, repo = 'app', plainRepo = 'notes') {
-  const review = `#/run/${runId}/review`;
+function reviewScreens(runId, pr = 'app:1', plainPr = 'notes', second = 'app:2') {
+  const review = query => `#/run/${runId}/review?${new URLSearchParams(query).toString()}`;
   const screensOf = [
-    { name: 'review', hash: `${review}?repo=${repo}`, act: reviewReady },
-    { name: 'buddy-layout', hash: `${review}?repo=${repo}`, grow: false, act: async page => {
-      await reviewReady(page);
+    { name: 'review', hash: review({ pr }), act: page => reviewReady(page, pr) },
+    { name: 'review-picker', hash: review({ pr }), act: async page => {
+      await reviewReady(page, pr);
+      await pickPr(page, second);
+      await reviewReady(page, second);
+    } },
+    { name: 'review-pr2', hash: review({ pr: second }), act: async page => {
+      await reviewReady(page, second);
+      await ownFilesOnly(page);
+    } },
+    { name: 'review-classic', hash: review({ pr: second }), act: async page => {
+      await reviewReady(page, second);
+      await collapseBuddy(page);
+      await page.locator('.segb a', { hasText: 'Classic map' }).click();
+      await page.waitForFunction(() => /[?&]view=classic/.test(location.hash), undefined, { timeout: 5000 }); // eslint-disable-line no-undef -- runs in the browser
+      await reviewReady(page, second, 'classic');
+    } },
+    { name: 'buddy-layout', hash: review({ pr }), grow: false, act: async page => {
+      await reviewReady(page, pr);
       await buddyLayout(page);
     } },
-    {
-      name: 'review-symbol',
-      hash: `${review}?repo=${repo}`,
-      act: async page => {
-        await reviewReady(page);
-        await collapseBuddy(page);
-        await page.locator('a.rvs').first().click();
-        await page.waitForSelector('.rvnav', { timeout: 10000 });
-      },
-    },
-    {
-      name: 'review-checks',
-      hash: `${review}?repo=${repo}`,
-      act: async page => {
-        await reviewReady(page);
-        await collapseBuddy(page);
-        await page.getByRole('button', { name: /^Checks/ }).click();
-      },
-    },
-    { name: 'buddy-card', hash: `${review}?repo=${repo}`, grow: false, act: async page => {
-      await reviewReady(page);
+    { name: 'buddy-comments', hash: review({ pr }), grow: false, act: async page => {
+      await reviewReady(page, pr);
+      await commentOn(page, runId, pr);
+      await openBuddy(page);
+      await page.waitForSelector('.bdo .bdcm[data-comments="1"]', { timeout: 10000 }).catch(() => {
+        throw new Error('the buddy shows no "1 comment" note after a comment was saved in the frame');
+      });
+    } },
+    { name: 'buddy-card', hash: review({ pr }), grow: false, act: async page => {
+      await reviewReady(page, pr);
       await ensureCard(page);
     } },
-    { name: 'buddy-fixes', hash: `${review}?repo=${repo}`, grow: false, act: async page => {
-      await reviewReady(page);
+    { name: 'buddy-fixes', hash: review({ pr }), grow: false, act: async page => {
+      await reviewReady(page, pr);
       await ensureLogged(page);
       await page.locator('.bdt button', { hasText: 'Fixes' }).click();
     } },
-    { name: 'fix-rerun', hash: `${review}?repo=${repo}`, grow: false, act: async page => {
-      await reviewReady(page);
-      if (plainRepo !== undefined) {
-        await ensureFixIn(page, runId, plainRepo);
+    { name: 'fix-rerun', hash: review({ pr }), grow: false, act: async page => {
+      await reviewReady(page, pr);
+      if (plainPr !== undefined) {
+        await ensureFixIn(page, runId, plainPr);
       }
       await ensureDone(page);
       await page.locator('button[data-review-done]').click();
@@ -381,24 +391,87 @@ function reviewScreens(runId, repo = 'app', plainRepo = 'notes') {
       const preview = page.waitForResponse(r => r.url().includes('/rerun/preview') && r.status() === 200, { timeout: 30000 });
       await page.locator('.frp button.mode', { hasText: 'Patch' }).click();
       await preview;
-      if (plainRepo !== undefined) {
-        await fixesOfAllRepos(page, [repo, plainRepo]);
+      await page.waitForSelector('.frp .pv, .frp table', { timeout: 10000 }).catch(() => undefined);
+      if (plainPr !== undefined) {
+        await fixesOfAllPrs(page, runId);
       }
     } },
   ];
-  if (plainRepo !== undefined) {
-    screensOf.splice(3, 0, { name: 'review-plain', hash: `${review}?repo=${plainRepo}`, act: reviewReady });
+  if (plainPr !== undefined) {
+    screensOf.splice(4, 0, { name: 'review-plain', hash: review({ pr: plainPr }), act: page => reviewReady(page, plainPr) });
   }
   return screensOf;
 }
 
 const WAIT = remote ? 240000 : 30000;
 
-/** The review is loaded and dyffle is done indexing; the buddy has greeted. */
-async function reviewReady(page) {
-  await page.waitForSelector('.prts', { timeout: WAIT });
-  await page.waitForFunction(() => document.querySelector('.ixb') === null, undefined, { timeout: WAIT }); // eslint-disable-line no-undef -- runs in the browser
+/** The frame of dyffle's page for the PR shown, once it is there. */
+async function viewerFrame(page, pr, view = 'diff') {
+  const frame = page.locator('iframe.rvf');
+  await frame.waitFor({ timeout: WAIT });
+  const tail = `/${encodeURIComponent(pr)}/${view === 'diff' ? 'diff' : ''}`;
+  // eslint-disable-next-line no-undef -- runs in the browser
+  await page.waitForFunction(end => document.querySelector('iframe.rvf')?.getAttribute('src')?.endsWith(end) === true, tail, { timeout: 10000 }).catch(async () => {
+    throw new Error(`the frame shows ${await frame.getAttribute('src')}, not the ${view} page of ${pr}`);
+  });
+  const handle = await frame.elementHandle();
+  const content = await handle.contentFrame();
+  if (content === null) {
+    throw new Error('the dyffle frame has no document');
+  }
+  return content;
+}
+
+/**
+ * The review of `pr` is loaded: the picker marks it, dyffle's page has rendered inside the frame
+ * (the diff view's files or the map's folders, not their skeletons), and the buddy has greeted.
+ */
+async function reviewReady(page, pr, view = 'diff') {
+  await page.waitForSelector(`.rvk .rvki.on[data-pr="${pr}"]`, { state: 'attached', timeout: WAIT });
+  const frame = await viewerFrame(page, pr, view);
+  // eslint-disable-next-line no-undef -- runs in the frame
+  await frame.waitForFunction(diff => diff ? document.querySelector('.dv-file[data-path]') !== null : document.querySelector('#lm, body *') !== null && document.querySelector('.sk') === null, view === 'diff', { timeout: WAIT }).catch(() => {
+    throw new Error(`dyffle's ${view} page of ${pr} did not render in the frame`);
+  });
   await page.waitForSelector('.bdo .bdm.b, .bdp', { timeout: WAIT });
+}
+
+/** Picks a PR in the picker: the list on desktop, the select on a phone (where the list is hidden). */
+async function pickPr(page, pr) {
+  const select = page.locator('.rvk select');
+  if (await select.isVisible()) {
+    if (await page.locator('.rvk .rvkl').isVisible()) {
+      throw new Error('the phone picker shows both the select and the list');
+    }
+    await select.selectOption(pr);
+  } else {
+    await page.locator(`.rvk .rvki[data-pr="${pr}"]`).click();
+  }
+  await page.waitForFunction(id => new URLSearchParams(location.hash.split('?')[1] ?? '').get('pr') === id, pr, { timeout: 5000 }); // eslint-disable-line no-undef -- runs in the browser
+}
+
+/** PR 2 is compared with PR 1's head: its frame lists its own slice's files, not PR 1's. */
+async function ownFilesOnly(page) {
+  const frame = await viewerFrame(page, 'app:2');
+  // eslint-disable-next-line no-undef -- runs in the frame
+  const paths = await frame.evaluate(() => [...new Set([...document.querySelectorAll('.dv-file[data-path]')].map(el => el.getAttribute('data-path')))].sort());
+  const own = `src/${SLICES.slices[1].id}/${SLICES.slices[1].id}.service.ts`;
+  const earlier = `src/${SLICES.slices[0].id}/`;
+  if (!paths.includes(own) || paths.some(path => path.startsWith(earlier))) {
+    throw new Error(`PR 2's frame lists ${paths.join(', ')}: it should hold ${own} and nothing of PR 1`);
+  }
+}
+
+/** One line comment on `pr`, saved as dyffle's page saves it (PUT review.json in the viewer folder). */
+async function commentOn(page, runId, pr) {
+  const src = await page.locator('iframe.rvf').getAttribute('src');
+  const folder = new URL(src.slice(0, src.lastIndexOf('/') + 1), page.url());
+  const file = `src/${SLICES.slices[0].id}/${SLICES.slices[0].id}.service.ts`;
+  const body = { body: '', viewed: {}, comments: [{ id: 'check-1', path: file, line: 6, side: 'RIGHT', body: 'Should this trim at all?' }] };
+  const response = await fetch(new URL('review.json?key=live&client=check', folder), { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  if (response.status !== 204) {
+    throw new Error(`saving a comment on ${pr} of ${runId}: HTTP ${response.status} ${await response.text()}`);
+  }
 }
 
 async function collapseBuddy(page) {
@@ -461,8 +534,8 @@ async function ensureDone(page) {
 
 /**
  * The overlay's defaults: below 1280px it starts as the "Buddy" pill and opens on tap; from 1280px
- * it opens with the review, and the pane gets a right gutter so the overlay covers neither the
- * commits' "made by" column nor the diffs.
+ * it opens with the review, and the review gets a right gutter so the overlay covers neither the
+ * PR picker nor dyffle's frame.
  */
 async function buddyLayout(page) {
   const width = page.viewportSize().width;
@@ -478,30 +551,29 @@ async function buddyLayout(page) {
     throw new Error(`at ${width}px the buddy should open with the review`);
   });
   if (await page.locator('.rvx.bdg').count() === 0) {
-    throw new Error('the open buddy gives the review pane no gutter (.rvx.bdg)');
+    throw new Error('the open buddy gives the review no gutter (.rvx.bdg)');
   }
   /* eslint-disable no-undef -- runs in the browser */
   const covered = await page.evaluate(() => {
     const overlay = document.querySelector('.bdo').getBoundingClientRect();
-    // The overview's commit rows (with their "made by" column) and its header.
-    const boxes = [...document.querySelectorAll('.rvx .rvp .rvcm, .rvx .rvp .tsh')].map(el => el.getBoundingClientRect()).filter(box => box.width > 0);
-    return boxes.length === 0 ? null : boxes
-      .filter(box => box.right > overlay.left + 1 && box.bottom > overlay.top && box.top < overlay.bottom)
-      .map(box => `${Math.round(box.left)}–${Math.round(box.right)}`);
+    const boxes = [...document.querySelectorAll('.rvx .rvk, .rvx .rvfh, .rvx iframe.rvf')].map(el => ({ name: el.className, box: el.getBoundingClientRect() })).filter(({ box }) => box.width > 0);
+    return boxes.length < 3 ? null : boxes
+      .filter(({ box }) => box.right > overlay.left + 1 && box.bottom > overlay.top && box.top < overlay.bottom)
+      .map(({ name, box }) => `${name} ${Math.round(box.left)}–${Math.round(box.right)}`);
   });
   /* eslint-enable no-undef */
   if (covered === null) {
-    throw new Error('the review overview shows no commit rows to check the overlay against');
+    throw new Error('the review shows no picker, frame head and frame to check the overlay against');
   }
   if (covered.length > 0) {
-    throw new Error(`the overlay covers review content at x ${covered.join(', ')}`);
+    throw new Error(`the overlay covers ${covered.join(', ')}`);
   }
 }
 
-/** The PR `repo` has at least one logged fix, made through the API (its own buddy, no screen). */
-async function ensureFixIn(page, runId, repo) {
-  const error = await page.evaluate(async ({ runId, repo, wait }) => {
-    const base = `/api/runs/${encodeURIComponent(runId)}/review/${encodeURIComponent(repo)}/buddy`;
+/** The PR `pr` has at least one logged fix, made through the API (its own buddy, no screen). */
+async function ensureFixIn(page, runId, pr) {
+  const error = await page.evaluate(async ({ runId, pr, wait }) => {
+    const base = `/api/runs/${encodeURIComponent(runId)}/review/${encodeURIComponent(pr)}/buddy`;
     const call = async (method, path, body) => {
       const response = await fetch(base + path, { method, headers: { 'content-type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
       return response.ok ? response.json() : Promise.reject(new Error(`${method} ${path}: HTTP ${response.status}`));
@@ -514,7 +586,7 @@ async function ensureFixIn(page, runId, repo) {
           return view;
         }
         if (Date.now() > until) {
-          throw new Error(`the ${repo} buddy stays ${view.status}`);
+          throw new Error(`the ${pr} buddy stays ${view.status}`);
         }
         await new Promise(done => setTimeout(done, 200));
       }
@@ -530,7 +602,7 @@ async function ensureFixIn(page, runId, repo) {
       view = await settle();
       const card = view.entries.find(entry => entry.kind === 'proposal' && entry.state === 'pending');
       if (card === undefined) {
-        return `the ${repo} buddy proposed no fix: ${JSON.stringify(view).slice(0, 600)}`;
+        return `the ${pr} buddy proposed no fix: ${JSON.stringify(view).slice(0, 600)}`;
       }
       await call('POST', `/proposals/${encodeURIComponent(card.id)}`, { decision: 'log' });
       await call('POST', '/finish');
@@ -538,19 +610,30 @@ async function ensureFixIn(page, runId, repo) {
     } catch (failure) {
       return failure.message;
     }
-  }, { runId, repo, wait: WAIT });
+  }, { runId, pr, wait: WAIT });
   if (error !== undefined) {
     throw new Error(error);
   }
 }
 
-/** The fix-rerun panel carries the fixes of every repo: in its strip and in the extra context. */
-async function fixesOfAllRepos(page, repos) {
+/**
+ * The fix-rerun panel carries the fixes of every PR that has some, by its title, in its strip and in
+ * the extra context; and it names the PRs whose review is not finished.
+ */
+async function fixesOfAllPrs(page, runId) {
+
+  const all = await page.evaluate(async id => (await fetch(`/api/runs/${encodeURIComponent(id)}/fixes`)).json(), runId);
   const strip = await page.locator('.frp [data-fix-repos]').textContent({ timeout: 5000 }).catch(() => '');
   const note = await page.locator('.frp textarea').inputValue();
-  const missing = repos.filter(r => !new RegExp(`\\b${r}\\b`).test(strip) || !note.includes(r));
+  const missing = all.prs.filter(p => p.fixes.length > 0 && (!strip.includes(p.title) || !note.includes(p.title))).map(p => p.title);
   if (missing.length > 0) {
     throw new Error(`the rerun panel lacks the fixes of ${missing.join(', ')}`);
+  }
+  const unfinished = all.prs.filter(p => p.done !== true).map(p => p.title);
+  const named = await page.locator('.frp [data-unfinished]').textContent({ timeout: 1000 }).catch(() => '');
+  const unnamed = unfinished.filter(title => !named.includes(title));
+  if (unnamed.length > 0) {
+    throw new Error(`the rerun panel does not name the unfinished review of ${unnamed.join(', ')}`);
   }
 }
 
@@ -596,7 +679,9 @@ async function shoot(url, list) {
       // A real buddy is slow and costs: one theme is enough.
       for (const theme of remote !== undefined ? THEMES.slice(0, 1) : THEMES) {
         const context = await browser.newContext({ ...vp, name: undefined, colorScheme: theme.name });
-        await context.addInitScript(stored => localStorage.setItem('limnos.theme', stored), theme.stored);
+        // Init scripts run in every frame; dyffle's sandboxed frame has no storage, so only the app's.
+        // eslint-disable-next-line no-undef -- runs in the browser
+        await context.addInitScript(stored => window === window.top && localStorage.setItem('limnos.theme', stored), theme.stored);
         for (const screen of list.filter(s => only === undefined || s.name === only)) {
           const label = `${screen.name}-${vp.name}-${theme.name}`;
           const found = [];
@@ -674,7 +759,7 @@ async function main() {
     if (remote.run === undefined) {
       throw new Error('--url needs --run <id>');
     }
-    const problems = await shoot(remote.url, reviewScreens(remote.run, remote.repo, remote.plain));
+    const problems = await shoot(remote.url, reviewScreens(remote.run, remote.pr, remote.plain, remote.second));
     console.log(`\nscreenshots in ${OUT}\n${problems.length} problem(s)`);
     process.exitCode = problems.length > 0 ? 1 : 0;
     return;
