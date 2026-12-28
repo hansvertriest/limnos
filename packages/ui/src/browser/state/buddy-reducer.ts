@@ -50,7 +50,7 @@ function applyFrame(view: BuddyView | null, frame: BuddyFrame, state: BuddyState
   if (frame.type === 'snapshot') {
     return frame.view;
   }
-  const current: BuddyView = view ?? { runId: state.runId, pr: state.repo, repo: state.repo, title: state.repo, status: 'idle', entries: [], fixes: [], done: false };
+  const current: BuddyView = view ?? { runId: state.runId, pr: state.repo, repo: state.repo, title: state.repo, status: 'idle', entries: [], fixes: [], done: false, comments: 0 };
   switch (frame.type) {
     case 'entry':
       return { ...current, entries: upsert(current.entries, frame.entry) };
@@ -67,6 +67,8 @@ function applyFrame(view: BuddyView | null, frame: BuddyFrame, state: BuddyState
     }
     case 'fixes':
       return { ...current, fixes: frame.fixes, done: frame.done };
+    case 'comments':
+      return { ...current, comments: frame.count };
   }
 }
 
@@ -112,6 +114,12 @@ export function buddyContext(state: BuddyState): BuddyContext | undefined {
   return state.finding !== null ? { finding: state.finding } : undefined;
 }
 
+/** The note that tells the user the buddy reads their dyffle comments; null while there are none. */
+export function commentsNote(state: BuddyState): string | null {
+  const count = state.view?.comments ?? 0;
+  return count === 0 ? null : `${count} comment${count === 1 ? '' : 's'} on this PR: the buddy reads them`;
+}
+
 /** The "About:" line over the composer, in words; null for the PR as a whole. */
 export function aboutText(context: BuddyContext | undefined): string | null {
   if (context === undefined) {
@@ -123,8 +131,8 @@ export function aboutText(context: BuddyContext | undefined): string | null {
   } else if (context.file !== undefined) {
     parts.push(context.file.split('/').at(-1) ?? context.file);
   }
-  if (context.line !== undefined) {
-    parts.push(`${context.line.side === 'o' ? 'old' : 'new'} line ${context.line.line}`);
+  if (context.comment !== undefined) {
+    parts.push(`comment ${context.comment}`);
   }
   if (context.finding !== undefined) {
     parts.push(context.finding);

@@ -32,6 +32,9 @@ export class BuddySession {
   private nextProposal: number;
   private saving: Promise<void> = Promise.resolve();
   public sessionId: string | undefined;
+  /** The user's dyffle comments as the agent last read them; a turn sends them again once they differ. Not saved: after a restart the next turn sends them again. */
+  public sentComments: string | undefined;
+  private commentCount = 0;
   /** The running turn's abort, while one runs. */
   public turn: AbortController | undefined;
 
@@ -107,7 +110,16 @@ export class BuddySession {
       entries: draft !== undefined ? [...this.entries, { kind: 'buddy', id: draft.id, at: this.now(), text: draft.text }] : [...this.entries],
       fixes: this.list.fixes,
       done: this.done,
+      comments: this.commentCount,
     };
+  }
+
+  /** How many dyffle comments the user has on this PR now; listeners hear when it changed. */
+  public setComments(count: number): void {
+    if (count !== this.commentCount) {
+      this.commentCount = count;
+      this.emit({ type: 'comments', count });
+    }
   }
 
   public subscribe(listener: BuddyListener): () => void {

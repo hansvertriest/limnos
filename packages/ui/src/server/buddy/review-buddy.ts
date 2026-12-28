@@ -1,8 +1,8 @@
 /**
  * @mechanic review-buddy
  * @responsibility Run the Review Buddy of one PR (run + PR id): its conversation and agreed fix list, one agent turn at a time, with every change streamed to whoever listens.
- * @hides A Facade over buddy sessions, the agent, the read-only code checkouts and the log store. Hides loading a session once and keeping it, the greeting turn, building each prompt (the PR digest on a session's first turn, then the user's selection, the fix list and what the user decided in the UI since the last turn), the fix tools (propose, log, finish, show a file's diff) and their rules, finishing a review the same way from the button and from the agent, the read-only checkout of the PR head (at a stable path, so a session resumes after a restart), keeping each PR's session and log under its stable key while following its id (a repo's first PR is `<repo>` until its slice branch exists, then `<repo>:<n>`), one turn at a time per PR, stopping a turn, saving after every change, and the buddy's wording (BuddyPrompts).
- * @interface view, start, send, stop, decide, finish, updateFix, removeFix, fixesMarkdown, runFixes (every PR's list of a run, a section per PR), subscribe (run id, PR id, …) → buddy view | a result, or undefined for an unknown run or PR; idle(run, pr) waits for the running turn; close().
+ * @hides A Facade over buddy sessions, the agent, the read-only code checkouts and the log store. Hides loading a session once and keeping it, the greeting turn, building each prompt (the PR digest on a session's first turn, then what the message is about (a dyffle comment it names), the user's dyffle comments whenever they changed, the fix list and what the user decided in the UI since the last turn), the fix tools (propose, log, finish, show a file's diff) and their rules, finishing a review the same way from the button and from the agent, the read-only checkout of the PR head (at a stable path, so a session resumes after a restart), keeping each PR's session and log under its stable key while following its id (a repo's first PR is `<repo>` until its slice branch exists, then `<repo>:<n>`), one turn at a time per PR, stopping a turn, saving after every change, and the buddy's wording (BuddyPrompts).
+ * @interface view, start, send, stop, decide, finish, updateFix, removeFix, fixesMarkdown, runFixes (every PR's list of a run, a section per PR), subscribe (run id, PR id, …) → buddy view | a result, or undefined for an unknown run or PR; commentsSaved(run, key) after dyffle's page saved the PR's comments; idle(run, pr) waits for the running turn; close().
  * @dependsOn ui-api-contract, buddy-agent, buddy-log-store, review-fix-list
  * @rejected The buddy offering or starting a rerun: a rerun costs money and is the user's call in the UI, after the review.
  * @invariant Only agreed fixes are in the list: a proposal becomes a fix by the user's Log fix, or by log_fix after the user agreed in words.
@@ -30,6 +30,14 @@ export interface BuddyPrSource {
   pr(runId: string, id: string): Promise<BuddyPr | undefined>;
   /** The PR ids of a run, in its order; undefined for an unknown run. */
   prs(runId: string): Promise<readonly string[] | undefined>;
+  /** The user's dyffle comments on a PR (by its key): as text for the prompt ('' for none) and how many line comments. */
+  comments(runId: string, key: string): BuddyComments;
+}
+
+/** A PR's dyffle comments as the buddy reads them. */
+export interface BuddyComments {
+  readonly text: string;
+  readonly count: number;
 }
 
 export type SendResult =
@@ -98,7 +106,7 @@ export class ReviewBuddy {
     const session = await this.session(runId, repo);
     session?.turn?.abort();
     if (session !== undefined) {
-      await this.running.get(key(runId, session.key));
+      await this.running.get(sessionKey(runId, session.key));
     }
     return session?.view();
   }
@@ -126,7 +134,7 @@ export class ReviewBuddy {
     }
     if (session.busy) {
       session.turn?.abort();
-      await this.running.get(key(runId, session.key));
+      await this.running.get(sessionKey(runId, session.key));
     }
     if (!session.done) {
       this.finishSession(session, this.prompts.finishSummary(session.fixes), 'user');
@@ -176,6 +184,13 @@ export class ReviewBuddy {
     return { runId, markdown, prs, ...file !== undefined ? { file } : {} };
   }
 
+  /** The user saved their dyffle comments of a PR (by its key): a loaded buddy tells its listeners the new count. The next turn reads the text. */
+  public async commentsSaved(runId: string, key: string): Promise<void> {
+    const loading = this.sessions.get(sessionKey(runId, key));
+    const session = loading === undefined ? undefined : await loading.catch(() => undefined);
+    session?.setComments(this.source.comments(runId, key).count);
+  }
+
   /** Follows a PR's buddy; undefined for an unknown run or repo. */
   public async subscribe(runId: string, repo: string, listener: BuddyListener): Promise<{ readonly view: BuddyView; readonly stop: () => void } | undefined> {
     const session = await this.session(runId, repo);
@@ -191,7 +206,7 @@ export class ReviewBuddy {
     if (session === undefined) {
       return;
     }
-    await this.running.get(key(runId, session.key));
+    await this.running.get(sessionKey(runId, session.key));
     await session.flushed();
   }
 
@@ -215,7 +230,7 @@ export class ReviewBuddy {
       return undefined;
     }
     const name: BuddyPrName = { id: found.id, repo: found.repo, title: found.title };
-    const id = key(runId, found.key);
+    const id = sessionKey(runId, found.key);
     let loading = this.sessions.get(id);
     if (loading === undefined) {
       loading = this.store.load(runId, found.key).then(saved => new BuddySession(runId, found.key, name, saved, this.store, this.clock));
@@ -224,6 +239,7 @@ export class ReviewBuddy {
     }
     const session = await loading;
     session.rename(name);
+    session.setComments(this.source.comments(runId, found.key).count);
     return session;
   }
 
@@ -256,7 +272,7 @@ export class ReviewBuddy {
     const abort = new AbortController();
     session.turn = abort;
     session.setStatus('thinking');
-    const id = key(session.runId, session.key);
+    const id = sessionKey(session.runId, session.key);
     const running = this.runTurn(session, turn, abort).then(async outcome => {
       await session.saveConversation();
       // Free before the status says so, so a message sent on `idle` is never refused as busy.
@@ -281,9 +297,16 @@ export class ReviewBuddy {
       }
       const cwd = await this.checkouts.at(pr.repoDir, review.summary.headSha);
       const first = session.sessionId === undefined;
+      const comments = this.source.comments(session.runId, session.key);
+      session.setComments(comments.count);
+      // The comments go in once, then again only when the user changed them (a fresh session hears them anew).
+      const changed = first || comments.text !== (session.sentComments ?? '');
       const prompt = turn.kind === 'greeting'
-        ? this.prompts.greeting(review)
-        : this.prompts.message({ review, first, text: turn.text, context: turn.context, notes, fixes: session.fixes, done: turn.reopened });
+        ? this.prompts.greeting(review, comments.text)
+        : this.prompts.message({
+          review, first, text: turn.text, context: turn.context, notes, fixes: session.fixes, done: turn.reopened,
+          comments: comments.text, commentsChanged: changed,
+        });
       const result = await this.agent.run({
         systemPrompt: BUDDY_SYSTEM_PROMPT,
         prompt,
@@ -301,6 +324,9 @@ export class ReviewBuddy {
       session.closeDraft();
       if (result.sessionId !== undefined) {
         session.sessionId = result.sessionId;
+      }
+      if (result.ok) {
+        session.sentComments = comments.text;
       }
       if (result.ok || abort.signal.aborted) {
         return { status: 'idle' };
@@ -361,6 +387,6 @@ function checkedDraft(draft: FixDraft): FixDraft {
   return draft;
 }
 
-function key(runId: string, prKey: string): string {
+function sessionKey(runId: string, prKey: string): string {
   return `${runId}\0${prKey}`;
 }

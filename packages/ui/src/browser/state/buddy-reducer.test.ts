@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { BuddyFrame } from '../../contract/ui-api-contract';
-import { BuddyReducer, aboutText, buddyContext, buddyPhase, isBusy, reviewDone } from './buddy-reducer';
+import { BuddyReducer, aboutText, buddyContext, buddyPhase, commentsNote, isBusy, reviewDone } from './buddy-reducer';
 import type { BuddyState } from './buddy-state';
 import { buddyView, reviewFix } from './review-fixtures.test-support';
 
@@ -46,6 +46,14 @@ describe('buddy-reducer frames', () => {
     expect(state.view?.fixes.map(f => f.id)).toEqual(['f1']);
     expect(reviewDone(state)).toBe(true);
   });
+
+  it('counts the dyffle comments the buddy reads, as the user saves them', () => {
+    let state = frame(start(), { type: 'snapshot', view: buddyView() });
+    expect(commentsNote(state)).toBeNull();
+    state = frame(state, { type: 'comments', count: 2 });
+    expect(commentsNote(state)).toBe('2 comments on this PR: the buddy reads them');
+    expect(commentsNote(frame(state, { type: 'comments', count: 1 }))).toBe('1 comment on this PR: the buddy reads them');
+  });
 });
 
 describe('buddy-reducer actions', () => {
@@ -87,5 +95,6 @@ describe('buddy-reducer selectors', () => {
     expect(buddyContext(start())).toBeUndefined();
     expect(aboutText(undefined)).toBeNull();
     expect(aboutText({ file: 'src/a/b.ts', symbol: 'src/a/b.ts#B.run' })).toBe('B.run');
+    expect(aboutText({ comment: 'c2' })).toBe('comment c2');
   });
 });

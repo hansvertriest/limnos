@@ -481,13 +481,16 @@ export interface FixPatch {
   readonly priority?: FixPriority;
 }
 
-/** What the user is looking at when they write: sent with each message. */
+/**
+ * What a message is about, beyond the PR itself (the buddy knows its PR, and reads the user's dyffle
+ * comments on it with every turn they changed): sent with a message.
+ */
 export interface BuddyContext {
   readonly file?: string;
-  /** dyffle node id of the selected symbol. */
+  /** dyffle node id of a symbol. */
   readonly symbol?: string;
-  /** The pinned diff line. */
-  readonly line?: { readonly side: 'o' | 'n'; readonly line: number; readonly t: ReviewDiffLine['t']; readonly text: string };
+  /** The id of one of the user's dyffle comments on this PR (`c1`): the message is about it. */
+  readonly comment?: string;
   /** A finding the user asked about, in words. */
   readonly finding?: string;
 }
@@ -532,6 +535,8 @@ export interface BuddyView {
   readonly fixes: readonly ReviewFix[];
   /** The buddy finished the review (the user said they're done); a new message reopens it. */
   readonly done: boolean;
+  /** How many line comments the user made on this PR in dyffle's diff view: the buddy reads them. */
+  readonly comments: number;
 }
 
 /**
@@ -586,14 +591,16 @@ export interface BuddyDecisionBody {
 /**
  * `GET …/buddy/events` frames. `snapshot` first (the whole view), then: `entry` adds or replaces
  * an entry by id; `delta` appends reply text to the entry with that id (creating a buddy entry when
- * it isn't there yet); `status`; `fixes` (the whole list and the done flag).
+ * it isn't there yet); `status`; `fixes` (the whole list and the done flag); `comments` (the user
+ * saved their dyffle comments: how many there are now).
  */
 export type BuddyFrame =
   | { readonly type: 'snapshot'; readonly view: BuddyView }
   | { readonly type: 'entry'; readonly entry: BuddyEntry }
   | { readonly type: 'delta'; readonly entryId: string; readonly text: string }
   | { readonly type: 'status'; readonly status: BuddyStatus; readonly error?: string }
-  | { readonly type: 'fixes'; readonly fixes: readonly ReviewFix[]; readonly done: boolean };
+  | { readonly type: 'fixes'; readonly fixes: readonly ReviewFix[]; readonly done: boolean }
+  | { readonly type: 'comments'; readonly count: number };
 
 // ---- speech -----------------------------------------------------------------------------------
 

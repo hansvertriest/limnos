@@ -89,6 +89,7 @@ export async function startUiServer(options: UiServerOptions): Promise<UiServer>
   await HeadCheckouts.sweepTemp();
   const jobs = new AnalysisJobs(options.reviewAnalyzer ?? defaultChangeAnalyzer(), cache, Date.now, trees);
   const reviews = new ReviewService(engine, jobs);
+  const comments = new ReviewComments(join(options.config.projectRoot, REVIEWS_DIR));
   const buddy = new ReviewBuddy(
     {
       review: (runId, pr) => reviews.review(runId, pr),
@@ -97,6 +98,7 @@ export async function startUiServer(options: UiServerOptions): Promise<UiServer>
         return pr === undefined ? undefined : { id: pr.id, key: pr.key, repo: pr.binding.name, repoDir: pr.binding.path, title: await reviews.title(pr) };
       },
       prs: async runId => (await reviews.prs(runId))?.map(pr => pr.id),
+      comments: (runId, key) => ({ text: comments.promptText(runId, key), count: comments.comments(runId, key).comments.length }),
     },
     options.buddyAgent ?? new SdkBuddyAgent(),
     new FileBuddyLogStore(join(options.config.projectRoot, REVIEWS_DIR)),
@@ -104,7 +106,8 @@ export async function startUiServer(options: UiServerOptions): Promise<UiServer>
   );
   const heartbeatMs = options.heartbeatMs ?? 15000;
   const guard = new LocalhostGuard();
-  const comments = new ReviewComments(join(options.config.projectRoot, REVIEWS_DIR));
+  // Comments saved in dyffle's page reach the PR's buddy: its count at once, the text with the next turn.
+  const stopComments = comments.subscribe(saved => void buddy.commentsSaved(saved.runId, saved.pr));
   const viewer = new ReviewViewer(reviews, comments, host => guard.knowsHost(host), { heartbeatMs, ...options.pollMs !== undefined ? { pollMs: options.pollMs } : {} });
   const api = new UiHttpApi(engine, registry, views, new UploadStager(options.config.projectRoot), reviews, buddy, viewer);
   const streams = new RunEventStream(engine, registry, views, { pollMs: options.pollMs ?? 2000, heartbeatMs });
@@ -156,6 +159,7 @@ export async function startUiServer(options: UiServerOptions): Promise<UiServer>
     close: () => {
       closing ??= (async () => {
         await registry.cancelAll();
+        stopComments();
         await buddy.close();
         await jobs.close();
         streams.closeAll();

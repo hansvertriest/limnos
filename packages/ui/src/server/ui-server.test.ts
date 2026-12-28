@@ -342,9 +342,10 @@ describe('the UI server', () => {
     expect(frames.filter(f => f.type === 'delta').map(f => f.type === 'delta' ? f.text : '').join('')).toBe('Hi, this PR is empty.');
     expect(buddyAgent.turns[0]?.prompt).toContain('## The PR: repo a');
 
-    const sent = await call<BuddyView>('POST', routes.buddyMessages(runId, 'a'), { text: 'Anything?', context: { file: 'README.md', line: { side: 'n', line: 1, t: '+', text: 'x' }, junk: 1 } });
+    const sent = await call<BuddyView>('POST', routes.buddyMessages(runId, 'a'), { text: 'Anything?', context: { file: 'README.md', comment: 'c1', line: { side: 'n', line: 1 }, junk: 1 } });
     expect(sent.status).toBe(202);
-    expect(sent.body.entries.at(-1)).toMatchObject({ kind: 'user', text: 'Anything?', context: { file: 'README.md', line: { line: 1 } } });
+    expect(sent.body.entries.at(-1)).toMatchObject({ kind: 'user', text: 'Anything?', context: { file: 'README.md', comment: 'c1' } });
+    expect((sent.body.entries.at(-1) as { context?: object }).context).not.toHaveProperty('line');
     await until(frame => frame.type === 'status' && frame.status === 'idle');
     const proposal = (await call<BuddyView>('GET', routes.buddy(runId, 'a'))).body.entries.find(e => e.kind === 'proposal');
     expect(proposal).toMatchObject({ id: 'p1', state: 'pending' });

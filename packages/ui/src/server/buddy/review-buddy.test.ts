@@ -24,8 +24,12 @@ class Checkouts implements CodeCheckouts {
   }
 }
 
+/** The user's dyffle comments per PR key, as the fake source gives them. */
+const COMMENTS = new Map<string, { text: string; count: number }>();
+
 function source(review: PrReview = prReview()): BuddyPrSource {
   return {
+    comments: (_runId, key) => COMMENTS.get(key) ?? { text: '', count: 0 },
     review: (runId, repo) => Promise.resolve(runId === 'r' && (repo === 'backend' || repo === 'frontend') ? review : undefined),
     pr: (runId, id) => Promise.resolve(runId === 'r' && (id === 'backend' || id === 'frontend') ? { id, key: id, repo: id, repoDir: `/src/${id}`, title: id } : undefined),
     prs: runId => Promise.resolve(runId === 'r' ? ['backend', 'frontend'] : undefined),
@@ -76,11 +80,11 @@ describe('ReviewBuddy', () => {
     expect(agent.turns).toHaveLength(1);
   });
 
-  it('sends a message with the selection and the fix list, resuming the session', async () => {
+  it('sends a message with what it is about and the fix list, resuming the session', async () => {
     const { buddy, agent } = setup(says('Hi.'), says('Yes, it is.'));
     await buddy.start('r', 'backend');
     await buddy.idle('r', 'backend');
-    const sent = await buddy.send('r', 'backend', ' Is this safe? ', { file: 'src/orders/orders.service.ts', symbol: 'src/orders/orders.service.ts#OrdersService.create', line: { side: 'n', line: 22, t: '+', text: 'return x;' } });
+    const sent = await buddy.send('r', 'backend', ' Is this safe? ', { file: 'src/orders/orders.service.ts', symbol: 'src/orders/orders.service.ts#OrdersService.create' });
     expect(sent?.kind).toBe('accepted');
     expect(await buddy.send('r', 'backend', 'again', undefined)).toEqual({ kind: 'busy' });
     await buddy.idle('r', 'backend');
@@ -88,7 +92,6 @@ describe('ReviewBuddy', () => {
     expect(turn?.sessionId).toBe('s1');
     expect(turn?.prompt).not.toContain('## The PR');
     expect(turn?.prompt).toContain('- Symbol: OrdersService.create (method, modified, lines 20–30), made by build:02/implement');
-    expect(turn?.prompt).toContain('- Pinned line 22 on the head side: `+return x;`');
     expect(turn?.prompt).toContain('## Their message\nIs this safe?');
     expect(turn?.recap).toContain('- You: Hi.');
     expect((await buddy.view('r', 'backend'))?.entries.map(e => e.kind)).toEqual(['buddy', 'user', 'buddy']);
@@ -97,6 +100,38 @@ describe('ReviewBuddy', () => {
     await buddy.send('r', 'backend', 'said out loud', undefined, true);
     expect((await buddy.view('r', 'backend'))?.entries.filter(e => e.kind === 'user').at(-1)).toMatchObject({ text: 'said out loud', voice: true });
     await buddy.idle('r', 'backend');
+  });
+
+  it('reads the user\'s dyffle comments: in the greeting, again only once they changed, and a comment a message is about', async () => {
+    COMMENTS.set('backend', { text: "The user's review comments in the diff view (1 line comment):\n- [c1] src/a.ts line 3 on `x`: Why?", count: 1 });
+    const { buddy, agent } = setup(says('Hi.'), says('Because.'), says('Sure.'), says('Fine.'));
+    const frames: string[] = [];
+    await buddy.subscribe('r', 'backend', frame => frames.push(frame.type === 'comments' ? `comments:${frame.count}` : frame.type));
+    expect((await buddy.view('r', 'backend'))?.comments).toBe(1);
+    await buddy.start('r', 'backend');
+    await buddy.idle('r', 'backend');
+    expect(agent.turns[0]?.prompt).toContain('## Their comments so far\nThe user\'s review comments in the diff view (1 line comment):\n- [c1] src/a.ts line 3');
+    expect(agent.turns[0]?.systemPrompt).toContain('A user\'s comment can become a fix');
+
+    await buddy.send('r', 'backend', 'What about this?', { comment: 'c1' });
+    await buddy.idle('r', 'backend');
+    expect(agent.turns[1]?.prompt).not.toContain('## Their review comments');
+    expect(agent.turns[1]?.prompt).toContain('## The message is about\n- Their comment [c1] src/a.ts line 3 on `x`: Why?');
+
+    // Saved mid-session in dyffle's page: the count streams at once, the text goes with the next turn.
+    COMMENTS.set('backend', { text: "The user's review comments in the diff view (2 line comments):\n- [c1] src/a.ts line 3 on `x`: Why?\n- [c2] src/b.ts line 1: Rename", count: 2 });
+    await buddy.commentsSaved('r', 'backend');
+    expect(frames).toContain('comments:2');
+    await buddy.send('r', 'backend', 'And now?', undefined);
+    await buddy.idle('r', 'backend');
+    expect(agent.turns[2]?.prompt).toContain('## Their review comments (changed since you last read them)');
+    expect(agent.turns[2]?.prompt).toContain('[c2] src/b.ts line 1: Rename');
+
+    COMMENTS.delete('backend');
+    await buddy.send('r', 'backend', 'Gone?', { comment: 'c2' });
+    await buddy.idle('r', 'backend');
+    expect(agent.turns[3]?.prompt).toContain('- None now: they removed the ones you read before.');
+    expect(agent.turns[3]?.prompt).toContain('- Their comment [c2], which is no longer in their review.');
   });
 
   it('shows a proposal as a card between the text around it; Log fix makes it a fix with its step, and the agent hears it', async () => {
@@ -343,6 +378,7 @@ describe('ReviewBuddy', () => {
       review: () => Promise.resolve(prReview()),
       pr: (_runId, id) => Promise.resolve(id === 'backend' || (sliced && id === 'backend:1') ? named() : undefined),
       prs: () => Promise.resolve([named().id]),
+      comments: () => ({ text: '', count: 0 }),
     }, new FakeBuddyAgent(proposing), store, new Checkouts());
     await buddy.send('r', 'backend', 'Anything?', undefined);
     await buddy.idle('r', 'backend');

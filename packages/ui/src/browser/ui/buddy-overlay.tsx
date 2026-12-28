@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import type { BuddyEntry, FixDraft, FixPriority, ReviewFix } from '../../contract/ui-api-contract';
 import { api, buddy, talk, voice } from '../services';
-import { aboutText, buddyContext, buddyPhase, declined, fixNumber, isBusy } from '../state/buddy-reducer';
+import { aboutText, buddyContext, buddyPhase, commentsNote, declined, fixNumber, isBusy } from '../state/buddy-reducer';
 import type { BuddyState } from '../state/buddy-state';
 import { VOICE_LABEL, voiceHint } from '../state/voice-reducer';
 import type { VoicePhase } from '../state/voice-state';
@@ -56,6 +56,7 @@ export function BuddyOverlay() {
       {state.failure !== null && (
         <div class="bderr"><span>{state.failure}</span><span class="sp" /><button class="kd" onClick={() => buddy.dismissFailure()}>dismiss</button></div>
       )}
+      {commentsNote(state) !== null && <div class="bdcm" data-comments={state.view?.comments}>{commentsNote(state)}</div>}
       {phase === 'offline' && <div class="bderr"><span>The Limnos server can't be reached. The buddy picks up again when it's back.</span></div>}
       {state.tab === 'chat' ? <Chat state={state} /> : <Fixes state={state} />}
     </section>

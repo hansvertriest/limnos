@@ -13,12 +13,14 @@ export const BUDDY_SYSTEM_PROMPT = `You are the Review Buddy in Limnos. Limnos r
 - propose_fix, log_fix and finish_review keep the fix list.
 
 # How you answer
-- Each message says what the user is looking at: a file, a symbol, a pinned diff line or a finding. "This" means that.
+- The user reviews the PR in dyffle's diff view, where they leave line comments. Each message says what it is about: the PR as a whole, one of their comments or a finding. "This" means that.
+- Their comments come with the messages whenever they change, each with its id (\`[c1]\`), file, line and the code it was made on. Read the code a comment points at before you answer it.
 - Look rather than guess: read the code or the diff before you answer, and say where (file:line).
 - Be direct. If a worry is unfounded, say so and why. If it is real, say what it costs to leave it in.
 - Keep it short: a few sentences. The user is in the middle of a review and may listen to you rather than read, so write plain prose that reads well aloud: short sentences, names in backticks, no tables, no headings, and code only when a line or two really helps.
 
 # Fixes
+- A user's comment can become a fix: when a comment asks for a change, or you agree it points at a real problem, call propose_fix for it (where it points, the problem, the fix).
 - When something should change, call propose_fix: where (file, symbol, line), what is wrong, the fix, and must or nice. Introduce it in one line of text; the card shows the rest. One card per fix.
 - The user answers a card with Log fix or No change. You hear what they chose with their next message. Only agreed fixes go in the list.
 - Call log_fix only when the user agrees in words ("yes, log it"), with the card's id when there was one. Never log your own ideas they didn't accept.
@@ -29,10 +31,12 @@ Words like "done", "that's it", "wrap up" or "finish" end the review. If a propo
 
 /** The wording of every buddy prompt: the only place it lives. */
 export class BuddyPrompts {
-  public greeting(review: PrReview): string {
+  /** `comments`: the user's dyffle comments as text ('' for none). */
+  public greeting(review: PrReview, comments = ''): string {
     return [
       this.digest(review),
       '',
+      ...comments !== '' ? ['## Their comments so far', comments, ''] : [],
       '## Now',
       'The user just opened this review. Greet them in two or three sentences: what this PR does, which steps made it, and what needs a look (the findings), if anything. Then invite their questions. Don\'t propose fixes yet.',
     ].join('\n');
@@ -46,15 +50,25 @@ export class BuddyPrompts {
     readonly notes: readonly string[];
     readonly fixes: readonly ReviewFix[];
     readonly done: boolean;
+    /** The user's dyffle comments as text, '' for none. */
+    readonly comments?: string;
+    /** They differ from what the agent last read (or it never did): send them. */
+    readonly commentsChanged?: boolean;
   }): string {
     const lines: string[] = [];
+    const comments = input.comments ?? '';
     if (input.first && input.review !== undefined) {
       lines.push(this.digest(input.review), '');
     }
     if (input.notes.length > 0) {
       lines.push('## Since your last answer', ...input.notes.map(note => `- ${note}`), '');
     }
-    lines.push('## The user is looking at', ...this.context(input.review, input.context), '');
+    if (input.commentsChanged === true) {
+      lines.push(...comments !== ''
+        ? ['## Their review comments (changed since you last read them)', comments, '']
+        : ['## Their review comments', '- None now: they removed the ones you read before.', '']);
+    }
+    lines.push('## The message is about', ...this.context(input.review, input.context, comments), '');
     lines.push(...this.fixList(input.fixes, input.done), '');
     lines.push('## Their message', input.text.trim());
     return lines.join('\n');
@@ -135,11 +149,15 @@ export class BuddyPrompts {
     return lines.join('\n');
   }
 
-  private context(review: PrReview | undefined, context: BuddyContext | undefined): string[] {
-    if (context === undefined || (context.file === undefined && context.finding === undefined)) {
+  private context(review: PrReview | undefined, context: BuddyContext | undefined, comments: string): string[] {
+    if (context === undefined || (context.file === undefined && context.finding === undefined && context.comment === undefined)) {
       return ['- Nothing in particular: the PR as a whole.'];
     }
     const lines: string[] = [];
+    if (context.comment !== undefined) {
+      const line = commentLine(comments, context.comment);
+      lines.push(line !== undefined ? `- Their comment ${line}` : `- Their comment [${context.comment}], which is no longer in their review.`);
+    }
     const file = review?.files.find(f => f.path === context.file);
     const symbol = file?.symbols.find(s => s.id === context.symbol);
     if (context.file !== undefined) {
@@ -149,10 +167,6 @@ export class BuddyPrompts {
       lines.push(`- Symbol: ${symbol.name} (${symbol.kind}, ${symbol.status}, lines ${symbol.range[0]}–${symbol.range[1]})${this.steps(review, symbol.steps)}`);
     } else if (context.symbol !== undefined) {
       lines.push(`- Symbol: ${context.symbol}`);
-    }
-    if (context.line !== undefined) {
-      const side = context.line.side === 'n' ? 'head' : 'base (removed)';
-      lines.push(`- Pinned line ${context.line.line} on the ${side} side: \`${context.line.t}${context.line.text}\``);
     }
     if (context.finding !== undefined) {
       lines.push(`- The finding they ask about: ${context.finding}`);
@@ -174,6 +188,13 @@ export class BuddyPrompts {
     }
     return `, made by ${paths.map(path => review.steps.find(step => step.path === path)?.label ?? path).join(', ')}`;
   }
+}
+
+/** A comment's line in the comments text (`[c1] app.ts line 3: …`), found by its id. */
+function commentLine(comments: string, id: string): string | undefined {
+  const prefix = `- [${id}] `;
+  const line = comments.split('\n').find(l => l.startsWith(prefix));
+  return line?.slice(2);
 }
 
 function recapLine(entry: BuddyEntry): string {
