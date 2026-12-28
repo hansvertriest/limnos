@@ -1,0 +1,96 @@
+import type { Index } from 'dyffle';
+import type { ReviewChecks } from '../../contract/ui-api-contract.js';
+import type { ChangeAnalyzer } from './change-analyzer.js';
+import type { AnalysisRequest } from './dyffle-analysis.js';
+import type { ReviewCache } from './review-cache.js';
+
+/** Finished analyses kept in memory; older ones are read back from the cache when asked for. */
+const KEEP_IN_MEMORY = 6;
+
+interface Job {
+  checks: ReviewChecks;
+  readonly done: Promise<void>;
+}
+
+/**
+ * The background dyffle analyses of PRs, one at a time (indexing is CPU heavy), keyed by repo and
+ * commits. Asking for a PR's state starts its analysis when there is none; the answer is at once:
+ * `indexing` with progress, `ready`, or `failed` with the reason. A failed one is not retried
+ * until the server restarts (the commits it analysed don't change).
+ */
+export class AnalysisJobs {
+  private readonly jobs = new Map<string, Job>();
+  private readonly results = new Map<string, Index>();
+  private queue: Promise<void> = Promise.resolve();
+
+  constructor(private readonly analyzer: ChangeAnalyzer, private readonly cache: ReviewCache) {}
+
+  /** The analysis state of a PR, starting it if needed. */
+  public checks(request: Omit<AnalysisRequest, 'cacheDir'>): ReviewChecks {
+    const key = keyOf(request);
+    const job = this.jobs.get(key);
+    if (job !== undefined) {
+      return job.checks;
+    }
+    if (this.cache.hasChange(request.base, request.head)) {
+      return { status: 'ready' };
+    }
+    return this.start(key, request).checks;
+  }
+
+  /** The merged index of a ready PR; undefined while it isn't. */
+  public async result(request: Omit<AnalysisRequest, 'cacheDir'>): Promise<Index | undefined> {
+    const key = keyOf(request);
+    const kept = this.results.get(key);
+    if (kept !== undefined) {
+      return kept;
+    }
+    const index = await this.cache.read(this.cache.changePath(request.base, request.head));
+    if (index !== undefined) {
+      this.keep(key, index);
+    }
+    return index;
+  }
+
+  /** Resolves when the PR's analysis (if one was started) has ended; for tests and callers that can wait. */
+  public async settled(request: Omit<AnalysisRequest, 'cacheDir'>): Promise<void> {
+    await this.jobs.get(keyOf(request))?.done;
+  }
+
+  private start(key: string, request: Omit<AnalysisRequest, 'cacheDir'>): Job {
+    const full: AnalysisRequest = { ...request, cacheDir: this.cache.dir };
+    const job: Job = {
+      checks: { status: 'indexing', progress: { phase: 'queued' } },
+      done: this.queue.then(async () => {
+        job.checks = { status: 'indexing', progress: { phase: 'base' } };
+        try {
+          const index = await this.analyzer.analyze(full, progress => {
+            job.checks = { status: 'indexing', progress };
+          });
+          this.keep(key, index);
+          job.checks = { status: 'ready' };
+        } catch (error) {
+          job.checks = { status: 'failed', message: error instanceof Error ? error.message : String(error) };
+        }
+      }),
+    };
+    this.queue = job.done;
+    this.jobs.set(key, job);
+    return job;
+  }
+
+  private keep(key: string, index: Index): void {
+    this.results.delete(key);
+    this.results.set(key, index);
+    for (const old of this.results.keys()) {
+      if (this.results.size <= KEEP_IN_MEMORY) {
+        break;
+      }
+      this.results.delete(old);
+    }
+  }
+}
+
+function keyOf(request: Omit<AnalysisRequest, 'cacheDir'>): string {
+  return `${request.repoDir}\0${request.base}\0${request.head}`;
+}

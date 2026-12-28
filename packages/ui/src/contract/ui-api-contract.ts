@@ -62,6 +62,8 @@ export const routes = {
   transcript: (runId: string, path: string) => `${routes.node(runId, path)}/transcript`,
   logs: (runId: string, path: string, stream: LogStream) => `${routes.node(runId, path)}/logs/${stream}`,
   context: (runId: string, path: string) => `${routes.node(runId, path)}/context`,
+  review: (runId: string) => `${routes.run(runId)}/review`,
+  prReview: (runId: string, repo: string) => `${routes.review(runId)}/${encodeURIComponent(repo)}`,
 } as const;
 
 /** The multipart field that carries a rerun's JSON body; uploaded files go in {@link RERUN_FILES_FIELD}. */
@@ -186,4 +188,200 @@ export type RunStreamFrame =
 export interface RunListFrame {
   readonly type: 'runs';
   readonly runs: readonly RunSummary[];
+}
+
+// ---- review (dyffle) --------------------------------------------------------------------------
+
+/**
+ * How far the dyffle checks of a PR are. `indexing`: running in the background (the plain diff is
+ * there already); `ready`: symbols and findings are in; `failed`: dyffle could not analyse it (the
+ * plain diff stays); `unsupported`: not a NestJS or Vue project, so a plain diff only.
+ */
+export type ReviewChecksStatus = 'indexing' | 'ready' | 'failed' | 'unsupported';
+
+/** Progress of an indexing job: the base index (cached once per repo and base commit), then the change. */
+export interface ReviewProgress {
+  readonly phase: 'queued' | 'base' | 'change';
+  /** Files indexed so far in this phase, when dyffle reports it. */
+  readonly done?: number;
+  readonly total?: number;
+}
+
+export interface ReviewChecks {
+  readonly status: ReviewChecksStatus;
+  /** While `indexing`. */
+  readonly progress?: ReviewProgress;
+  /** Why it is `failed` or `unsupported`. */
+  readonly message?: string;
+}
+
+/** Counts per check, for the Checks tab and the summary strip; present once checks are `ready`. */
+export interface ReviewCheckCounts {
+  readonly symbols: { readonly added: number; readonly modified: number; readonly removed: number };
+  readonly brokenReferences: number;
+  /** Signature changes with callers outside the run. */
+  readonly signatureChanges: number;
+  /** New module dependencies plus new module and file cycles. */
+  readonly moduleDependencies: number;
+  readonly affectedRoutes: number;
+  /** Changed symbols no test reaches. */
+  readonly untested: number;
+  /** What needs a look: broken references, signature changes with outside callers, new cycles. */
+  readonly needsLook: number;
+}
+
+/**
+ * One PR of a run: one repo, from the commit the run started at (`baseSha`) to the top of the
+ * run's branches in that repo (`headBranch` at `headSha`: the last slice branch, else the run branch).
+ */
+export interface PrSummary {
+  readonly repo: string;
+  /** The base branch the run started from, e.g. `main`. */
+  readonly base: string;
+  readonly baseSha: string;
+  readonly headBranch: string;
+  readonly headSha: string;
+  /** The run is still running: this is what is committed so far. */
+  readonly partial: boolean;
+  readonly commits: number;
+  readonly files: number;
+  readonly additions: number;
+  readonly deletions: number;
+  /** Storage paths of the nodes that made commits in this repo, in run order. */
+  readonly steps: readonly string[];
+  readonly checks: ReviewChecks;
+  readonly counts?: ReviewCheckCounts;
+}
+
+/** `GET runs/:id/review`: the PRs of a run, one per repo, in the run's repo order. */
+export interface RunReview {
+  readonly runId: string;
+  readonly runStatus: RunStatus;
+  readonly partial: boolean;
+  readonly prs: readonly PrSummary[];
+}
+
+/** A diff line: `o` is its line number on the base side, `n` on the head side. */
+export interface ReviewDiffLine {
+  readonly t: '+' | '-' | ' ';
+  readonly text: string;
+  readonly o?: number;
+  readonly n?: number;
+}
+
+export interface ReviewHunk {
+  readonly header: string;
+  readonly oldStart: number;
+  readonly oldLines: number;
+  readonly newStart: number;
+  readonly newLines: number;
+  readonly lines: readonly ReviewDiffLine[];
+  /** The nodes (storage paths) that made the changed lines of this hunk, in run order. */
+  readonly steps: readonly string[];
+}
+
+/** A commit of the PR and the node that made it (`null`: none the run recorded, e.g. a step's stray commit). */
+export interface ReviewCommit {
+  readonly sha: string;
+  readonly subject: string;
+  readonly step: string | null;
+}
+
+/** A node that made commits in this PR. */
+export interface ReviewStep {
+  /** Storage path, e.g. `build/02-auth-api/implement`. */
+  readonly path: string;
+  /** User form, e.g. `build:02/implement`. */
+  readonly label: string;
+  readonly kind: StepRun['kind'];
+  readonly status: StepRun['status'];
+  /** The slice's title, for a sub-step of a stack. */
+  readonly sliceTitle?: string;
+  /** Its commits in this repo, oldest first. */
+  readonly commits: readonly string[];
+}
+
+/** Another symbol a finding names. */
+export interface ReviewSymbolRef {
+  /** dyffle node id: `<file>#<Class>.<member>`, `<file>#<name>` or `<file>`. */
+  readonly id: string;
+  readonly name: string;
+  readonly file: string;
+  /** 1-based start line, when the symbol still exists. */
+  readonly line?: number;
+}
+
+export type ReviewSeverity = 'warn' | 'ok' | 'info';
+
+/** A dyffle finding about one changed symbol. */
+export type ReviewFinding =
+  | { readonly kind: 'broken-reference'; readonly severity: 'warn'; readonly callers: readonly ReviewSymbolRef[]; readonly maybeRenamedTo?: string }
+  | {
+    readonly kind: 'signature';
+    readonly severity: 'warn' | 'info';
+    readonly before?: string;
+    readonly after?: string;
+    readonly callersOutside: readonly ReviewSymbolRef[];
+    readonly callersInRun: readonly ReviewSymbolRef[];
+  }
+  | { readonly kind: 'route'; readonly severity: 'info'; readonly route: string; readonly via: readonly ReviewSymbolRef[] }
+  | { readonly kind: 'tests'; readonly severity: 'ok'; readonly testFiles: readonly string[] }
+  | { readonly kind: 'untested'; readonly severity: 'warn' };
+
+/** A dyffle finding about the repo as a whole. */
+export type ReviewRepoFinding =
+  | { readonly kind: 'module-dependency'; readonly severity: 'info'; readonly from: string; readonly to: string; readonly via: 'module-import' | 'file-import'; readonly forwardRef?: boolean }
+  | { readonly kind: 'module-cycle'; readonly severity: 'warn'; readonly modules: readonly string[] }
+  | { readonly kind: 'file-cycle'; readonly severity: 'warn'; readonly files: readonly string[] };
+
+export type ReviewChangeStatus = 'added' | 'modified' | 'removed';
+
+/** A changed symbol (dyffle node) with its slice of the diff. */
+export interface ReviewSymbol {
+  readonly id: string;
+  readonly name: string;
+  /** dyffle's node kind: class, method, function, file, route, test, … */
+  readonly kind: string;
+  /** The containing class's id, for members. */
+  readonly parent?: string;
+  /** The module (folder of its `*.module.ts`, or a folder group). */
+  readonly module: string;
+  readonly status: ReviewChangeStatus;
+  /** 1-based line range on the head side (for a removed symbol: on the base side). */
+  readonly range: readonly [number, number];
+  /** The route the symbol itself serves, e.g. `GET /orders/:id`. */
+  readonly route?: string;
+  readonly hunks: readonly ReviewHunk[];
+  readonly steps: readonly string[];
+  readonly findings: readonly ReviewFinding[];
+}
+
+export interface ReviewFile {
+  readonly path: string;
+  /** For a rename. */
+  readonly oldPath?: string;
+  readonly status: 'added' | 'modified' | 'removed' | 'renamed';
+  readonly binary: boolean;
+  readonly additions: number;
+  readonly deletions: number;
+  /** The nodes that made this file's changes, in run order. */
+  readonly steps: readonly string[];
+  /** The whole file's diff. */
+  readonly hunks: readonly ReviewHunk[];
+  /** Its changed symbols (dyffle); empty unless checks are `ready`, or when dyffle didn't index the file. */
+  readonly symbols: readonly ReviewSymbol[];
+  /** A .vue file's changed `<template>` / `<style>` blocks, which belong to no symbol. */
+  readonly sections?: readonly { readonly name: 'template' | 'style'; readonly hunks: readonly ReviewHunk[] }[];
+}
+
+/** `GET runs/:id/review/:repo`: the full review data of one PR. Files are sorted by path (code point order, as git lists them). */
+export interface PrReview {
+  readonly runId: string;
+  readonly runStatus: RunStatus;
+  readonly summary: PrSummary;
+  readonly steps: readonly ReviewStep[];
+  readonly commits: readonly ReviewCommit[];
+  readonly files: readonly ReviewFile[];
+  /** Repo-level dyffle findings; empty unless checks are `ready`. */
+  readonly findings: readonly ReviewRepoFinding[];
 }

@@ -91,7 +91,7 @@ export class GatedExecutor implements StepExecutor {
         return { ok: false, error: 'cancelled', durationMs: 1 };
       }
     }
-    return { ok: true, exitCode: 0, durationMs: 1 };
+    return invocation.kind === 'agent' ? { ok: true, finalMessage: 'done', durationMs: 1 } : { ok: true, exitCode: 0, durationMs: 1 };
   }
 }
 
@@ -162,5 +162,69 @@ export class SseReader {
 
   public close(): void {
     this.abort.abort();
+  }
+}
+
+/** Writes files into the project's repo `a` and commits them on `main`, e.g. a fixture project to review. */
+export async function seedRepo(project: TestProject, files: Readonly<Record<string, string>>): Promise<void> {
+  const repo = join(project.root, 'a');
+  for (const [path, text] of Object.entries(files)) {
+    await mkdir(join(repo, path, '..'), { recursive: true });
+    await writeFile(join(repo, path), text);
+  }
+  const env = { ...process.env };
+  delete env['GIT_DIR'];
+  delete env['GIT_WORK_TREE'];
+  execFileSync('git', ['add', '--all'], { cwd: repo, env });
+  execFileSync('git', ['commit', '--quiet', '-m', 'seed'], { cwd: repo, env });
+}
+
+/** What a scripted step does to the repos: files to write (a `null` text deletes the file), per repo name. */
+export type RepoEdits = Readonly<Record<string, Readonly<Record<string, string | null>>>>;
+
+/**
+ * A stub executor whose command steps edit the run's worktrees: each command maps to the edits it
+ * makes, and the engine commits them like a real step's changes. Commands with no script just pass.
+ * A command listed in `held` waits until `release()`, so a test can look at a running run.
+ */
+export class ScriptedExecutor implements StepExecutor {
+  private readonly waiting: (() => void)[] = [];
+
+  constructor(
+    private readonly scripts: Readonly<Record<string, RepoEdits>>,
+    private readonly held: readonly string[] = [],
+    /** Files a command (or agent prompt) writes into its output folder, e.g. a slicer's `slices.json`. */
+    private readonly outputs: Readonly<Record<string, Readonly<Record<string, string>>>> = {},
+  ) {}
+
+  public release(): void {
+    for (const resume of this.waiting.splice(0)) {
+      resume();
+    }
+  }
+
+  public async execute(invocation: Invocation): Promise<StepResult> {
+    const command = invocation.kind === 'command' ? invocation.command : invocation.prompt;
+    for (const [repo, files] of Object.entries(this.scripts[command] ?? {})) {
+      const dir = invocation.repoDirs[repo];
+      if (dir === undefined) {
+        continue;
+      }
+      for (const [path, text] of Object.entries(files)) {
+        if (text === null) {
+          await rm(join(dir, path), { force: true });
+        } else {
+          await mkdir(join(dir, path, '..'), { recursive: true });
+          await writeFile(join(dir, path), text);
+        }
+      }
+    }
+    for (const [file, text] of Object.entries(this.outputs[command] ?? {})) {
+      await writeFile(join(invocation.outputDir, file), text);
+    }
+    if (this.held.includes(command)) {
+      await new Promise<void>(resolve => this.waiting.push(resolve));
+    }
+    return invocation.kind === 'agent' ? { ok: true, finalMessage: 'done', durationMs: 1 } : { ok: true, exitCode: 0, durationMs: 1 };
   }
 }

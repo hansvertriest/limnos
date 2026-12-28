@@ -23,6 +23,7 @@
   "dependencies": {
     "@limnos/engine": "0.0.0",
     "@preact/signals": "^2.12.0",
+    "dyffle": "0.12.0-beta.1",
     "preact": "^11.3.0"
   },
   "devDependencies": {
