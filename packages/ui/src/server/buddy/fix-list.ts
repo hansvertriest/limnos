@@ -31,6 +31,16 @@ export function pipelineFixSteps(pipeline: Pipeline | undefined, change: Pipelin
   return step === undefined ? [] : [{ path: step.id, label: step.id }];
 }
 
+/**
+ * Fixes as saved, with each pipeline fix that names no step tied to the step it changes: pipeline
+ * fixes saved before they were tied (`steps: []`) would otherwise point a rerun at the first step.
+ */
+export function retiedFixes(fixes: readonly ReviewFix[], pipeline: Pipeline | undefined): ReviewFix[] {
+  return fixes.map(fix => fix.pipeline !== undefined && fix.steps.length === 0
+    ? { ...fix, steps: pipelineFixSteps(pipeline, fix.pipeline) }
+    : fix);
+}
+
 /** Finds the steps a fix of one PR concerns: the nodes that made the code at its location, or the step a pipeline fix changes. */
 export class FixLocator implements FixStepLocator {
   constructor(private readonly review: PrReview | undefined, private readonly pipeline?: Pipeline) {}

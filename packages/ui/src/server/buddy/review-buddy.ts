@@ -10,13 +10,13 @@
 import { parseSubjectKey, subjectKey } from '../../contract/ui-api-contract.js';
 import type { BuddyContext, BuddyView, FixDraft, FixPatch, FixesMarkdown, ReviewFix, RunFixes, RunFixesStep, SuggestedPipeline } from '../../contract/ui-api-contract.js';
 import type { BuddyAgent, BuddyToolset } from './buddy-agent.js';
-import type { BuddyLogStore } from './buddy-log-store.js';
+import type { BuddyLogStore, SavedBuddyLog } from './buddy-log-store.js';
 import { BuddyPrompts } from './buddy-prompts.js';
 import type { SubjectDigest } from './buddy-prompts.js';
 import { BuddySession } from './buddy-session.js';
 import type { BuddyListener } from './buddy-session.js';
 import type { CodeCheckouts } from './code-checkouts.js';
-import { FixListMarkdown, FixRejected } from './fix-list.js';
+import { FixListMarkdown, FixRejected, retiedFixes } from './fix-list.js';
 import type { FixStepLocator } from './fix-list.js';
 import type { RunPipeline } from './run-pipeline.js';
 import { SubjectSources } from './subject-sources.js';
@@ -232,7 +232,7 @@ export class ReviewBuddy {
     for (const path of [...paths].sort((a, b) => rank(a) - rank(b) || a.localeCompare(b))) {
       const key = subjectKey({ kind: 'step', path });
       await (await this.loaded(runId, key))?.flushed();
-      const saved = await this.store.load(runId, key);
+      const saved = await this.saved(runId, key);
       const started = saved.conversation.entries.length > 0;
       if (started || saved.fixes.fixes.length > 0) {
         steps.push({ path, label: this.subjects.stepLabel(path), fixes: saved.fixes.fixes, done: saved.fixes.done, started });
@@ -313,7 +313,7 @@ export class ReviewBuddy {
     const id = sessionKey(runId, source.key);
     let loading = this.sessions.get(id);
     if (loading === undefined) {
-      loading = this.store.load(runId, source.key).then(saved => new BuddySession(runId, source.key, source.name, saved, this.store, this.clock));
+      loading = this.saved(runId, source.key).then(saved => new BuddySession(runId, source.key, source.name, saved, this.store, this.clock));
       this.sessions.set(id, loading);
       loading.catch(() => this.sessions.delete(id));
     }
@@ -477,6 +477,16 @@ export class ReviewBuddy {
       throw new FixRejected('the run\'s pipeline is not available, so a pipeline fix can\'t be checked');
     }
     await this.source.pipelineFixes.check(run, draft.pipeline);
+  }
+
+  /** A subject's saved log, its untied pipeline fixes (saved before fixes named their steps) tied to the step they change. */
+  private async saved(runId: string, key: string): Promise<SavedBuddyLog> {
+    const saved = await this.store.load(runId, key);
+    if (!saved.fixes.fixes.some(fix => fix.pipeline !== undefined && fix.steps.length === 0)) {
+      return saved;
+    }
+    const pipeline = (await this.pipeline(runId))?.pipeline;
+    return { ...saved, fixes: { ...saved.fixes, fixes: retiedFixes(saved.fixes.fixes, pipeline) } };
   }
 
   /** The run's pipeline, or undefined when it can't be read (the buddy then knows only the subject). */

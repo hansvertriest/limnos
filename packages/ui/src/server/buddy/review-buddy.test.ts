@@ -1,9 +1,12 @@
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { BuddyFrame, OutputReview, PrReview } from '../../contract/ui-api-contract.js';
 import { prReview } from '../../browser/state/review-fixtures.test-support.js';
 import { FakeBuddyAgent, says } from '../../testing/fake-buddy-agent.js';
 import type { BuddyScript } from '../../testing/fake-buddy-agent.js';
-import { MemoryBuddyLogStore } from './buddy-log-store.js';
+import { FileBuddyLogStore, MemoryBuddyLogStore } from './buddy-log-store.js';
 import type { CodeCheckouts } from './code-checkouts.js';
 import { STEP_BUDDY_SYSTEM_PROMPT } from './buddy-prompts.js';
 import { pipelineFixture } from './pipeline-fixture.test-support.js';
@@ -463,6 +466,26 @@ describe('ReviewBuddy', () => {
       expect(await buddy.updateFix('r', 'backend', 'f1', { pipeline: { step: 'plan' } })).toMatchObject({ kind: 'ok' });
       expect((await buddy.view('r', 'backend'))?.fixes[0]?.pipeline?.step).toBe('plan');
     } finally {
+      await fixture.remove();
+    }
+  });
+
+  it('ties a pipeline fix saved before fixes named their steps (a legacy `fixes.json` with `steps: []`) to the step it changes', async () => {
+    const fixture = await pipelineFixture();
+    const dir = await mkdtemp(join(tmpdir(), 'limnos-legacy-fixes-'));
+    try {
+      const store = new FileBuddyLogStore(dir);
+      const change = { target: 'context/rules.md', step: 'implement', diff: '@@ -1 +1 @@\n-a\n+b\n' };
+      await mkdir(store.folder('r', 'backend'), { recursive: true });
+      await writeFile(join(store.folder('r', 'backend'), 'fixes.json'), JSON.stringify({
+        formatVersion: 1, runId: 'r', pr: 'backend', repo: 'backend', title: 'backend', done: true, nextFix: 2,
+        fixes: [{ id: 'f1', pr: 'backend', repo: 'backend', kind: 'pipeline', pipeline: change, problem: 'p', fix: 'f', priority: 'must', steps: [], createdAt: 't', updatedAt: 't' }],
+      }));
+      const buddy = new ReviewBuddy({ ...source(), pipelines: new RunPipelines(fixture.runEngine) }, new FakeBuddyAgent(says('Hi.')), store, new Checkouts());
+      expect((await buddy.view('r', 'backend'))?.fixes[0]?.steps).toEqual([{ path: 'build', label: 'build' }]);
+      expect((await buddy.runFixes('r'))?.prs[0]?.fixes[0]?.steps).toEqual([{ path: 'build', label: 'build' }]);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
       await fixture.remove();
     }
   });
