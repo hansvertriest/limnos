@@ -2,7 +2,8 @@ import type { RunSummary, RunView } from '../../contract/ui-api-contract';
 import {
   displayNode, displayRun, displaySummaryStatus, formatDuration, formatTime, formatUsd, lastActivity,
 } from '../presentation/node-presentation';
-import { api, router, runsList } from '../services';
+import { reviewBadge } from '../presentation/review-presentation';
+import { api, reviewMarks, router, runsList } from '../services';
 import { OfflineBanner } from './offline-banner';
 import { now } from './clock';
 import { Glyph, PatchTag, Pill, Skeleton } from './glyph';
@@ -75,10 +76,15 @@ export function RunsScreen({ pipeline }: { readonly pipeline?: string | undefine
 function RunRow({ run }: { readonly run: RunSummary }) {
   const display = displaySummaryStatus(run.status, run.mode);
   const open = (): void => router.navigate({ screen: 'run', runId: run.id });
+  // Read from localStorage only: asking the server would start dyffle indexing for every run in the list.
+  const badge = reviewBadge(reviewMarks.progress(run.id));
   return (
     <tr class={`rr ${display.tone}`} onClick={open}>
       <td><Pill display={displaySummaryStatus(run.status)} /></td>
-      <td class="mono" style={{ fontSize: '12px' }}><a href={router.href({ screen: 'run', runId: run.id })} style={{ textDecoration: 'none' }}>{run.id}</a></td>
+      <td class="mono" style={{ fontSize: '12px' }}>
+        <a href={router.href({ screen: 'run', runId: run.id })} style={{ textDecoration: 'none' }}>{run.id}</a>
+        {badge !== null && <span class={`rbdg${badge.done ? ' done' : ''}`} title="Your review of this run (kept in this browser)">{badge.word}</span>}
+      </td>
       <td>{run.pipeline}</td>
       <td class="mono fnt">
         {run.parent === undefined ? '—' : <>↳ {run.parent}{run.mode === 'patch' && <> <PatchTag /></>}</>}

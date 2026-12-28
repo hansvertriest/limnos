@@ -1,7 +1,7 @@
 /**
  * @mechanic ui-router
  * @responsibility Map the browser's URL to a screen and its selection.
- * @hides Hash routes: runs, run/:id with node path and tab, new, validate, run/:id/rerun with from and mode. Hides parsing and writing them, so a node, tab or rerun form can be linked and survives a reload.
+ * @hides Hash routes: runs, run/:id with node path and tab, new, validate, run/:id/rerun with from and mode, run/:id/review with repo, file and symbol. Hides parsing and writing them, so a node, tab or rerun form can be linked and survives a reload.
  * @interface the `route` signal { screen, … }; navigate(route, { replace? }); href(route).
  * @rejected A router library: five routes don't need one; and no URL state at all, which loses the selection on reload.
  */
@@ -13,12 +13,15 @@ export type Route =
   | { readonly screen: 'runs'; readonly pipeline?: string }
   | { readonly screen: 'run'; readonly runId: string; readonly node?: string; readonly tab?: string }
   | { readonly screen: 'rerun'; readonly runId: string; readonly from?: string; readonly mode?: 'reforge' | 'patch' }
+  /** A run's review: the PR of `repo`, its file `file` and changed symbol `sym` (a dyffle node id). */
+  | { readonly screen: 'review'; readonly runId: string; readonly repo?: string; readonly file?: string; readonly sym?: string }
   | { readonly screen: 'new'; readonly pipeline?: string }
   | { readonly screen: 'validate'; readonly path?: string };
 
 /**
  * Parses and writes `#/…` URLs:
- * `#/runs?pipeline=`, `#/run/<id>?node=&tab=`, `#/run/<id>/rerun?from=&mode=`, `#/new?pipeline=`, `#/validate?path=`.
+ * `#/runs?pipeline=`, `#/run/<id>?node=&tab=`, `#/run/<id>/rerun?from=&mode=`, `#/run/<id>/review?repo=&file=&sym=`,
+ * `#/new?pipeline=`, `#/validate?path=`.
  */
 export class HashCodec {
   public parse(hash: string): Route {
@@ -35,6 +38,15 @@ export class HashCodec {
           runId,
           ...optional('from', query.get('from')),
           ...mode === 'patch' || mode === 'reforge' ? { mode } : {},
+        };
+      }
+      if (rest === 'review') {
+        return {
+          screen: 'review',
+          runId,
+          ...optional('repo', query.get('repo')),
+          ...optional('file', query.get('file')),
+          ...optional('sym', query.get('sym')),
         };
       }
       return { screen: 'run', runId, ...optional('node', query.get('node')), ...optional('tab', query.get('tab')) };
@@ -56,6 +68,8 @@ export class HashCodec {
         return `#/run/${encodeURIComponent(route.runId)}${queryOf({ node: route.node, tab: route.tab })}`;
       case 'rerun':
         return `#/run/${encodeURIComponent(route.runId)}/rerun${queryOf({ from: route.from, mode: route.mode })}`;
+      case 'review':
+        return `#/run/${encodeURIComponent(route.runId)}/review${queryOf({ repo: route.repo, file: route.file, sym: route.sym })}`;
       case 'new':
         return `#/new${queryOf({ pipeline: route.pipeline })}`;
       case 'validate':

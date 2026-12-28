@@ -292,6 +292,73 @@ font-family:var(--sans);font-size:13px;line-height:1.4;color:var(--tx);backgroun
 #lm .tabs{overflow-x:auto;scrollbar-width:none}
 #lm .tab{white-space:nowrap}
 
+/* Review (dyffle): PR tabs, change list, symbol/file pane with diff slices. */
+#lm .rbdg{margin-left:8px;font-family:var(--sans);font-size:10.5px;color:var(--em);border:1px solid color-mix(in srgb,var(--em) 40%,transparent);border-radius:10px;padding:0 6px}
+#lm .rbdg.done{color:var(--ok);border-color:color-mix(in srgb,var(--ok) 40%,transparent)}
+#lm .strip.rvsum{background:var(--pn);border:1px solid var(--ln);color:var(--dm)}
+#lm .strip.rvsum b{color:var(--tx);font-weight:600}
+#lm .rvnr{color:var(--em)}
+#lm .strip.lvs{background:linear-gradient(90deg,color-mix(in srgb,var(--em) 10%,transparent),transparent 70%);color:var(--tx)}
+#lm .prts{margin-top:0}
+#lm .prt{display:inline-flex;gap:7px;align-items:baseline;color:var(--dm)}
+#lm .vdot{display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--em);flex:none;align-self:center}
+#lm .vdot.off{background:transparent;border:1px solid var(--ln2)}
+#lm .ixs{margin:10px 20px 0;padding:7px 10px;border-radius:6px;font-size:12px;color:var(--dm);background:var(--pn);border:1px solid var(--ln);flex:none}
+#lm .ixs.on{color:var(--tx)}
+#lm .ixb{height:3px;border-radius:2px;background:var(--ln);margin-top:6px;overflow:hidden}
+#lm .ixb i{display:block;height:100%;background:var(--em);transition:width .4s}
+#lm .ixb i.ind{width:30%!important;animation:lmix 1.6s ease-in-out infinite}
+@keyframes lmix{0%{transform:translateX(-100%)}100%{transform:translateX(340%)}}
+#lm .rvx{flex:1;display:flex;min-height:0}
+#lm .rvl{width:360px;flex:none;border-right:1px solid var(--ln);overflow:auto;padding:10px 0 20px}
+#lm .rvp{flex:1;min-width:0;display:flex;flex-direction:column;min-height:0}
+#lm .rvh{display:flex;gap:8px;align-items:center;padding:0 12px 8px;flex-wrap:wrap}
+#lm .segb button[disabled]{opacity:.4;cursor:not-allowed}
+#lm .rvc{font-size:11px;padding:0 14px 8px}
+#lm .rvg{display:flex;gap:8px;align-items:baseline;padding:10px 14px 4px;font-size:11.5px;color:var(--tx);border-top:1px solid var(--ln)}
+#lm .rvf,#lm .rvs,#lm .rvcm{display:flex;gap:8px;align-items:center;padding:4px 14px;text-decoration:none;color:inherit;border-left:2px solid transparent;min-width:0}
+#lm .rvf:hover,#lm .rvs:hover{background:var(--pn)}
+#lm .rvf.sel,#lm .rvs.sel{background:var(--rs);border-left-color:var(--em)}
+#lm .rvs{padding-left:28px}
+#lm .rvs.mem{padding-left:40px}
+#lm .rvf .nm,#lm .rvs .nm,#lm .rvcm .nm{flex:1;min-width:0}
+#lm .rvcm{padding:5px 0;border-bottom:1px solid var(--ln);font-size:12px}
+#lm .sl{font-family:var(--mono);font-size:10px;width:18px;flex:none;text-align:center;border-radius:3px;color:var(--dm)}
+#lm .sl.added{color:var(--ok)}
+#lm .sl.removed{color:var(--fl)}
+#lm .sl.modified,#lm .sl.renamed{color:var(--tm)}
+#lm .wm{color:var(--em);font-size:11px}
+#lm .ad{color:var(--ok)}
+#lm .de{color:var(--fl)}
+#lm .rvt{display:flex;gap:10px;align-items:baseline;margin:4px 0 4px;flex-wrap:wrap}
+#lm .rvnav{display:flex;gap:8px;align-items:center;margin-bottom:8px}
+#lm .rvback{display:none;color:var(--dm);text-decoration:none;font-size:12px}
+#lm .rvsy{margin:6px 0 4px}
+#lm .rvn{max-width:560px;margin:0 auto}
+#lm .vbox{display:inline-flex;gap:6px;align-items:center;font-size:12px;color:var(--dm);cursor:pointer}
+#lm .mby{font-size:12px;color:var(--dm);margin:6px 0 10px}
+#lm .fds{display:flex;flex-direction:column;gap:6px;margin:10px 0 12px}
+#lm .fd{display:flex;gap:10px;align-items:baseline;padding:7px 10px;border-radius:6px;font-size:12px;background:var(--pn);border:1px solid var(--ln)}
+#lm .fd.warn{background:color-mix(in srgb,var(--em) 8%,transparent);border-color:color-mix(in srgb,var(--em) 30%,var(--ln))}
+#lm .fd .fl{font-family:var(--mono);font-size:10.5px;text-transform:uppercase;letter-spacing:.06em;color:var(--dm);flex:none}
+#lm .fd.warn .fl{color:var(--em)}
+#lm .fd.ok .fl{color:var(--ok)}
+#lm .fd .ft{flex:1;min-width:0}
+#lm .ask{font-size:11px;color:var(--ft);border:1px dashed var(--ln2);border-radius:10px;padding:1px 8px;flex:none}
+#lm .ask[disabled]{cursor:not-allowed;opacity:.7}
+#lm .df{font-family:var(--mono);font-size:11.5px;margin-top:8px}
+#lm .hk{border:1px solid var(--ln);border-radius:6px;overflow:hidden;margin-bottom:10px}
+#lm .hh{background:var(--pn);color:var(--ft);padding:3px 10px;font-size:11px;border-bottom:1px solid var(--ln)}
+#lm .dl{display:grid;grid-template-columns:38px 38px 14px 1fr;cursor:pointer;line-height:1.55}
+#lm .dl:hover{background:var(--pn)}
+#lm .dl.a{background:color-mix(in srgb,var(--ok) 11%,transparent)}
+#lm .dl.d{background:color-mix(in srgb,var(--fl) 11%,transparent)}
+#lm .dl.on{outline:1px solid var(--em);outline-offset:-1px;background:color-mix(in srgb,var(--em) 14%,transparent)}
+#lm .dl .ln{color:var(--ft);text-align:right;padding-right:8px;user-select:none}
+#lm .dl .sg{color:var(--ft);user-select:none}
+#lm .dl .tx{white-space:pre-wrap;overflow-wrap:anywhere;padding-right:10px}
+#lm .pin{display:flex;gap:10px;align-items:center;font-family:var(--sans);font-size:12px;padding:6px 10px;margin-bottom:8px;border-radius:6px;border:1px solid color-mix(in srgb,var(--em) 35%,var(--ln));color:var(--dm)}
+
 /* Phone (≤ 640px): the mockup has no phone layout, so this keeps it simple. The page scrolls as a
    whole instead of in fixed panes, two-column screens stack, and the runs table drops the columns
    a phone has no room for (pipeline, rerun of, started). */
@@ -333,4 +400,14 @@ font-family:var(--sans);font-size:13px;line-height:1.4;color:var(--tx);backgroun
   #lm .act{flex-wrap:wrap}
   #lm .ban{margin:12px 14px 0}
   #lm .ft{flex-wrap:wrap}
+  #lm .rvx{display:block}
+  #lm .rvl{width:auto;border-right:0;overflow:visible}
+  #lm .rvx.pick .rvl{display:none}
+  #lm .rvx:not(.pick) .rvp{display:none}
+  #lm .rvp{display:block}
+  #lm .rvback{display:inline-block;margin-bottom:8px}
+  #lm .ixs{margin:10px 14px 0}
+  #lm .dl{grid-template-columns:30px 30px 12px 1fr;font-size:11px}
+  #lm .fd{flex-wrap:wrap}
+  #lm .rvsum{flex-wrap:wrap}
 }

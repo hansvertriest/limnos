@@ -13,6 +13,7 @@ import { OfflineBanner } from './offline-banner';
 import { now } from './clock';
 import { Empty, Glyph, Hammer, PatchTag, Pill, Skeleton, Ticked } from './glyph';
 import { Detail } from './node-detail';
+import { ReviewButton, ReviewStrip, useRunReview } from './review-entry';
 import { useResource } from './use-resource';
 
 /** The run view (layout B): header, timeline, and the selected node's detail. */
@@ -91,6 +92,7 @@ function RunHeader({ state }: { readonly state: RunViewState }) {
   };
   const duration = run.status === 'running' ? now.value - Date.parse(run.startedAt) : run.durationMs;
   const ownExtra = run.extraContext.filter(e => e.addedBy === run.id).length;
+  const review = useRunReview(run);
   return (
     <div class="rh">
       <div class="crumbs">
@@ -123,6 +125,7 @@ function RunHeader({ state }: { readonly state: RunViewState }) {
             <button class="dng" disabled={!cancel.enabled} title={cancel.hint} onClick={() => setConfirm(!confirm)}>Cancel run</button>
           )}
           <a class="sec" style={{ textDecoration: 'none' }} href={router.href({ screen: 'rerun', runId: run.id, from: pointOf(failedNode?.path ?? state.nodes[0]?.path ?? ''), mode: 'reforge' })} title="A new run on top of this one, from a point">Reforge / Patch…</a>
+          <ReviewButton run={run} review={review} />
           {confirm && cancel.enabled && (
             <div class="pop">
               <div style={{ fontWeight: 600, marginBottom: '6px' }}>Cancel {run.id}?</div>
@@ -151,6 +154,7 @@ function RunHeader({ state }: { readonly state: RunViewState }) {
           <span key={repo.name}>{repo.name} <b class="mono">{repo.base}@{shortSha(repo.baseSha)}</b> → <span class="mono">{repo.branch}</span></span>
         ))}
       </div>
+      <ReviewStrip run={run} review={review} />
       {state.warnings.map(warning => (
         <div key={warning.message} class="strip w">
           <span>⚠</span>

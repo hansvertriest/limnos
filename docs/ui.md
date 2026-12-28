@@ -30,6 +30,7 @@ Routes are hashes (`ui-router`), so a reload or a shared link opens the same scr
 | `#/runs?pipeline=` | Runs: live cards, pipeline chips, every run newest first |
 | `#/run/<id>?node=&tab=` | Run view: header, timeline, detail of the selected node or slice |
 | `#/run/<id>/rerun?from=&mode=` | Reforge / Patch form from a point (`build:02`), mode `reforge` or `patch` |
+| `#/run/<id>/review?repo=&file=&sym=` | Review: the run's PR in `repo`, its file `file` and changed symbol `sym` (a dyffle node id) |
 | `#/new?pipeline=` | New run |
 | `#/validate?path=` | Validate |
 
@@ -78,6 +79,45 @@ The launch button posts `POST /api/runs/:id/rerun` and opens the new run. Valida
 the preview or the launch land on their field (`from`, `to`, `pipeline`, `inputs.<name>`,
 `extraContext`).
 
+### Review
+
+A run's code is reviewed **per PR**: one per repo of the run, from the commit the run started at to
+the top of its branches (see [Review (dyffle)](ui-http-api.md#review-dyffle)).
+
+- **Entry.** The run header has a primary **Review changes ▸** (**Review so far ▸** while the run
+  runs, a dimmed **No code changes** when no step committed) and a dyffle strip under the facts:
+  changed symbols (or files, without checks), how many need a look, changes no test reaches, and
+  whether you reviewed it. The header asks `GET /api/runs/:id/review` once per run status, which
+  also starts dyffle's indexing in the background, and again every 3 s while a repo indexes. The
+  runs list shows a badge per run (`not reviewed`, `in review 3/7`, `reviewed`) read from
+  localStorage only, so the list never asks the server (asking would index every run).
+- **Screen.** One tab per PR with its counts and a dot while files are unviewed. The change list is
+  **grouped by file** by default, each file with its changed symbols; **by step** groups them under
+  the node that made them (with **open step**), and **map** by dyffle module. The right pane shows
+  the selected symbol (where it is, **made by `<step>` · open step**, its findings each with an
+  **ask buddy** hook, its slice of the diff, prev / next over the list) or the selected file (its
+  symbols and whole diff), else the PR's commits and the step of each. **Checks** shows the counts,
+  the repo findings (new module dependencies, module and file cycles) and the flagged symbols.
+- **Viewed.** A file's **Viewed** box clears its dot. Marks live in localStorage per run and repo
+  (`limnos.review.viewed:<run>:<repo>`), each tied to a hash of the file's diff, so new commits on
+  a file bring the dot back. There is no server storage.
+- **Pinned line.** Clicking a diff line pins it as the context of the next question to the buddy
+  (click again or **unpin** to drop it). It is kept in the review store, not in the URL.
+- **States.** While checks index: a progress bar (`Indexing backend: 412 / 690 files`) and the plain
+  diff is usable underneath; the store polls every 2 s (there is no push channel) and refetches the
+  PR once its checks are in. A repo dyffle doesn't support (not NestJS or Vue), or whose analysis
+  failed: the plain diff grouped by file with a note that checks are unavailable. A running run: the
+  title is **Review so far**, the forging node shows as a live row, and the review polls every 5 s.
+  No changes: why (no step committed to the repo, or the commits add up to nothing) and the steps
+  that ran with their commit in that repo.
+- **Phone.** The list and the pane stack: the list first, a file or symbol opens full width with
+  **‹ Review** back.
+
+**For the Review Buddy.** `review` in `services.ts` is the open `ReviewStore`. Its `context` signal
+is the selection resolved against the loaded PR (`ReviewContext`: run id, repo, `PrSummary`, file,
+symbol, pinned line, step labels); `pinLine` sets the line. The **ask buddy** buttons (on findings
+and the pinned line) and **Rerun with fixes** are disabled placeholders until the buddy lands.
+
 ### Cancel
 
 The run header's **Cancel run** is enabled only for runs this server started. The popover has a
@@ -90,8 +130,8 @@ like a second Ctrl-C in the CLI.
 |---|---|
 | `api/` | `ui-api-client`: one method per route, SSE with reconnect, the `online` signal, `ApiFailure` (`byField`, `onFields`) |
 | `router/` | `ui-router`: hash codec and the `route` signal |
-| `state/` | `run-view-store` / `RunViewReducer` (snapshot + events → run view state), `rerun-form`, `new-run-form` |
-| `presentation/` | `node-presentation`: display status, metal, marks and labels, preview actions included |
+| `state/` | `run-view-store` / `RunViewReducer` (snapshot + events → run view state), `review-store` / `ReviewReducer` / `ReviewMarks` (PR reviews, selection, viewed marks), `rerun-form`, `new-run-form` |
+| `presentation/` | `node-presentation`: display status, metal, marks and labels, preview actions included; `review-presentation`: change list groups, finding and checks wording, the summary strip and badge |
 | `ui/` | the screens and their parts (Preact components) |
 
 ## Rules the browser code keeps
@@ -101,6 +141,8 @@ like a second Ctrl-C in the CLI.
 - **r22:** only the run-view store turns events into state, and only `node-presentation` decides
   how a status (or a preview action) looks.
 - **r23:** Cancel only for runs this server owns.
+- **r24:** the review's grouping, findings and checks wording come from `review-presentation`; the
+  browser never computes symbols, findings or step attribution itself, it shows what the server sent.
 - **r17:** the rerun preview always comes from `planRerun`. The browser never works out reuse,
   patches or warnings itself.
 

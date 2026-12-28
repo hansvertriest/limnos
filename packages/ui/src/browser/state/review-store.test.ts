@@ -116,4 +116,20 @@ describe('review-store', () => {
     store.pinLine({ repo: 'backend', file: 'src/orders/orders.service.ts', side: 'o', line: 5, t: '-', text: 'old', steps: [] });
     expect(store.context.value?.line?.line).toBe(5);
   });
+
+  it('loads another PR when the user switches repos, once', async () => {
+    const api = new FakeApi();
+    api.list = runReview([summary(), summary({ repo: 'frontend' })]);
+    const store = new ReviewStore(api, new ReviewMarks(new MemoryStore()), new ManualTimer());
+    store.open('r');
+    await settle();
+    expect(api.prCalls).toBe(1);
+    store.select({ repo: 'frontend', file: null, symbol: null });
+    await settle();
+    expect(api.prCalls).toBe(2);
+    expect(Object.keys(store.state.value?.prs ?? {})).toEqual(['backend', 'frontend']);
+    store.select({ repo: 'frontend', file: 'README.md' });
+    await settle();
+    expect(api.prCalls).toBe(2);
+  });
 });

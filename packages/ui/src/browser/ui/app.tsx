@@ -4,6 +4,7 @@ import { api, router, runsList, theme } from '../services';
 import { Logo } from './glyph';
 import { NewRunScreen } from './new-run-screen';
 import { RerunScreen } from './rerun-screen';
+import { ReviewScreen } from './review-screen';
 import { RunScreen } from './run-screen';
 import { RunsScreen } from './runs-screen';
 import { ValidateScreen } from './validate-screen';
@@ -22,7 +23,7 @@ export function App() {
     root?.classList.toggle('ash', light);
   }, [light]);
   const online = api.online.value;
-  const nav = route.screen === 'run' || route.screen === 'rerun' ? 'runs' : route.screen;
+  const nav = route.screen === 'run' || route.screen === 'rerun' || route.screen === 'review' ? 'runs' : route.screen;
   return (
     <>
       <header class="top">
@@ -51,6 +52,8 @@ function Screen({ route }: { readonly route: Route }) {
       return <RunScreen runId={route.runId} node={route.node} tab={route.tab} />;
     case 'rerun':
       return <RerunScreen key={route.runId} runId={route.runId} from={route.from} mode={route.mode} />;
+    case 'review':
+      return <ReviewScreen runId={route.runId} repo={route.repo} file={route.file} sym={route.sym} />;
     case 'new':
       return <NewRunScreen pipeline={route.pipeline} />;
     case 'validate':
