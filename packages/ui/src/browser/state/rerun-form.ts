@@ -142,7 +142,8 @@ const EXECUTES: ReadonlySet<RerunPreview['nodes'][number]['action']> = new Set([
 /**
  * The nodes a rerun can pause after, from its preview only (r27): every step and slice with a row
  * the preview executes, in the preview's run order. The last executing step is left out (the run
- * ends or stops there, so there is nothing to pause before); its slices stay. A target the preview
+ * ends or stops there, so there is nothing to pause before); when it is a stack (the final one, or
+ * the `to` stack), its last slice is left out too, for the same reason, and its other slices stay. A target the preview
  * accepted but that has no row of its own (a slice of a regenerated list) is kept as a choice.
  */
 export function pauseChoices(preview: RerunPreview): PauseChoice[] {
@@ -166,7 +167,8 @@ export function pauseChoices(preview: RerunPreview): PauseChoice[] {
     }
   }
   const last = steps.at(-1);
-  const kept = choices.filter(choice => choice.value !== last);
+  const lastSlice = last === undefined ? undefined : choices.filter(choice => choice.value.startsWith(`${last}:`)).at(-1)?.value;
+  const kept = choices.filter(choice => choice.value !== last && choice.value !== lastSlice);
   const accepted = preview.pauseAfter;
   return accepted !== undefined && !kept.some(choice => choice.value === accepted) ? [...kept, { value: accepted, label: accepted }] : kept;
 }

@@ -92,6 +92,22 @@ describe('rerun-form pause after', () => {
     expect(pauseChoices(rows([['plan', 'agent', 'run'], ['build', 'stack', 'run'], ['report', 'agent', 'run']], 'build:02')).at(-1)).toEqual({ value: 'build:02', label: 'build:02' });
   });
 
+  it('leaves out the last slice when the last executing step is a stack (the final one or the `to` one)', () => {
+    const p = rows([
+      ['plan', 'agent', 'run'],
+      ['build', 'stack', 'run'],
+      ['build/01-api/implement', 'agent', 'run'],
+      ['build/02-ui/implement', 'agent', 'run'],
+      ['build/02-ui/test', 'command', 'run'],
+      ['report', 'command', 'skip'],
+    ]);
+    expect(pauseChoices(p)).toEqual([
+      { value: 'plan', label: 'plan' },
+      { value: 'build:01', label: 'build:01 · api' },
+    ]);
+    expect(pauseChoices(rows([['plan', 'agent', 'run'], ['build', 'stack', 'run'], ['build/01-api/implement', 'agent', 'run']]))).toEqual([{ value: 'plan', label: 'plan' }]);
+  });
+
   it('sends pauseAfter and shows `--pause-after`', () => {
     const draft = { ...initialDraft('plan'), pauseAfter: 'build:02' };
     expect(buildRerunBody(draft)).toEqual({ from: 'plan', mode: 'reforge', snapshot: true, pauseAfter: 'build:02' });
