@@ -5,7 +5,7 @@
  * @mechanic review-store
  */
 import { parseSubjectKey, subjectKey } from '../../contract/ui-api-contract';
-import type { PrSummary, RunReview, StepOutputEntry, StepReviewList, StepReviewNode } from '../../contract/ui-api-contract';
+import type { OutputReview, PrSummary, RunReview, StepOutputEntry, StepReviewList, StepReviewNode } from '../../contract/ui-api-contract';
 import type { ReviewShown, ReviewState } from './review-state';
 
 export type ReviewAction =
@@ -14,7 +14,9 @@ export type ReviewAction =
   | { readonly type: 'steps'; readonly steps: StepReviewList }
   | { readonly type: 'steps-failed'; readonly message: string }
   /** The URL or a click picked a subject; undefined for the default (the first PR with changes). */
-  | { readonly type: 'select'; readonly shown: ReviewShown | undefined };
+  | { readonly type: 'select'; readonly shown: ReviewShown | undefined }
+  /** A step's review was saved (a viewed mark set, a comment added): its outputs' marks and counts follow. */
+  | { readonly type: 'step-review'; readonly review: OutputReview };
 
 /** Folds the lists and picks into review-state (a Reducer: state in, new state out). */
 export class ReviewReducer {
@@ -34,8 +36,29 @@ export class ReviewReducer {
         return resolved({ ...state, stepsError: action.message });
       case 'select':
         return resolved({ ...state, shown: action.shown ?? null }, true);
+      case 'step-review':
+        return state.steps === null ? state : { ...state, steps: withStepReview(state.steps, action.review) };
     }
   }
+}
+
+/** The step list with one node's viewed marks and comment counts as its saved review has them, and the progress recounted. */
+export function withStepReview(list: StepReviewList, review: OutputReview): StepReviewList {
+  const apply = (node: StepReviewNode): StepReviewNode => node.path !== review.path
+    ? node
+    : {
+      ...node,
+      outputs: node.outputs.map(output => ({
+        ...output,
+        viewed: output.exists && review.viewed.includes(output.name),
+        comments: review.comments.filter(comment => comment.output === output.name).length,
+      })),
+    };
+  const entries = list.entries.map(entry => entry.type === 'node'
+    ? apply(entry)
+    : { ...entry, slices: entry.slices.map(slice => ({ ...slice, nodes: slice.nodes.map(apply) })) });
+  const outputs = stepNodes({ ...list, entries }).flatMap(node => node.outputs).filter(output => output.exists);
+  return { ...list, entries, progress: { viewed: outputs.filter(output => output.viewed).length, present: outputs.length } };
 }
 
 /** The state with its wanted subject resolved against the lists in; `fresh`: a new pick (null asks for the default). */

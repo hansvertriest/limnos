@@ -2,7 +2,7 @@
  * @mechanic review-store
  * @responsibility Hold one run's review in the browser: its Steps group and its PRs, and the subject shown (a step's output or a PR), the one the Review Buddy and the content pane follow.
  * @hides A reducer behind a small reactive store (Preact signals). Hides loading the PR list and the step list, polling the PR list while checks index or the run still commits, reloading the step list when the run's stream reports a node finished, reused or failed, and resolving the subject asked for (a bare `<repo>` finds the repo's first PR, a step-path with an output name finds that output, an unknown one falls back to the first PR with changes, else the first step output).
- * @interface open(runId, subject?) → the `state` signal; select(subject, output?); reload(); close().
+ * @interface open(runId, subject?) → the `state` signal; select(subject, output?); applyStepReview(review); reload(); close().
  * @dependsOn ui-api-client, ui-api-contract, review-state, review-subject
  * @rejected The review screen loading and polling with useResource: the buddy and the run header read the same PR list.
  * @rejected Loading each PR's review data in the browser: dyffle's own pages in the frame show the PR, so the browser needs only the list.
@@ -13,7 +13,7 @@ import { ApiFailure } from '../api/ui-api-client';
 import type { UiApiClient } from '../api/ui-api-client';
 import { ReviewReducer, nextPollMs, shownFromUrl, shownToUrl } from './review-reducer';
 import type { ReviewAction } from './review-reducer';
-import type { RunStreamFrame } from '../../contract/ui-api-contract';
+import type { OutputReview, RunStreamFrame } from '../../contract/ui-api-contract';
 import type { ReviewState } from './review-state';
 
 /** The engine events after which a node's outputs may have changed. */
@@ -97,6 +97,11 @@ export class ReviewStore {
   /** Shows a subject by its key (a step's: that output, else its first); undefined for the default one. */
   public select(subject: string | undefined, output?: string): void {
     this.dispatch({ type: 'select', shown: shownFromUrl(subject, output) });
+  }
+
+  /** A step's review as the server saved it: the picker's viewed ticks and the outputs progress follow at once. */
+  public applyStepReview(review: OutputReview): void {
+    this.dispatch({ type: 'step-review', review });
   }
 
   private dispatch(action: ReviewAction): void {

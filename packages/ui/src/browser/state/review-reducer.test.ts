@@ -91,3 +91,18 @@ describe('review-store reducer', () => {
     expect(at(runReview([summary()]))).toBeNull();
   });
 });
+
+describe('step-review', () => {
+  it('sets the node\'s viewed ticks and comment counts from its saved review and recounts the progress', () => {
+    const state = fold(reducer.initial('r'), { type: 'steps', steps: stepList() });
+    const next = fold(state, {
+      type: 'step-review',
+      review: { path: 'build/02-b/implement', comments: [{ id: 'c', output: 'summary', line: 1, text: 't', createdAt: '', updatedAt: '' }], overall: '', viewed: ['summary'] },
+    });
+    const node = stepNodes(next.steps).find(n => n.path === 'build/02-b/implement');
+    expect(node?.outputs[0]).toMatchObject({ viewed: true, comments: 1 });
+    expect(next.steps?.progress).toEqual({ viewed: 2, present: 4 });
+    // Other nodes keep their marks.
+    expect(stepNodes(next.steps)[0]?.outputs[0]?.viewed).toBe(true);
+  });
+});
