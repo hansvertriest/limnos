@@ -197,7 +197,7 @@ describe('patch rerun', () => {
     expect(events.filter(e => e.type === 'Replayed' && e.path === 'build/02-s2/implement')).toMatchObject([
       { repo: 'a', tip: tip(a, parent.id, '02-s2') }, { repo: 'b', tip: tip(b, parent.id, '02-s2') },
     ]);
-  }, 20_000);
+  });
 
   it('hands a replay conflict to the agent: the conflict section opens its message and its commit concludes the replay', async () => {
     behaviour = { ...behaviour, layout: 'shared' };

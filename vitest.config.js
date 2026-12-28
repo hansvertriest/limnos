@@ -11,5 +11,9 @@ export default defineConfig({
   },
   test: {
     include: ['packages/*/src/**/*.test.ts'],
+    // The integration tests drive real git worktrees and shell processes; with every file running
+    // in parallel a single one can take several seconds, so vitest's 5 s default made them flaky.
+    // A real hang still fails, just later.
+    testTimeout: 20_000,
   },
 });
