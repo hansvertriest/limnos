@@ -2,7 +2,7 @@
  * @mechanic ui-http-api
  * @responsibility Translate HTTP/JSON requests into engine-api calls and engine results into the wire contract.
  * @hides A thin router (a route table over Node `http`). Hides the URL scheme, JSON (de)serialisation, multipart rerun bodies, step-paths in URLs in their storage form via step-path-codec, mapping validation-error[] to 422 and unknown runs or nodes to 404, staging uploaded extra-context files inside the project root before calling rerun or planRerun (deleted once the engine has copied them), and the localhost guard: requests whose Host or Origin is not the server's own are refused, so no web page can start a paid run.
- * @interface handle(request, response, url) → whether it was an API route. Routes (all JSON, under `/api`): GET pipelines; POST validate {path}; POST runs {run request} → {runId}; GET runs?pipeline&limit; GET runs/:id → run view; GET runs/:id/pipeline; GET runs/:id/extra-context; GET runs/:id/review → the run's PRs; GET runs/:id/review/:repo → one PR's review; the PR's Review Buddy under runs/:id/review/:repo/buddy: GET → buddy view, POST start, POST messages {text, context?} → 202, POST stop, POST proposals/:pid {decision}, PATCH and DELETE fixes/:fid; GET runs/:id/nodes/:path/(output/:name | transcript | logs/:stream | context); POST runs/:id/rerun/preview and POST runs/:id/rerun (JSON, or multipart: request + files) → preview | {runId}; POST runs/:id/cancel {force?} (force kills the current step at once, like a second Ctrl-C).
+ * @interface handle(request, response, url) → whether it was an API route. Routes (all JSON, under `/api`): GET pipelines; POST validate {path}; POST runs {run request} → {runId}; GET runs?pipeline&limit; GET runs/:id → run view; GET runs/:id/pipeline; GET runs/:id/extra-context; GET runs/:id/review → the run's PRs; GET runs/:id/review/:repo → one PR's review; the PR's Review Buddy under runs/:id/review/:repo/buddy: GET → buddy view, POST start, POST messages {text, context?} → 202, POST stop, POST proposals/:pid {decision}, PATCH and DELETE fixes/:fid, GET fixes.md → {markdown, file?}; GET runs/:id/nodes/:path/(output/:name | transcript | logs/:stream | context); POST runs/:id/rerun/preview and POST runs/:id/rerun (JSON, or multipart: request + files) → preview | {runId}; POST runs/:id/cancel {force?} (force kills the current step at once, like a second Ctrl-C).
  * @dependsOn engine-api, step-path-codec, live-run-registry, pr-review, review-buddy, ui-api-contract, validation-error, run-request, rerun-preview-result
  * @rejected Letting the server read `runs/` files directly for what engine-api lacks: it would be a second reader of the run-store layout (r20).
  * @invariant Holds no state and makes no decisions: one engine call (or registry, review or buddy call) per route.
@@ -86,6 +86,7 @@ export class UiHttpApi {
       { method: 'POST', pattern: new RegExp(`${pr}/messages$`), handle: r => this.buddyMessage(r) },
       { method: 'POST', pattern: new RegExp(`${pr}/stop$`), handle: r => this.buddyStop(r) },
       { method: 'POST', pattern: new RegExp(`${pr}/proposals/${SEGMENT}$`), handle: r => this.buddyDecide(r) },
+      { method: 'GET', pattern: new RegExp(`${pr}/fixes\\.md$`), handle: r => this.buddyFixesMarkdown(r) },
       { method: 'PATCH', pattern: new RegExp(`${pr}/fixes/${SEGMENT}$`), handle: r => this.buddyUpdateFix(r) },
       { method: 'DELETE', pattern: new RegExp(`${pr}/fixes/${SEGMENT}$`), handle: r => this.buddyRemoveFix(r) },
       { method: 'GET', pattern: new RegExp(`${node}/output/${SEGMENT}$`), handle: r => this.output(r) },
@@ -234,6 +235,11 @@ export class UiHttpApi {
   private async buddyView({ params }: RouteRequest): Promise<Reply> {
     const [runId = '', repo = ''] = params;
     return found(await this.buddy.view(runId, repo), `repo ${repo} in run ${runId}`);
+  }
+
+  private async buddyFixesMarkdown({ params }: RouteRequest): Promise<Reply> {
+    const [runId = '', repo = ''] = params;
+    return found(await this.buddy.fixesMarkdown(runId, repo), `repo ${repo} in run ${runId}`);
   }
 
   private async buddyStart({ params }: RouteRequest): Promise<Reply> {

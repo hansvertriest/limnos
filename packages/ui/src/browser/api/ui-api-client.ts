@@ -18,6 +18,7 @@ import type {
   CancelResult,
   ExtraContextItem,
   FixPatch,
+  FixesMarkdown,
   LogStream,
   NodeContextEntry,
   NodeLog,
@@ -187,6 +188,11 @@ export class UiApiClient {
 
   public removeFix(runId: string, repo: string, fix: string): Promise<BuddyView> {
     return this.json('DELETE', routes.buddyFix(runId, repo, fix));
+  }
+
+  /** The fix list as the markdown a rerun gets as extra context, and the path of its `fixes.md`. */
+  public getFixesMarkdown(runId: string, repo: string): Promise<FixesMarkdown> {
+    return this.json('GET', routes.buddyFixesMd(runId, repo));
   }
 
   /** Follows a PR's buddy: a snapshot, then every change; a reconnect starts with a fresh snapshot. */

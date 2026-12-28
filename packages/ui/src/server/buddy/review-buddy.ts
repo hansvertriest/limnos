@@ -2,19 +2,19 @@
  * @mechanic review-buddy
  * @responsibility Run the Review Buddy of one PR (run + repo): its conversation and agreed fix list, one agent turn at a time, with every change streamed to whoever listens.
  * @hides A Facade over buddy sessions, the agent, the read-only code checkouts and the log store. Hides loading a session once and keeping it, the greeting turn, building each prompt (the PR digest on a session's first turn, then the user's selection, the fix list and what the user decided in the UI since the last turn), the fix tools (propose, log, finish, show a file's diff) and their rules, the read-only checkout of the PR head, one turn at a time per PR, stopping a turn, saving after every change, and the buddy's wording (BuddyPrompts).
- * @interface view, start, send, stop, decide, updateFix, removeFix, subscribe (run id, repo, …) → buddy view | a result, or undefined for an unknown run or repo; idle(run, repo) waits for the running turn; close().
+ * @interface view, start, send, stop, decide, updateFix, removeFix, fixesMarkdown, subscribe (run id, repo, …) → buddy view | a result, or undefined for an unknown run or repo; idle(run, repo) waits for the running turn; close().
  * @dependsOn ui-api-contract, buddy-agent, buddy-log-store, review-fix-list
  * @rejected The buddy offering or starting a rerun: a rerun costs money and is the user's call in the UI, after the review.
  * @invariant Only agreed fixes are in the list: a proposal becomes a fix by the user's Log fix, or by log_fix after the user agreed in words.
  */
-import type { BuddyContext, BuddyView, FixDraft, FixPatch, PrReview, ReviewFix } from '../../contract/ui-api-contract.js';
+import type { BuddyContext, BuddyView, FixDraft, FixPatch, FixesMarkdown, PrReview, ReviewFix } from '../../contract/ui-api-contract.js';
 import type { BuddyAgent, BuddyToolset } from './buddy-agent.js';
 import type { BuddyLogStore } from './buddy-log-store.js';
 import { BUDDY_SYSTEM_PROMPT, BuddyPrompts } from './buddy-prompts.js';
 import { BuddySession } from './buddy-session.js';
 import type { BuddyListener } from './buddy-session.js';
 import type { CodeCheckouts } from './code-checkouts.js';
-import { FixLocator, FixRejected } from './fix-list.js';
+import { FixListMarkdown, FixLocator, FixRejected } from './fix-list.js';
 
 /** Where a PR's review data and source repo come from (the review service and the engine). */
 export interface BuddyPrSource {
@@ -40,6 +40,7 @@ export class ReviewBuddy {
   private readonly sessions = new Map<string, Promise<BuddySession>>();
   private readonly running = new Map<string, Promise<void>>();
   private readonly prompts = new BuddyPrompts();
+  private readonly markdown = new FixListMarkdown();
   private closed = false;
 
   constructor(
@@ -113,6 +114,17 @@ export class ReviewBuddy {
       session.removeFix(fix);
       return Promise.resolve();
     });
+  }
+
+  /** The fix list as the markdown a rerun gets (what `fixes.md` holds), with that file's path when there is one. */
+  public async fixesMarkdown(runId: string, repo: string): Promise<FixesMarkdown | undefined> {
+    const session = await this.session(runId, repo);
+    if (session === undefined) {
+      return undefined;
+    }
+    const view = session.view();
+    const file = this.store.fixesFile?.(runId, repo);
+    return { markdown: this.markdown.render({ runId, repo, fixes: view.fixes, done: view.done }), ...file !== undefined ? { file } : {} };
   }
 
   /** Follows a PR's buddy; undefined for an unknown run or repo. */

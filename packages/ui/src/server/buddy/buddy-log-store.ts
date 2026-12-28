@@ -2,7 +2,7 @@
  * @mechanic buddy-log-store
  * @responsibility Persist one PR's buddy conversation and fix list, so a reload or a server restart resumes them.
  * @hides The `<project>/.limnos/reviews/<run-id>/<repo>/` layout: `conversation.json` (the entries and the agent session id), `fixes.json` (the fixes, the done flag and the next fix number) and `fixes.md` (the markdown a rerun gets), each written to a temp file and renamed so a reader never sees half of one, and URL-encoding run ids and repo names into folder names.
- * @interface load(runId, repo) → saved buddy log (empty when there is none); saveConversation(…), saveFixes(…).
+ * @interface load(runId, repo) → saved buddy log (empty when there is none); saveConversation(…), saveFixes(…); fixesFile(runId, repo) → the path of `fixes.md`.
  * @dependsOn ui-api-contract, review-fix-list
  * @rejected Storing it in the run's folder: `runs/` is the engine's layout and its contract (AGENTS.md); a review is the UI's.
  */
@@ -40,6 +40,8 @@ export interface BuddyLogStore {
   load(runId: string, repo: string): Promise<SavedBuddyLog>;
   saveConversation(runId: string, repo: string, conversation: SavedConversation): Promise<void>;
   saveFixes(runId: string, repo: string, fixes: SavedFixes): Promise<void>;
+  /** The absolute path of a PR's `fixes.md`, when the store keeps files. */
+  fixesFile?(runId: string, repo: string): string;
 }
 
 export const EMPTY_LOG: SavedBuddyLog = { conversation: { entries: [] }, fixes: { fixes: [], done: false, nextFix: 1 } };
@@ -52,6 +54,10 @@ export class FileBuddyLogStore implements BuddyLogStore {
 
   public folder(runId: string, repo: string): string {
     return join(this.dir, encodeURIComponent(runId), encodeURIComponent(repo));
+  }
+
+  public fixesFile(runId: string, repo: string): string {
+    return join(this.folder(runId, repo), 'fixes.md');
   }
 
   public async load(runId: string, repo: string): Promise<SavedBuddyLog> {

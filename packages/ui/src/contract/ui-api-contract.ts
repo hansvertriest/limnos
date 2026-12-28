@@ -1,6 +1,6 @@
 /**
  * @entity ui-api-contract
- * @holds The wire contract shared by server and browser: the routes, and only the shapes that differ from engine types: run view (run + nodes in run order, each with its user-form label + refs + `owned`), pipeline entry (path, name, inputs, valid, validation errors), api error, node log, node context entry, the rerun body, stream frames (snapshot, event with its sequence number, run-list change, end), and the Review Buddy's shapes (fix, fix draft and patch, buddy context, conversation entry, buddy view, its bodies and its stream frames), and speech (its status, a transcription, the speak body and their limits). Every other shape is the engine's exported type, imported with `import type` and re-exported.
+ * @holds The wire contract shared by server and browser: the routes, and only the shapes that differ from engine types: run view (run + nodes in run order, each with its user-form label + refs + `owned`), pipeline entry (path, name, inputs, valid, validation errors), api error, node log, node context entry, the rerun body, stream frames (snapshot, event with its sequence number, run-list change, end), and the Review Buddy's shapes (fix, fix draft and patch, the fix list as markdown, buddy context, conversation entry, buddy view, its bodies and its stream frames), and speech (its status, a transcription, the speak body and their limits). Every other shape is the engine's exported type, imported with `import type` and re-exported.
  * @invariant The only module browser code imports for types; it holds type-only imports from the engine and no runtime code from it.
  * @invariant A shape is added here only when the wire differs from the engine type.
  * @dependsOn run, step-run, refs, engine-event, validation-error, rerun-preview-result, run-request, extra-context, pipeline
@@ -71,6 +71,7 @@ export const routes = {
   buddyStop: (runId: string, repo: string) => `${routes.buddy(runId, repo)}/stop`,
   buddyProposal: (runId: string, repo: string, id: string) => `${routes.buddy(runId, repo)}/proposals/${encodeURIComponent(id)}`,
   buddyFix: (runId: string, repo: string, id: string) => `${routes.buddy(runId, repo)}/fixes/${encodeURIComponent(id)}`,
+  buddyFixesMd: (runId: string, repo: string) => `${routes.buddy(runId, repo)}/fixes.md`,
   speech: () => `${API_PREFIX}/speech`,
   speechTranscribe: () => `${API_PREFIX}/speech/transcribe`,
   speechSpeak: () => `${API_PREFIX}/speech/speak`,
@@ -492,6 +493,15 @@ export interface BuddyView {
   readonly fixes: readonly ReviewFix[];
   /** The buddy finished the review (the user said they're done); a new message reopens it. */
   readonly done: boolean;
+}
+
+/**
+ * `GET …/buddy/fixes.md`: the PR's fix list as the markdown a rerun gets as extra context (the
+ * review's `fixes.md`), and the absolute path of that file when the server keeps one.
+ */
+export interface FixesMarkdown {
+  readonly markdown: string;
+  readonly file?: string;
 }
 
 /** `POST …/buddy/messages`. */
