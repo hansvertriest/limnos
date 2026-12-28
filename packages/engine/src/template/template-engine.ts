@@ -71,6 +71,15 @@ export class TemplateEngine {
     return errors;
   }
 
+  /** Every well-formed `{{steps.<id>.outputs.<name>}}` in a text, in text order: the outputs it reads. */
+  public outputReferences(text: string): { step: string; output: string }[] {
+    return this.parse(text).variables.flatMap(({ expression }) => {
+      const [root, id, outputsKey, name, ...extra] = expression.split('.');
+      const wellFormed = EXPRESSION.test(expression) && root === 'steps' && outputsKey === 'outputs' && extra.length === 0;
+      return wellFormed && id !== undefined && name !== undefined ? [{ step: id, output: name }] : [];
+    });
+  }
+
   /**
    * Renders a text against an execution scope. An output variable is a path (a stack's output, a
    * list of paths, is joined with spaces); an optional input that was not given renders empty.

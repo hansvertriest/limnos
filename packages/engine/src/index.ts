@@ -17,6 +17,7 @@ export type { StepRun, StepStatus, TokenUsage } from './run/step-run.js';
 export type { ContextFile, RunFilter, TranscriptEntry } from './store/run-store.js';
 export type { EngineConfig, EngineOverrides, FileSystem, ProcessTable } from './config/engine-config.js';
 export type { Pipeline } from './pipeline/pipeline.js';
+export type { OutputReader, OutputReaders, PipelineStepRef, ReadKind } from './pipeline/output-readers.js';
 export type {
   AgentStep,
   CommandStep,

@@ -140,6 +140,14 @@ describe('a command-only run over two repos', () => {
     expect(await engine.getRunPipeline('20261224-0000-abc')).toBeUndefined();
   });
 
+  it('says which later steps read each output of a run\'s snapshot', async () => {
+    const run = await (await start()).done;
+    expect(await engine.outputReaders(run.id)).toEqual([
+      { output: { step: 'list', name: 'files' }, readers: [{ step: 'write-b', how: 'template' }] },
+    ]);
+    expect(await engine.outputReaders('20261224-0000-abc')).toBeUndefined();
+  });
+
   it('lists the project\'s pipeline files, each loaded, with line and column on errors', async () => {
     await writeFile(join(root.dir, 'project/pipelines/broken.yml'), 'name: broken\nsteps:\n  - id: x\n    kind: nope\n');
     await writeFile(join(root.dir, 'project/pipelines/notes.txt'), 'not a pipeline');

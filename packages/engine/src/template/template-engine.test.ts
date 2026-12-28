@@ -107,3 +107,10 @@ describe('template engine renderCommand', () => {
     expect(shellQuote('a b')).toBe("'a b'");
   });
 });
+
+describe('output references', () => {
+  it('names each well-formed output variable, in text order, and nothing else', () => {
+    expect(engine.outputReferences('a {{steps.scope.outputs.plan}} {{ inputs.x }} {{steps.b.outputs.summary}} {{steps.c.out.x}} {{steps.d.outputs}}'))
+      .toEqual([{ step: 'scope', output: 'plan' }, { step: 'b', output: 'summary' }]);
+  });
+});

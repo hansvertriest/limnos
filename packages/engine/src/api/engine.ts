@@ -2,8 +2,8 @@
  * @mechanic engine-api
  * @responsibility Be the engine's whole public surface: one facade object plus the exported types.
  * @hides A Facade and composition root (Factory: `createEngine(config)`). Hides every internal class and how they're wired; nothing else is exported from the package except step-path-codec and the entity types.
- * @interface createEngine(engine-config) → Engine { loadPipeline(path) → pipeline | validation-error[]; startRun(run-request) → RunHandle | validation-error[] (its `to` and `pauseAfter` checked before the run is created); rerun(rerun request, with its pipeline (current files, the parent's snapshot, another file or a folder laid out like a snapshot), its mode (reforge, or patch: each node from the point starts from its parent result), extra context and optional `pauseAfter`) → RunHandle | validation-error[]; planRerun(rerun request) → rerun-preview-result | the same validation-error[]; listRuns(filter) → summaries (with the pending pause request); getRun(id) → run + step-runs + the pending pause request; getStep(id, step-path) → step-run; getNodes(id, step-path) → the step-runs at or under it; readOutput(id, step-path, name); readExtraContext(id) → its entries with their text; readTranscript(id, step-path); readLog(id, step-path, stdout | stderr) → a command's log; readContext(id, step-path) → the files the engine wrote into the node's context folder as label + path + text; listPipelines() → the project's pipeline files (`pipelines/*.yaml`), each loaded (pipeline or validation-error[]); getRunPipeline(id) → the pipeline of a run's snapshot, loaded; loadPipelineFolder(dir) → the pipeline of a folder laid out like a snapshot, loaded; getRefs(id, repo?); subscribe(listener, filter); recoverOrphanedRuns({ quietMs? }) → the runs it ended (never a paused one); pauseRun(id) → the run | validation-error[] (a plain request; it replaces a pending target); cancelPause(id) → the run | validation-error[] (withdraws a plain or targeted request), both reaching the run's process wherever it executes; resumeRun(id) → RunHandle | validation-error[] (a paused run, continued in place; two resumes never both run it); cancelRun(id) → the run | validation-error[] (a paused run, ended as cancelled) }. RunHandle { runId, subscribe(listener) (replays the run's events published before it subscribed), cancel(), done → run }. Request errors come back as validation errors before a run is created.
- * @dependsOn run-pause, pipeline-loader, pipeline-validator, template-engine, input-binder, pipeline-runner, rerun-planner, step-runner, stack-runner, run-workspace, run-store, event-bus, event-journal, git-client, step-executor, agent-step-executor, command-step-executor, context-resolver, output-collector, fingerprinter, step-path-codec, engine-config, pipeline, run, step-run, refs, engine-event, validation-error, run-request, step-path, repo-binding, rerun-plan, extra-context, rerun-preview, rerun-preview-result, orphan-recovery, run-claim, pause-target, pause-request
+ * @interface createEngine(engine-config) → Engine { loadPipeline(path) → pipeline | validation-error[]; startRun(run-request) → RunHandle | validation-error[] (its `to` and `pauseAfter` checked before the run is created); rerun(rerun request, with its pipeline (current files, the parent's snapshot, another file or a folder laid out like a snapshot), its mode (reforge, or patch: each node from the point starts from its parent result), extra context and optional `pauseAfter`) → RunHandle | validation-error[]; planRerun(rerun request) → rerun-preview-result | the same validation-error[]; listRuns(filter) → summaries (with the pending pause request); getRun(id) → run + step-runs + the pending pause request; getStep(id, step-path) → step-run; getNodes(id, step-path) → the step-runs at or under it; readOutput(id, step-path, name); readExtraContext(id) → its entries with their text; readTranscript(id, step-path); readLog(id, step-path, stdout | stderr) → a command's log; readContext(id, step-path) → the files the engine wrote into the node's context folder as label + path + text; listPipelines() → the project's pipeline files (`pipelines/*.yaml`), each loaded (pipeline or validation-error[]); getRunPipeline(id) → the pipeline of a run's snapshot, loaded; outputReaders(id) → for each output of the run's snapshot, the later steps that read it (by context source or template variable); loadPipelineFolder(dir) → the pipeline of a folder laid out like a snapshot, loaded; getRefs(id, repo?); subscribe(listener, filter); recoverOrphanedRuns({ quietMs? }) → the runs it ended (never a paused one); pauseRun(id) → the run | validation-error[] (a plain request; it replaces a pending target); cancelPause(id) → the run | validation-error[] (withdraws a plain or targeted request), both reaching the run's process wherever it executes; resumeRun(id) → RunHandle | validation-error[] (a paused run, continued in place; two resumes never both run it); cancelRun(id) → the run | validation-error[] (a paused run, ended as cancelled) }. RunHandle { runId, subscribe(listener) (replays the run's events published before it subscribed), cancel(), done → run }. Request errors come back as validation errors before a run is created.
+ * @dependsOn run-pause, pipeline-loader, pipeline-validator, template-engine, input-binder, pipeline-runner, rerun-planner, step-runner, stack-runner, run-workspace, run-store, event-bus, event-journal, git-client, step-executor, agent-step-executor, command-step-executor, context-resolver, output-collector, fingerprinter, step-path-codec, engine-config, pipeline, run, step-run, refs, engine-event, validation-error, run-request, step-path, repo-binding, rerun-plan, extra-context, rerun-preview, rerun-preview-result, orphan-recovery, run-claim, pause-target, pause-request, output-readers
  * @rejected Exporting the classes for clients to compose: every client then depends on internals and can't survive a refactor.
  * @invariant Returns plain data or handles, never formatted text.
  * @invariant In-process only in v1; a server can wrap it later without changing it.
@@ -25,6 +25,8 @@ import { gitCli, type GitClientFactory } from '../git/git-client.js';
 import { InputBinder } from '../inputs/input-binder.js';
 import { PipelineLoader } from '../loader/pipeline-loader.js';
 import { OutputCollector } from '../output/output-collector.js';
+import { OutputReaderIndex } from '../pipeline/output-readers.js';
+import type { OutputReaders } from '../pipeline/output-readers.js';
 import type { Pipeline } from '../pipeline/pipeline.js';
 import type { Refs, RepoRefs } from '../run/refs.js';
 import { RerunPlanner } from '../rerun/rerun-planner.js';
@@ -155,6 +157,12 @@ export interface Engine {
   listPipelines(): Promise<PipelineFile[]>;
   /** The pipeline of a run as its snapshot holds it, loaded; undefined if there is no such run. */
   getRunPipeline(runId: string): Promise<LoadResult | undefined>;
+  /**
+   * Every output of a run's snapshot pipeline (declared ones, plus `summary` of each agent step),
+   * with the later steps that read it, in run order: by a context source, a template variable or
+   * a stack's `foreach`. Undefined if there is no such run or its snapshot doesn't load.
+   */
+  outputReaders(runId: string): Promise<OutputReaders[] | undefined>;
   /** Branch state of every repo of a run, or of one repo. */
   getRefs(runId: string): Promise<Refs | undefined>;
   getRefs(runId: string, repo: string): Promise<RepoRefs | undefined>;
@@ -256,6 +264,7 @@ class LimnosEngine implements Engine {
     private readonly projectRoot: string,
     private readonly orphans: OrphanRecovery,
     private readonly claims: RunClaims,
+    private readonly readers: OutputReaderIndex,
   ) {
     this.previewer = new RerunPreviewer(request => this.checkRerun(request), scratch, git);
   }
@@ -523,6 +532,11 @@ class LimnosEngine implements Engine {
     return this.loadPipelineFolder(this.store.snapshotDir(runId));
   }
 
+  public async outputReaders(runId: string): Promise<OutputReaders[] | undefined> {
+    const loaded = await this.getRunPipeline(runId);
+    return loaded?.ok === true ? this.readers.readersOf(loaded.pipeline) : undefined;
+  }
+
   public async loadPipelineFolder(dir: string): Promise<LoadResult> {
     const result = await this.loader.load(SNAPSHOT_PIPELINE_FILE, resolve(this.projectRoot, dir));
     return result.ok ? { ok: true, pipeline: result.value } : { ok: false, errors: result.errors };
@@ -605,5 +619,5 @@ export function createEngine(config: EngineConfig): Engine {
       },
     };
   };
-  return new LimnosEngine(loader, new InputBinder(fileSystem, git, config.projectRoot), runner, new RerunPlanner(store, loader, config.projectRoot, fileSystem), store, bus, scratch, git, config.projectRoot, new OrphanRecovery(store, new EventJournal(bus, store), processes, now), new RunClaims(store, processes, now));
+  return new LimnosEngine(loader, new InputBinder(fileSystem, git, config.projectRoot), runner, new RerunPlanner(store, loader, config.projectRoot, fileSystem), store, bus, scratch, git, config.projectRoot, new OrphanRecovery(store, new EventJournal(bus, store), processes, now), new RunClaims(store, processes, now), new OutputReaderIndex(templates));
 }
