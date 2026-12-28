@@ -849,7 +849,13 @@ async function ensureFixIn(page, runId, pr) {
  * the extra context; and it names the PRs whose review is not finished.
  */
 async function fixesOfAllPrs(page, runId) {
-
+  // The panel loads every PR's fix list on its own request: wait until it has, or a slow
+  // `/fixes` (a busy machine, the extra running run) reads as a missing strip.
+  await page.waitForFunction(() => {
+    // eslint-disable-next-line no-undef -- runs in the browser
+    const panel = document.querySelector('.frp');
+    return panel !== null && !panel.textContent.includes('Loading the fix lists') && (panel.querySelector('[data-fix-repos]') !== null || panel.querySelector('.strip.e') !== null);
+  }, undefined, { timeout: WAIT });
   const all = await page.evaluate(async id => (await fetch(`/api/runs/${encodeURIComponent(id)}/fixes`)).json(), runId);
   const strip = await page.locator('.frp [data-fix-repos]').textContent({ timeout: 5000 }).catch(() => '');
   const note = await page.locator('.frp textarea').inputValue();
