@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, utimes } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -107,6 +107,16 @@ describe('orphan recovery', () => {
     expect((await recovery.recover()).map(run => run.runId)).toEqual([quiet]);
     expect((await store.readRun(recent))?.status).toBe('running');
     expect((await recovery.recover({ quietMs: 5 * 60 * 1000 })).map(run => run.runId)).toEqual([recent]);
+  });
+
+  it('writes a v2 orphan back as v2, keeping its mode and extra context', async () => {
+    const id = await leftRunning({ pid: 300, host: 'here' }, new Date(NOW.getTime() - HOUR));
+    const extraContext = [{ kind: 'text', addedBy: id, note: 'keep the API', path: `extra-context/${id}/note.md` }];
+    const raw = JSON.parse(await readFile(join(store.runDir(id), 'run.json'), 'utf8')) as Record<string, unknown>;
+    await writeFile(join(store.runDir(id), 'run.json'), JSON.stringify({ ...raw, formatVersion: 2, parent: '20261222-0900-bbb', from: 'build', mode: 'patch', extraContext }));
+    await recovery.recover({ quietMs: 0 });
+    const written = JSON.parse(await readFile(join(store.runDir(id), 'run.json'), 'utf8')) as Record<string, unknown>;
+    expect(written).toMatchObject({ formatVersion: 2, status: 'failed', mode: 'patch', extraContext });
   });
 
   it('never touches a finished run', async () => {

@@ -57,6 +57,20 @@ describe('RunStore', () => {
     expect((await store.listRuns())[0]).toMatchObject({ id, mode: 'reforge', hasExtraContext: false });
   });
 
+  it('reads a v2 run as it is: a patch rerun keeps its mode and extra context', async () => {
+    const id = '20261223-1100-ccc';
+    const v2 = {
+      formatVersion: 2, id, pipeline: 'demo', pipelineFile: '/p.yaml', inputs: {}, repos: {},
+      parent: '20261222-0900-bbb', from: 'build', mode: 'patch',
+      extraContext: [{ kind: 'text', addedBy: '20261222-0900-bbb', note: 'keep the API', path: 'extra-context/20261222-0900-bbb/note.md' }],
+      status: 'succeeded', startedAt: '2026-12-23T11:00:00Z', costUsd: 0, tokens: { input: 0, output: 0 }, warnings: [],
+    };
+    await mkdir(store.runDir(id), { recursive: true });
+    await writeFile(join(store.runDir(id), 'run.json'), JSON.stringify(v2));
+    expect(await store.readRun(id)).toMatchObject({ formatVersion: 2, mode: 'patch', extraContext: v2.extraContext });
+    expect((await store.listRuns())[0]).toMatchObject({ id, mode: 'patch', hasExtraContext: true });
+  });
+
   it('copies extra context into extra-context/<added-by>/: texts as note.md, files under their names', async () => {
     const id = await store.createRun();
     const parent = '20261222-0900-bbb';

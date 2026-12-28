@@ -11,7 +11,7 @@ know, and clients should do the same.
 The engine writes version 3 and still reads versions 1 and 2. What v3 added: the run status
 `paused` with the `run.json` fields `pausedBefore` and `pausedAt`, the `pause-request.json` file
 and the events `PauseRequested`, `PauseCancelled`, `RunPaused` and `RunResumed`. A v2 run reads as
-it is (it never pauses). Version 2 A v1 run reads as a v2 run without extra
+it is, keeping its `mode` and `extraContext` (it simply never paused). A v1 run reads as a v2 run without extra
 context (`extraContext: []`), and a v1 rerun reads as `mode: reforge`. What v2 added: the
 `extra-context/` folder and the `run.json` fields `mode` and `extraContext`. Patch mode added only
 optional fields (`patchedFrom`, `replayed` and `resolvedConflicts` in `status.json`, the fingerprint

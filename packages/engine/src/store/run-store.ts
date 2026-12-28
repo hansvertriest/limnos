@@ -16,7 +16,7 @@ import type { EngineEvent, LogStream } from '../events/engine-event.js';
 import type { Pipeline } from '../pipeline/pipeline.js';
 import type { BoundExtraContext, ExtraContextEntry, ExtraContextItem } from '../run/extra-context.js';
 import type { Refs } from '../run/refs.js';
-import { READABLE_FORMAT_VERSIONS, RUN_FORMAT_VERSION, summarize } from '../run/run.js';
+import { READABLE_FORMAT_VERSIONS, summarize } from '../run/run.js';
 import type { InputValue, PauseRequest, Run, RunSummary } from '../run/run.js';
 import type { StepRun } from '../run/step-run.js';
 import { stepPathCodec } from '../step-path/step-path-codec.js';
@@ -612,9 +612,12 @@ function contextLabel(name: string): string {
   return name === 'slice.json' ? 'current slice' : name;
 }
 
-/** A v1 run as v2 reads it: a rerun is a reforge, and there is no extra context. */
+/**
+ * A run as this version reads it. v3 only added optional fields, so a v2 run reads as it is;
+ * a v1 run reads as v2 does: a rerun is a reforge, and there is no extra context.
+ */
 function upgrade(run: Run): Run {
-  if (run.formatVersion === RUN_FORMAT_VERSION) {
+  if (run.formatVersion !== 1) {
     return run;
   }
   return { ...run, ...run.parent !== undefined ? { mode: 'reforge' } : {}, extraContext: [] };
