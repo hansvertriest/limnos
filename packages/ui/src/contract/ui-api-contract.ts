@@ -1,6 +1,6 @@
 /**
  * @entity ui-api-contract
- * @holds The wire contract shared by server and browser: the routes, and only the shapes that differ from engine types: run view (run + nodes in run order, each with its user-form label + refs + `owned`), pipeline entry (path, name, inputs, valid, validation errors), api error, node log, node context entry, the rerun body, stream frames (snapshot, event with its sequence number, run-list change, end), and the Review Buddy's shapes (fix, fix draft and patch, the fix list as markdown, buddy context, conversation entry, buddy view, its bodies and its stream frames), and speech (its status, a transcription, the speak body and their limits). Every other shape is the engine's exported type, imported with `import type` and re-exported.
+ * @holds The wire contract shared by server and browser: the routes, and only the shapes that differ from engine types: run view (run + nodes in run order, each with its user-form label + refs + `owned`), pipeline entry (path, name, inputs, valid, validation errors), api error, node log, node context entry, the rerun body, stream frames (snapshot, event with its sequence number, run-list change, end), the one multiplexed stream (its topics, their key and its frames), and the Review Buddy's shapes (fix, fix draft and patch, the fix list as markdown, buddy context, conversation entry, buddy view, its bodies and its stream frames), and speech (its status, a transcription, the speak body and their limits). Every other shape is the engine's exported type, imported with `import type` and re-exported.
  * @invariant The only module browser code imports for types; it holds type-only imports from the engine and no runtime code from it.
  * @invariant A shape is added here only when the wire differs from the engine type.
  * @dependsOn run, step-run, refs, engine-event, validation-error, rerun-preview-result, run-request, extra-context, pipeline
@@ -50,6 +50,8 @@ export const routes = {
   validate: () => `${API_PREFIX}/validate`,
   runs: () => `${API_PREFIX}/runs`,
   runListEvents: () => `${API_PREFIX}/events`,
+  /** The one multiplexed stream a tab holds: every topic it follows on one connection. */
+  stream: (topics: readonly StreamTopic[]) => `${API_PREFIX}/stream?${topics.map(t => `${STREAM_TOPIC_PARAM}=${encodeURIComponent(JSON.stringify(t))}`).join('&')}`,
   run: (runId: string) => `${API_PREFIX}/runs/${encodeURIComponent(runId)}`,
   runPipeline: (runId: string) => `${routes.run(runId)}/pipeline`,
   runEvents: (runId: string) => `${routes.run(runId)}/events`,
@@ -203,6 +205,44 @@ export interface RunListFrame {
   readonly type: 'runs';
   readonly runs: readonly RunSummary[];
 }
+
+/**
+ * One topic of `GET stream`: the run list, one run (resumed after the `after` event when given,
+ * so a reconnect skips the snapshot), one PR's buddy, or one PR's dyffle page changes.
+ */
+export type StreamTopic =
+  | { readonly kind: 'runs' }
+  | { readonly kind: 'run'; readonly runId: string; readonly after?: number }
+  | { readonly kind: 'buddy'; readonly runId: string; readonly pr: string }
+  | { readonly kind: 'viewer'; readonly runId: string; readonly pr: string };
+
+/** The query parameter of `GET stream`, once per topic, each a JSON {@link StreamTopic}. */
+export const STREAM_TOPIC_PARAM = 't';
+/** The most topics one stream follows. */
+export const MAX_STREAM_TOPICS = 8;
+
+/** What names a topic in the frames: the same for the same subject, whatever its `after`. */
+export function streamTopicKey(topic: StreamTopic): string {
+  switch (topic.kind) {
+    case 'runs':
+      return 'runs';
+    case 'run':
+      return `run:${topic.runId}`;
+    case 'buddy':
+    case 'viewer':
+      return `${topic.kind}:${topic.runId}:${topic.pr}`;
+  }
+}
+
+/**
+ * The SSE frames of `GET stream`. `frame`: a topic's own frame, `event` being its SSE event name
+ * there (a {@link RunStreamFrame}, {@link RunListFrame} or {@link BuddyFrame} as `data`; for a
+ * viewer topic dyffle's live event, `status`, `views` or `review`, and its data). `closed`: the
+ * topic has nothing more to send (a run that ended) or doesn't exist (`missing`).
+ */
+export type StreamFrame =
+  | { readonly type: 'frame'; readonly topic: string; readonly event: string; readonly data: unknown }
+  | { readonly type: 'closed'; readonly topic: string; readonly missing: boolean };
 
 // ---- review (dyffle) --------------------------------------------------------------------------
 

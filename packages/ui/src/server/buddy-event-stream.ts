@@ -10,6 +10,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { API_PREFIX } from '../contract/ui-api-contract.js';
 import type { BuddyFrame } from '../contract/ui-api-contract.js';
 import { SseConnection } from './run-event-stream.js';
+import type { FrameSink } from './run-event-stream.js';
 import type { ReviewBuddy } from './buddy/review-buddy.js';
 
 const BUDDY_EVENTS = new RegExp(`^${API_PREFIX}/runs/([^/]+)/review/([^/]+)/buddy/events$`);
@@ -35,29 +36,43 @@ export class BuddyEventStream {
       response.end(JSON.stringify({ message: 'the run id or repo in the path is not valid URL encoding' }));
       return true;
     }
-    // Frames that arrive while the connection opens are held, then sent after the snapshot.
-    const held: BuddyFrame[] = [];
-    const live: { connection?: SseConnection } = {};
-    const followed = await this.buddy.subscribe(runId, repo, frame => {
-      if (live.connection === undefined) {
-        held.push(frame);
-      } else {
-        live.connection.send(frame.type, frame);
-      }
+    const followed = await this.follow(runId, repo, () => {
+      const open = new SseConnection(response, this.heartbeatMs, closed => this.connections.delete(closed));
+      this.connections.add(open);
+      return open;
     });
-    if (followed === undefined) {
+    if (!followed) {
       const text = JSON.stringify({ message: `no repo ${repo} in run ${runId}` });
       response.writeHead(404, { 'content-type': 'application/json; charset=utf-8' });
       response.end(text);
-      return true;
     }
-    const open = new SseConnection(response, this.heartbeatMs, closed => this.connections.delete(closed));
-    this.connections.add(open);
-    open.onClose(followed.stop);
-    open.send('snapshot', { type: 'snapshot', view: followed.view } satisfies BuddyFrame);
-    live.connection = open;
+    return true;
+  }
+
+  /**
+   * Sends one PR's buddy frames to the sink `open` makes once the PR is known: the snapshot, then
+   * every change; false (and no sink) when the run has no such PR.
+   */
+  public async follow(runId: string, pr: string, open: () => FrameSink): Promise<boolean> {
+    // Frames that arrive while the sink opens are held, then sent after the snapshot.
+    const held: BuddyFrame[] = [];
+    const live: { sink?: FrameSink } = {};
+    const followed = await this.buddy.subscribe(runId, pr, frame => {
+      if (live.sink === undefined) {
+        held.push(frame);
+      } else {
+        live.sink.send(frame.type, frame);
+      }
+    });
+    if (followed === undefined) {
+      return false;
+    }
+    const sink = open();
+    sink.onClose(followed.stop);
+    sink.send('snapshot', { type: 'snapshot', view: followed.view } satisfies BuddyFrame);
+    live.sink = sink;
     for (const frame of held) {
-      open.send(frame.type, frame);
+      sink.send(frame.type, frame);
     }
     return true;
   }

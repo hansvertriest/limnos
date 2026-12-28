@@ -1,9 +1,9 @@
-import { useCallback, useEffect, useState } from 'preact/hooks';
+import { useCallback, useEffect, useRef, useState } from 'preact/hooks';
 import type { PrSummary } from '../../contract/ui-api-contract';
 import { displayNode, displayRun } from '../presentation/node-presentation';
 import { checksView, noChangesReason, plural, prCounts, prName, prState } from '../presentation/review-presentation';
 import type { Route } from '../router/ui-router';
-import { api, buddy, review, router, runView } from '../services';
+import { api, buddy, review, router, runView, viewerBridge } from '../services';
 import { rerunGate } from '../state/fix-rerun';
 import { neighbours, prGroups, selectedPr } from '../state/review-reducer';
 import type { ReviewState } from '../state/review-state';
@@ -220,6 +220,13 @@ function PrPicker({ state, view }: { readonly state: ReviewState; readonly view:
   );
 }
 
+/** dyffle's page in its sandbox, fed its PR's live events over the tab's one stream. */
+function ViewerFrame({ runId, pr, title, src }: { readonly runId: string; readonly pr: string; readonly title: string; readonly src: string }) {
+  const frame = useRef<HTMLIFrameElement>(null);
+  useEffect(() => viewerBridge.attach(runId, pr, () => frame.current?.contentWindow ?? null), [runId, pr]);
+  return <iframe ref={frame} class="rvf" title={title} sandbox="allow-scripts allow-forms" src={src} />;
+}
+
 /** dyffle's page for the PR shown, in a sandboxed frame: the diff view by default, or the classic map. */
 function PrFrame({ state, view }: { readonly state: ReviewState; readonly view: View }) {
   const pr = selectedPr(state);
@@ -246,11 +253,11 @@ function PrFrame({ state, view }: { readonly state: ReviewState; readonly view: 
         : pr.viewer === undefined
           ? <Empty title="No dyffle view">The server has no dyffle page for this PR.</Empty>
           : (
-            <iframe
+            <ViewerFrame
               key={`${pr.id}:${view}`}
-              class="rvf"
+              runId={state.runId}
+              pr={pr.id}
               title={`dyffle ${view === 'diff' ? 'diff view' : 'map'} of ${pr.repo} · ${prName(pr, total)}`}
-              sandbox="allow-scripts allow-forms"
               src={view === 'diff' ? pr.viewer.diff : pr.viewer.classic}
             />
           )}

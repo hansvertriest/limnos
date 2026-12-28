@@ -1,6 +1,6 @@
 // The UI server against the real engine on a throwaway project, over real HTTP on an ephemeral
 // port. Steps run through a gated stub executor: no shell commands, no Agent SDK.
-import { request as httpRequest } from 'node:http';
+import { Agent, request as httpRequest } from 'node:http';
 import { existsSync } from 'node:fs';
 import { readdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -8,7 +8,7 @@ import { createEngine } from '@limnos/engine';
 import type { EngineConfig } from '@limnos/engine';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { routes } from '../contract/ui-api-contract.js';
-import type { ApiError, BuddyFrame, BuddyView, FixesMarkdown, RunFixes, NodeLog, PipelineEntry, PrReview, RunListFrame, RunReview, RunStreamFrame, RunView, SpeechStatus, StartedRun } from '../contract/ui-api-contract.js';
+import type { ApiError, BuddyFrame, BuddyView, FixesMarkdown, RunFixes, NodeLog, PipelineEntry, PrReview, RunListFrame, RunReview, RunStreamFrame, RunView, SpeechStatus, StartedRun, StreamFrame, StreamTopic } from '../contract/ui-api-contract.js';
 import { FakeBuddyAgent, says } from '../testing/fake-buddy-agent.js';
 import { GatedExecutor, SseReader, testProject } from '../testing/ui-test-kit.js';
 import type { TestProject } from '../testing/ui-test-kit.js';
@@ -287,6 +287,56 @@ describe('the UI server', () => {
       }
     }
     reader.close();
+  });
+
+  it('multiplexes every topic of a tab on one stream: three review tabs and an API call fit in six connections', async () => {
+    const runId = await startDemo();
+    await settle(runId);
+    buddyAgent.then(says('Hi.'), says('Hi.'), says('Hi.'));
+    const topics: StreamTopic[] = [{ kind: 'runs' }, { kind: 'run', runId }, { kind: 'buddy', runId, pr: 'a' }, { kind: 'viewer', runId, pr: 'a' }];
+    // A browser's limit: six sockets to the host, kept by streams for as long as they are open.
+    const agent = new Agent({ keepAlive: true, maxSockets: 6 });
+    const tabs = await Promise.all([0, 1, 2].map(() => SseReader.openWith(agent, server.port, routes.stream(topics))));
+    for (const { status, reader: tab } of tabs) {
+      expect(status).toBe(200);
+      const seen = new Set<string>();
+      while (!['runs', `run:${runId}`, `buddy:${runId}:a`, `viewer:${runId}:a`].every(key => seen.has(key))) {
+        const frame = await tab.next();
+        expect(frame).toBeDefined();
+        seen.add((frame?.data as StreamFrame).topic);
+      }
+    }
+    const started = Date.now();
+    const answer = await new Promise<number>((resolve, reject) => {
+      httpRequest({ host: '127.0.0.1', port: server.port, path: routes.runs(), agent }, response => {
+        response.resume();
+        resolve(response.statusCode ?? 0);
+      }).on('error', reject).end();
+    });
+    expect(answer).toBe(200);
+    expect(Date.now() - started).toBeLessThan(2000);
+    for (const { reader: tab } of tabs) {
+      tab.close();
+    }
+    agent.destroy();
+  });
+
+  it('ends a finished run\'s topic with closed, reports an unknown topic as missing, and refuses a bad topic list', async () => {
+    const runId = await startDemo();
+    await settle(runId);
+    const { reader } = await SseReader.open(`${base}${routes.stream([{ kind: 'run', runId }, { kind: 'run', runId: 'no-such-run' }])}`);
+    const frames: StreamFrame[] = [];
+    while (!frames.some(frame => frame.type === 'closed' && frame.topic === `run:${runId}`) || !frames.some(frame => frame.type === 'closed' && frame.missing)) {
+      const frame = await reader.next();
+      expect(frame).toBeDefined();
+      frames.push(frame?.data as StreamFrame);
+    }
+    expect(frames.find(frame => frame.type === 'closed' && frame.missing)).toEqual({ type: 'closed', topic: 'run:no-such-run', missing: true });
+    expect(frames.some(frame => frame.type === 'frame' && frame.topic === `run:${runId}` && frame.event === 'snapshot')).toBe(true);
+    reader.close();
+    expect((await fetch(`${base}/api/stream`)).status).toBe(400);
+    expect((await fetch(`${base}/api/stream?t=nope`)).status).toBe(400);
+    expect((await fetch(`${base}${routes.stream(Array.from({ length: 9 }, () => ({ kind: 'runs' as const })))}`)).status).toBe(400);
   });
 
   it('answers the PR review of a run and of one repo, 404 for an unknown run or repo', async () => {

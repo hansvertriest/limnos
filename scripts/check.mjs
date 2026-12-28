@@ -721,8 +721,9 @@ async function shoot(url, list) {
           page.on('pageerror', error => found.push(`page error: ${error.message}`));
           page.on('requestfailed', request => {
             const reason = request.failure()?.errorText ?? '';
-            // An open event stream is aborted when the page closes; that is not a failure.
-            if (!(reason.includes('ERR_ABORTED') && request.url().includes('/events'))) {
+            // An open event stream is aborted when the page closes, and the tab's one stream
+            // (`/api/stream`) is closed on purpose whenever its topics change: not failures.
+            if (!(reason.includes('ERR_ABORTED') && /\/events|\/api\/stream\?/.test(request.url()))) {
               found.push(`request failed: ${request.method()} ${request.url()} ${reason}`);
             }
           });

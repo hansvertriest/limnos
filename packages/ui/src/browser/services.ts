@@ -8,6 +8,7 @@ import { BuddyStore } from './state/buddy-store';
 import { FixNoteHandoff } from './state/fix-rerun';
 import { ReviewStore } from './state/review-store';
 import { RunsListStore, RunViewStore } from './state/run-view-store';
+import { ViewerBridge } from './state/viewer-bridge';
 import { storedModePreference, VoiceStore } from './state/voice-store';
 import { Theme } from './ui/theme';
 import { browserEngines, SpeechPlayback } from './voice/speech-playback';
@@ -22,6 +23,8 @@ export const theme = new Theme();
 export const review = new ReviewStore(api);
 /** The Review Buddy of the PR shown. */
 export const buddy = new BuddyStore(api);
+/** The review frame's dyffle page: its live events come over the tab's one stream. */
+export const viewerBridge = new ViewerBridge(api, window);
 /** An edited fix list on its way from the Rerun with fixes panel to the full Reforge / Patch form. */
 export const fixNotes = new FixNoteHandoff();
 export { api };

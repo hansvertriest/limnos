@@ -1,6 +1,8 @@
 // Test helpers for the UI server: a throwaway project with a git repo, a gated stub executor
 // (no real commands or Agent SDK calls) and an SSE reader. Test code only.
 import { execFileSync } from 'node:child_process';
+import type { Agent } from 'node:http';
+import { request as httpRequest } from 'node:http';
 import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -109,7 +111,7 @@ export class SseReader {
   private readonly decoder = new TextDecoder();
   private done = false;
 
-  private constructor(private readonly reader: ReadableStreamDefaultReader<Uint8Array>, private readonly abort: AbortController) {}
+  private constructor(private readonly reader: { read(): Promise<{ done: boolean; value?: Uint8Array | undefined }> }, private readonly stop: () => void) {}
 
   public static async open(url: string, headers: Record<string, string> = {}): Promise<{ status: number; reader: SseReader }> {
     const abort = new AbortController();
@@ -117,7 +119,23 @@ export class SseReader {
     if (response.body === null) {
       throw new Error('no body');
     }
-    return { status: response.status, reader: new SseReader(response.body.getReader(), abort) };
+    return { status: response.status, reader: new SseReader(response.body.getReader(), () => abort.abort()) };
+  }
+
+  /** Over node:http with the given agent, so a test can cap the sockets as a browser does. */
+  public static openWith(agent: Agent, port: number, path: string): Promise<{ status: number; reader: SseReader }> {
+    return new Promise((resolve, reject) => {
+      const request = httpRequest({ host: '127.0.0.1', port, path, agent }, response => {
+        const chunks = response[Symbol.asyncIterator]() as AsyncIterator<Buffer>;
+        const read = async (): Promise<{ done: boolean; value: Uint8Array | undefined }> => {
+          const next = await chunks.next().catch(() => ({ done: true as const, value: undefined }));
+          return next.done === true ? { done: true, value: undefined } : { done: false, value: next.value };
+        };
+        resolve({ status: response.statusCode ?? 0, reader: new SseReader({ read }, () => request.destroy()) });
+      });
+      request.on('error', reject);
+      request.end();
+    });
   }
 
   /** The next frame (comments skipped), or undefined when the stream ended. */
@@ -161,7 +179,7 @@ export class SseReader {
   }
 
   public close(): void {
-    this.abort.abort();
+    this.stop();
   }
 }
 

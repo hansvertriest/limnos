@@ -3,7 +3,7 @@
  * @responsibility Start and stop the local UI: build one engine, serve the browser bundle and mount the API and event stream on one localhost port.
  * @hides A composition root (Node `http`, no framework). Hides sweeping what an earlier server left (dyffle trees of dead servers, old temp checkouts) at start, building the engine from the config the CLI hands over, binding to 127.0.0.1 by default or to the opt-in `host` (e.g. 0.0.0.0 for the LAN, which also lets the guard accept the machine's LAN IPv4 addresses, hostname and `<hostname>.local`), port choice and fallback to the next free port, opening the browser, serving the prebuilt static bundle with no CDN, the localhost guard in front of every request (speech routes included) except dyffle's pages, which the review viewer guards with its token and the Host check, building the speech adapters from the speech settings it is given, and shutdown: close() cancels the runs this server owns through live-run-registry, waits for them to end, stops the Review Buddy's turns (its checkouts under `.limnos/review-checkouts` stay, for resume), stops the dyffle worker and removes this server's dyffle trees, then closes the streams and the server.
  * @interface startUiServer({ config, host?, port?, open?, staticDir?, pollMs?, heartbeatMs?, speech? }) → { url, port, lanUrls?, close() }. Called by the CLI's `ui` command.
- * @dependsOn engine-api, ui-http-api, run-event-stream, live-run-registry, pr-review, review-viewer, review-comments, review-buddy, buddy-agent, buddy-log-store, buddy-event-stream, speech-adapters, speech-http-api, speech-settings
+ * @dependsOn engine-api, ui-http-api, run-event-stream, live-run-registry, pr-review, review-viewer, review-comments, review-buddy, buddy-agent, buddy-log-store, buddy-event-stream, event-mux, speech-adapters, speech-http-api, speech-settings
  * @rejected A dev server (Vite) or Express in production: a second toolchain and dependency tree for a single-user localhost tool that serves one bundle and a dozen routes.
  */
 import { spawn } from 'node:child_process';
@@ -21,6 +21,7 @@ import { FileBuddyLogStore, REVIEWS_DIR } from './buddy/buddy-log-store.js';
 import { HeadCheckouts, REVIEW_CHECKOUTS_DIR } from './buddy/code-checkouts.js';
 import { ReviewBuddy } from './buddy/review-buddy.js';
 import { LiveRunRegistry } from './live-run-registry.js';
+import { EventMux } from './event-mux.js';
 import { RunEventStream } from './run-event-stream.js';
 import { RunViewReader } from './run-view-reader.js';
 import { AnalysisJobs } from './review/analysis-jobs.js';
@@ -112,6 +113,7 @@ export async function startUiServer(options: UiServerOptions): Promise<UiServer>
   const api = new UiHttpApi(engine, registry, views, new UploadStager(options.config.projectRoot), reviews, buddy, viewer);
   const streams = new RunEventStream(engine, registry, views, { pollMs: options.pollMs ?? 2000, heartbeatMs });
   const buddyStreams = new BuddyEventStream(buddy, heartbeatMs);
+  const mux = new EventMux(streams, buddyStreams, viewer, heartbeatMs);
   const speech = new SpeechHttpApi(options.transcriber ?? transcriberFor(options.speech), options.synthesizer ?? synthesizerFor(options.speech));
   const files = new StaticFiles(options.staticDir ?? fileURLToPath(new URL('../../static', import.meta.url)));
 
@@ -136,7 +138,7 @@ export async function startUiServer(options: UiServerOptions): Promise<UiServer>
       sendJson(response, 403, { message: 'requests must come from the Limnos UI itself' });
       return;
     }
-    if (await streams.handle(request, response, url) || await buddyStreams.handle(request, response, url) || await speech.handle(request, response, url) || await api.handle(request, response, url)) {
+    if (await mux.handle(request, response, url) || await streams.handle(request, response, url) || await buddyStreams.handle(request, response, url) || await speech.handle(request, response, url) || await api.handle(request, response, url)) {
       return;
     }
     await files.serve(url.pathname, response);
@@ -162,6 +164,7 @@ export async function startUiServer(options: UiServerOptions): Promise<UiServer>
         stopComments();
         await buddy.close();
         await jobs.close();
+        mux.closeAll();
         streams.closeAll();
         buddyStreams.closeAll();
         viewer.closeAll();

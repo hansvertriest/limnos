@@ -243,6 +243,37 @@ service failed is logged on the server, not sent to the browser. When the browse
 Each frame's SSE `event` is its `type`, and its `data` the JSON frame. A `: ping` comment keeps an
 idle stream open.
 
+### `GET /api/stream`
+
+The browser holds **one** stream per tab and follows every topic on it: a browser opens at most six
+HTTP/1.1 connections to a host and every open stream holds one, so a stream per topic (run list,
+run, buddy, dyffle page) ran out of connections with two or three tabs and stalled every API call.
+
+Each topic is a `t` query parameter holding a JSON topic, 1 to 8 of them:
+
+| topic | follows | frames (`event` / `data`) as on |
+| --- | --- | --- |
+| `{"kind":"runs"}` | the run list | `GET /api/events` |
+| `{"kind":"run","runId":"…","after":12}` | one run; with `after`, only the events after that `seq` (a reconnect needs no snapshot) | `GET /api/runs/:id/events` |
+| `{"kind":"buddy","runId":"…","pr":"app:2"}` | a PR's Review Buddy | `GET /api/runs/:id/review/:pr/buddy/events` |
+| `{"kind":"viewer","runId":"…","pr":"app:2"}` | what changes for the PR's dyffle page: `status` (checks indexing), `views` (a new head), `review` (a saved review) | the page's own `events` |
+
+A topic's key is `runs`, `run:<runId>` or `<kind>:<runId>:<pr>`. The stream sends two SSE events:
+
+- `frame` `{ type: 'frame', topic: <key>, event, data }`: one frame of that topic, `event` being
+  its SSE event name on the single-topic stream;
+- `closed` `{ type: 'closed', topic: <key>, missing }`: the topic has nothing more to send (a run
+  that ended, after its `end` frame), or, with `missing: true`, it doesn't exist (an unknown run or
+  PR). The stream stays open for the other topics.
+
+There are no SSE ids: to change its topics, or after the stream dropped, the client opens a new
+stream with the topics as they are then (a run with `after` set to the last `seq` it got), and
+closes the old one. A request with no topics, more than 8, or one that isn't a topic answers
+`400`.
+
+The single-topic streams below stay for other clients. dyffle's page in the review frame doesn't
+open its own `events` stream: the UI hands it the `viewer` topic's frames by `postMessage`.
+
 ### `GET /api/runs/:id/events`
 
 For a run **this server owns** (started from the UI):

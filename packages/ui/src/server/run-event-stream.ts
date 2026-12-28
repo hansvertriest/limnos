@@ -28,8 +28,17 @@ const RUN_EVENTS = new RegExp(`^${API_PREFIX}/runs/([^/]+)/events$`);
 const LIST_EVENTS = `${API_PREFIX}/events`;
 const ENDING: ReadonlySet<EngineEvent['type']> = new Set(['RunFinished', 'RunFailed']);
 
+/** Where a stream's frames go: an SSE connection of its own, or one topic of the multiplexed stream. */
+export interface FrameSink {
+  readonly isClosed: boolean;
+  onClose(cleanup: () => void): void;
+  send(event: string, data: unknown, id?: number): void;
+  /** Nothing more to send. */
+  close(): void;
+}
+
 /** One open SSE connection: frames, heartbeats and its cleanup. */
-export class SseConnection {
+export class SseConnection implements FrameSink {
   private readonly cleanups: (() => void)[] = [];
   private closed = false;
 
@@ -97,7 +106,7 @@ export class RunEventStream {
       return false;
     }
     if (url.pathname === LIST_EVENTS) {
-      await this.runList(this.open(response));
+      await this.followRunList(this.open(response));
       return true;
     }
     const match = RUN_EVENTS.exec(url.pathname);
@@ -113,12 +122,24 @@ export class RunEventStream {
       return true;
     }
     const lastEventId = Number(request.headers['last-event-id']);
-    const resumeAfter = Number.isInteger(lastEventId) && lastEventId >= 0 ? lastEventId : undefined;
-    const handle = this.registry.handle(runId);
-    if (handle !== undefined) {
-      this.followLive(this.open(response), runId, resumeAfter);
+    await this.followRun(this.open(response), runId, lastEventId, view);
+    return true;
+  }
+
+  /**
+   * Sends a run's frames to `sink` (snapshot, events, end), resuming after event `after` when it
+   * is a sequence number; false when there is no such run.
+   */
+  public async followRun(sink: FrameSink, runId: string, after?: number, known?: RunView): Promise<boolean> {
+    const view = known ?? await this.views.read(runId);
+    if (view === undefined) {
+      return false;
+    }
+    const resumeAfter = after !== undefined && Number.isInteger(after) && after >= 0 ? after : undefined;
+    if (this.registry.handle(runId) !== undefined) {
+      this.followLive(sink, runId, resumeAfter);
     } else {
-      this.poll(this.open(response), runId, view);
+      this.poll(sink, runId, view);
     }
     return true;
   }
@@ -141,7 +162,7 @@ export class RunEventStream {
    * with the last event it covers as its id, then each later event. On resume, events after
    * Last-Event-ID only.
    */
-  private followLive(connection: SseConnection, runId: string, resumeAfter: number | undefined): void {
+  private followLive(connection: FrameSink, runId: string, resumeAfter: number | undefined): void {
     const handle = this.registry.handle(runId);
     if (handle === undefined) {
       return;
@@ -190,7 +211,7 @@ export class RunEventStream {
   }
 
   /** A run another process (or nobody) runs: snapshots when it changes, until it has ended. */
-  private poll(connection: SseConnection, runId: string, first: RunView): void {
+  private poll(connection: FrameSink, runId: string, first: RunView): void {
     let last = '';
     const sendIfChanged = (view: RunView): boolean => {
       const signature = JSON.stringify(view);
@@ -219,7 +240,7 @@ export class RunEventStream {
   }
 
   /** The run list: sent first, then whenever a run of this engine starts or ends, and when polling sees a change. */
-  private async runList(connection: SseConnection): Promise<void> {
+  public async followRunList(connection: FrameSink): Promise<void> {
     let last = '';
     const refresh = async (): Promise<void> => {
       const runs = await this.engine.listRuns();

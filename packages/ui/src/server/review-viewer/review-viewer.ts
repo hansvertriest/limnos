@@ -30,6 +30,32 @@ const FONT_LINKS = /<link\b[^>]*fonts\.g[^>]*>\s*/g;
 /** Where the classic map, served as dyffle watch, opens on its Changes list. */
 const CHANGES_LIST_START = "useIndex(data, w ? { type: 'changes' } : undefined)";
 const HIDE_CHANGES_BUTTON = '<style>#changesBtn{display:none!important}</style>';
+/**
+ * Put first in each page: in limnos's frame, the page's `new EventSource('events')` listens to
+ * the parent instead, which forwards the PR's events from the one stream its tab holds (a browser
+ * gives a host six connections, and each open stream holds one). The parent posts
+ * `{ limnosViewer: 1, event, data }`; the page says `{ limnosViewer: 1, ready: true }` once it
+ * listens. Opened outside a frame, the page keeps its own stream.
+ */
+const PARENT_EVENTS = `<script>(() => {
+  if (window.parent === window) return;
+  const Native = window.EventSource;
+  class ParentEvents {
+    constructor() {
+      this.listeners = {};
+      window.addEventListener('message', e => {
+        const m = e.data;
+        if (e.source !== window.parent || m === null || typeof m !== 'object' || m.limnosViewer !== 1 || typeof m.event !== 'string') return;
+        for (const f of this.listeners[m.event] || []) f({ type: m.event, data: JSON.stringify(m.data ?? null) });
+      });
+      window.parent.postMessage({ limnosViewer: 1, ready: true }, '*');
+    }
+    addEventListener(type, f) { (this.listeners[type] = this.listeners[type] || []).push(f); }
+    removeEventListener(type, f) { this.listeners[type] = (this.listeners[type] || []).filter(g => g !== f); }
+    close() { this.listeners = {}; }
+  }
+  window.EventSource = function (url, options) { return url === 'events' ? new ParentEvents() : new Native(url, options); };
+})();</script>`;
 const PAGE_DIRS: Readonly<Record<ViewerPage, string>> = { classic: 'viewer', diff: 'diffview' };
 
 /** Whether a Host header is one this server answers to (the API's guard decides). */
@@ -41,6 +67,12 @@ export interface ReviewViewerOptions {
   readonly heartbeatMs?: number;
   /** The secret in the path; random per server by default. */
   readonly token?: string;
+}
+
+/** Where a PR's live events go (an SSE response, or a topic of limnos's one stream). */
+export interface ViewerSink {
+  send(event: string, data: unknown): void;
+  onClose(cleanup: () => void): void;
 }
 
 /** The pages of dyffle for PRs (a Facade over the review service, the comments and the installed pages). */
@@ -204,23 +236,59 @@ export class ReviewViewer {
   }
 
   /**
-   * dyffle's live stream for one PR: `status` while its checks index, `views` when the page should
-   * reload (a new head, the checks ready), `review` when another page saved, and pings.
+   * dyffle's live stream for one PR, for a page opened outside limnos's frame (the framed page
+   * gets the same through the parent's one stream, see {@link follow}).
    */
   private async events(request: IncomingMessage, response: ServerResponse, runId: string, pr: string, key: string): Promise<void> {
-    const first = await this.reviews.viewerIndex(runId, pr);
-    if (first === undefined) {
+    const cleanups: (() => void)[] = [];
+    const sink: ViewerSink = {
+      send: (event, data) => {
+        response.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+      },
+      onClose: cleanup => {
+        cleanups.push(cleanup);
+      },
+    };
+    const followed = await this.followKey(runId, pr, key, sink, () => {
+      response.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', connection: 'keep-alive' });
+      response.write(': limnos\n\n');
+    });
+    if (!followed) {
       send(response, 404, 'text/plain; charset=utf-8', 'Not found');
       return;
     }
-    response.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', connection: 'keep-alive' });
-    response.write(': limnos\n\n');
-    const write = (event: string, data: unknown): void => {
-      response.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+    const heartbeat = setInterval(() => response.write(': ping\n\n'), this.heartbeatMs);
+    const close = (): void => {
+      clearInterval(heartbeat);
+      for (const cleanup of cleanups.splice(0)) {
+        cleanup();
+      }
+      this.open.delete(close);
+      response.end();
     };
+    this.open.add(close);
+    request.on('close', close);
+  }
+
+  /**
+   * dyffle's live events of one PR to `sink`: `status` while its checks index, `views` when the
+   * page should reload (a new head, the checks ready), `review` when a page saved; until the sink
+   * closes. False when the run has no such PR.
+   */
+  public async follow(runId: string, pr: string, sink: ViewerSink): Promise<boolean> {
+    const key = (await this.reviews.pr(runId, pr))?.key;
+    return key !== undefined && this.followKey(runId, pr, key, sink, () => undefined);
+  }
+
+  private async followKey(runId: string, pr: string, key: string, sink: ViewerSink, opened: () => void): Promise<boolean> {
+    const first = await this.reviews.viewerIndex(runId, pr);
+    if (first === undefined) {
+      return false;
+    }
+    opened();
     let version = first.version;
     let building = first.checks.status === 'indexing';
-    write('status', { building: building ? 'checks' : null });
+    sink.send('status', { building: building ? 'checks' : null });
     let polling = false;
     const poll = setInterval(() => {
       if (polling) {
@@ -234,31 +302,26 @@ export class ReviewViewer {
         const indexing = now.checks.status === 'indexing';
         if (indexing !== building) {
           building = indexing;
-          write('status', { building: indexing ? 'checks' : null });
+          sink.send('status', { building: indexing ? 'checks' : null });
         }
         if (now.version !== version) {
           version = now.version;
-          write('views', { changed: [PR_REVIEW_KEY] });
+          sink.send('views', { changed: [PR_REVIEW_KEY] });
         }
       }).catch(() => undefined).finally(() => {
         polling = false;
       });
     }, this.pollMs);
-    const heartbeat = setInterval(() => response.write(': ping\n\n'), this.heartbeatMs);
     const unsubscribe = this.comments.subscribe(saved => {
       if (saved.runId === runId && saved.pr === key) {
-        write('review', { key: saved.key, client: saved.client, comments: saved.comments });
+        sink.send('review', { key: saved.key, client: saved.client, comments: saved.comments });
       }
     });
-    const close = (): void => {
+    sink.onClose(() => {
       clearInterval(poll);
-      clearInterval(heartbeat);
       unsubscribe();
-      this.open.delete(close);
-      response.end();
-    };
-    this.open.add(close);
-    request.on('close', close);
+    });
+    return true;
   }
 
   private html(which: ViewerPage): string {
@@ -266,7 +329,7 @@ export class ReviewViewer {
     if (html === undefined) {
       const root = dirname(createRequire(import.meta.url).resolve('dyffle/package.json'));
       // The frame's policy allows no network: the web fonts go, and the page falls back on the system's.
-      html = readFileSync(join(root, PAGE_DIRS[which], 'index.html'), 'utf8').replace(FONT_LINKS, '');
+      html = readFileSync(join(root, PAGE_DIRS[which], 'index.html'), 'utf8').replace(FONT_LINKS, '').replace(/<head>/i, `<head>${PARENT_EVENTS}`);
       if (which === 'classic') {
         // A PR is one dyffle: the map opens on it, not on dyffle watch's list of branch, commits and uncommitted changes.
         html = html.replace(CHANGES_LIST_START, CHANGES_LIST_START.replace("w ? { type: 'changes' } : undefined", 'undefined')).replace('</head>', `${HIDE_CHANGES_BUTTON}</head>`);

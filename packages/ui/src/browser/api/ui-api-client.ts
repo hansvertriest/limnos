@@ -1,13 +1,14 @@
 /**
  * @mechanic ui-api-client
  * @responsibility Be the browser's only way to reach the server.
- * @hides A browser module. Hides URLs, fetch, JSON, multipart for extra-context files, turning 422 bodies into validation errors keyed by field, EventSource with reconnect, and the offline state (server unreachable) as one signal the shell shows.
- * @interface One typed method per route (listRuns, getRun, readOutput, cancel, …) returning ui-api-contract shapes; streamRun(id, onFrame), streamRuns(onFrame) and streamBuddy(id, repo, onFrame) → unsubscribe; the `online` signal.
+ * @hides A browser module. Hides URLs, fetch, JSON, multipart for extra-context files, turning 422 bodies into validation errors keyed by field, one multiplexed EventSource per tab for every stream (stream-mux.ts) with reconnect, and the offline state (server unreachable) as one signal the shell shows.
+ * @interface One typed method per route (listRuns, getRun, readOutput, cancel, …) returning ui-api-contract shapes; streamRun(id, onFrame), streamRuns(onFrame), streamBuddy(id, repo, onFrame) and streamViewer(id, pr, onEvent) → unsubscribe; the `online` signal.
  * @dependsOn ui-api-contract
  * @rejected Screens calling fetch themselves: URLs and error handling get copied into every screen and drift from the server.
  */
 import { signal } from '@preact/signals';
 import type { ReadonlySignal } from '@preact/signals';
+import { StreamMux } from './stream-mux';
 import { RERUN_FILES_FIELD, RERUN_REQUEST_FIELD, routes } from '../../contract/ui-api-contract';
 import type { ApiError, BuddyContext, BuddyFrame, BuddyView, CancelBody, CancelResult, ExtraContextItem, FixesMarkdown, FixPatch, LogStream, NodeContextEntry, NodeLog, NodeOutput, PipelineEntry, RerunBody, RerunPreview, RunFixes, RunListFrame, RunPipeline, RunReview, RunStreamFrame, RunSummary, RunView, SpeechStatus, StartedRun, StartRunBody, TranscriptEntry, TranscriptionResult, ValidationError } from '../../contract/ui-api-contract';
 
@@ -74,6 +75,9 @@ const RETRY_MAX_MS = 15000;
  */
 export class UiApiClient {
   private readonly onlineState = signal(true);
+  private readonly mux = new StreamMux(url => new EventSource(url), up => {
+    this.onlineState.value = up;
+  }, { retryMinMs: RETRY_MIN_MS, retryMaxMs: RETRY_MAX_MS });
 
   public get online(): ReadonlySignal<boolean> {
     return this.onlineState;
@@ -173,9 +177,27 @@ export class UiApiClient {
 
   /** Follows a PR's buddy: a snapshot, then every change; a reconnect starts with a fresh snapshot. */
   public streamBuddy(runId: string, repo: string, onFrame: (frame: BuddyFrame) => void): Unsubscribe {
-    return this.stream(routes.buddyEvents(runId, repo), ['snapshot', 'entry', 'delta', 'status', 'fixes', 'comments'], frame => {
-      onFrame(frame as BuddyFrame);
-      return false;
+    return this.mux.subscribe({
+      topic: () => ({ kind: 'buddy', runId, pr: repo }),
+      onFrame: (_event, data) => {
+        onFrame(data as BuddyFrame);
+        return false;
+      },
+    });
+  }
+
+  /**
+   * Follows what changes for a PR's dyffle page (its live events: `status`, `views`, `review`),
+   * for the frame that shows it; `open` again after the stream dropped and came back.
+   */
+  public streamViewer(runId: string, pr: string, onEvent: (event: string, data: unknown) => void): Unsubscribe {
+    return this.mux.subscribe({
+      topic: () => ({ kind: 'viewer', runId, pr }),
+      onFrame: (event, data) => {
+        onEvent(event, data);
+        return false;
+      },
+      onReconnect: () => onEvent('open', null),
     });
   }
 
@@ -223,69 +245,35 @@ export class UiApiClient {
   }
 
   /**
-   * Follows a run: a snapshot, then its events. EventSource resumes with `Last-Event-ID` on a
-   * dropped connection; when the server refused or went away, a new stream starts (with a fresh
-   * snapshot) after a growing pause. The stream closes itself after `end`.
+   * Follows a run: a snapshot, then its events. A reconnect resumes after the last event it got
+   * (no snapshot); a run the server doesn't follow live sends fresh snapshots. Done after `end`.
    */
   public streamRun(runId: string, onFrame: (frame: RunStreamFrame) => void): Unsubscribe {
-    return this.stream(routes.runEvents(runId), ['snapshot', 'event', 'end'], frame => {
-      onFrame(frame as RunStreamFrame);
-      return (frame as RunStreamFrame).type === 'end';
+    let after: number | undefined;
+    return this.mux.subscribe({
+      topic: () => ({ kind: 'run', runId, ...after !== undefined ? { after } : {} }),
+      onFrame: (_event, data) => {
+        const frame = data as RunStreamFrame;
+        if (frame.type === 'snapshot') {
+          after = frame.seq;
+        } else if (frame.type === 'event') {
+          after = frame.event.seq;
+        }
+        onFrame(frame);
+        return frame.type === 'end';
+      },
     });
   }
 
   /** Follows the run list: the whole list first, then again whenever it changes. */
   public streamRuns(onFrame: (frame: RunListFrame) => void): Unsubscribe {
-    return this.stream(routes.runListEvents(), ['runs'], frame => {
-      onFrame(frame as RunListFrame);
-      return false;
+    return this.mux.subscribe({
+      topic: () => ({ kind: 'runs' }),
+      onFrame: (_event, data) => {
+        onFrame(data as RunListFrame);
+        return false;
+      },
     });
-  }
-
-  /** Opens an SSE stream; `onFrame` answers true when the stream is done. */
-  private stream(url: string, types: readonly string[], onFrame: (frame: unknown) => boolean): Unsubscribe {
-    let source: EventSource | undefined;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    let pause = RETRY_MIN_MS;
-    let stopped = false;
-    const stop = (): void => {
-      stopped = true;
-      source?.close();
-      if (timer !== undefined) {
-        clearTimeout(timer);
-      }
-    };
-    const open = (): void => {
-      if (stopped) {
-        return;
-      }
-      const current = new EventSource(url);
-      source = current;
-      current.addEventListener('open', () => {
-        pause = RETRY_MIN_MS;
-        this.onlineState.value = true;
-      });
-      current.addEventListener('error', () => {
-        if (current.readyState === EventSource.CLOSED) {
-          this.onlineState.value = false;
-          timer = setTimeout(open, pause);
-          pause = Math.min(pause * 2, RETRY_MAX_MS);
-        } else if (current.readyState === EventSource.CONNECTING) {
-          this.onlineState.value = false;
-        }
-      });
-      for (const type of types) {
-        current.addEventListener(type, message => {
-          this.onlineState.value = true;
-          const data = JSON.parse((message as MessageEvent<string>).data) as unknown;
-          if (onFrame(data)) {
-            stop();
-          }
-        });
-      }
-    };
-    open();
-    return stop;
   }
 
   private async json<T>(method: 'GET' | 'POST' | 'PATCH' | 'DELETE', url: string, body?: unknown, files: readonly File[] = []): Promise<T> {
