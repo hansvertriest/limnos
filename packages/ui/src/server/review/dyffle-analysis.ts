@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, lstatSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { buildBaseIndex, buildOverlay, merge } from 'dyffle';
@@ -16,6 +16,8 @@ export interface AnalysisRequest {
   readonly base: string;
   readonly head: string;
   readonly cacheDir: string;
+  /** Where the temp worktrees go (`<project>/.limnos/review-trees`); the system temp folder without one. */
+  readonly workDir?: string;
 }
 
 export type ProgressListener = (progress: ReviewProgress) => void;
@@ -80,7 +82,10 @@ function progressLog(phase: 'base' | 'change', onProgress: ProgressListener): (m
 
 /** Runs `work` on a detached temp worktree at `commit`, removed afterwards whatever happens. */
 function inWorktree(request: AnalysisRequest, commit: string, work: (root: string) => Index): Index {
-  const parent = mkdtempSync(join(tmpdir(), 'limnos-review-'));
+  const workDir = request.workDir ?? tmpdir();
+  mkdirSync(workDir, { recursive: true });
+  // The pid in the name tells a later server whose trees these are (see sweepTrees).
+  const parent = mkdtempSync(join(workDir, `limnos-review-${process.pid}-`));
   const root = join(parent, 'tree');
   try {
     git(request.repoDir, ['worktree', 'add', '--detach', '--quiet', root, commit]);
@@ -122,4 +127,32 @@ function git(cwd: string, args: readonly string[]): string {
   delete env['GIT_DIR'];
   delete env['GIT_WORK_TREE'];
   return execFileSync('git', args, { cwd, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'], env });
+}
+
+/**
+ * Removes the temp trees in `workDir` that no running process owns: left by a server that was killed
+ * or a worker that was stopped mid-analysis. `alive` is a seam for tests.
+ */
+export function sweepTrees(workDir: string, alive: (pid: number) => boolean = isAlive, mine?: number): void {
+  let names: string[];
+  try {
+    names = readdirSync(workDir);
+  } catch {
+    return;
+  }
+  for (const name of names) {
+    const pid = Number(/^limnos-review-(\d+)-/.exec(name)?.[1]);
+    if (Number.isInteger(pid) && (pid === mine || !alive(pid))) {
+      rmSync(join(workDir, name), { recursive: true, force: true });
+    }
+  }
+}
+
+function isAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'EPERM';
+  }
 }

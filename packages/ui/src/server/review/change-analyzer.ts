@@ -9,6 +9,8 @@ import type { AnalysisRequest, ProgressListener } from './dyffle-analysis.js';
 /** Runs a dyffle analysis of a PR (Strategy: in a worker thread, or inline). */
 export interface ChangeAnalyzer {
   analyze(request: AnalysisRequest, onProgress: ProgressListener): Promise<Index>;
+  /** Stops what runs (the worker threads); an analysis it stops fails. */
+  close?(): Promise<void>;
 }
 
 /** What the worker posts back. */
@@ -22,9 +24,18 @@ const WORKER_URL = new URL('./dyffle-worker.js', import.meta.url);
 
 /** Each analysis in a fresh worker thread, so the server's event loop never blocks on indexing. */
 export class WorkerChangeAnalyzer implements ChangeAnalyzer {
+  private readonly workers = new Set<Worker>();
+
+  public async close(): Promise<void> {
+    const all = [...this.workers];
+    this.workers.clear();
+    await Promise.all(all.map(worker => worker.terminate()));
+  }
+
   public analyze(request: AnalysisRequest, onProgress: ProgressListener): Promise<Index> {
     return new Promise((resolve, reject) => {
       const worker = new Worker(WORKER_URL, { workerData: request });
+      this.workers.add(worker);
       let settled = false;
       worker.on('message', (message: WorkerMessage) => {
         if (message.type === 'progress') {
@@ -43,6 +54,7 @@ export class WorkerChangeAnalyzer implements ChangeAnalyzer {
         reject(error instanceof Error ? error : new Error(String(error)));
       });
       worker.on('exit', code => {
+        this.workers.delete(worker);
         if (!settled) {
           reject(new Error(`the dyffle worker stopped (exit code ${code})`));
         }

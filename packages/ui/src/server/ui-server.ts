@@ -1,7 +1,7 @@
 /**
  * @mechanic ui-server
  * @responsibility Start and stop the local UI: build one engine, serve the browser bundle and mount the API and event stream on one localhost port.
- * @hides A composition root (Node `http`, no framework). Hides building the engine from the config the CLI hands over, binding to 127.0.0.1 by default or to the opt-in `host` (e.g. 0.0.0.0 for the LAN, which also lets the guard accept the machine's LAN IPv4 addresses, hostname and `<hostname>.local`), port choice and fallback to the next free port, opening the browser, serving the prebuilt static bundle with no CDN, the localhost guard in front of every request (speech routes included), building the speech adapters from the speech settings it is given, and shutdown: close() cancels the runs this server owns through live-run-registry, waits for them to end, stops the Review Buddy's turns and removes its checkouts, then closes the streams and the server.
+ * @hides A composition root (Node `http`, no framework). Hides sweeping what an earlier server left (dyffle trees of dead servers, old temp checkouts) at start, building the engine from the config the CLI hands over, binding to 127.0.0.1 by default or to the opt-in `host` (e.g. 0.0.0.0 for the LAN, which also lets the guard accept the machine's LAN IPv4 addresses, hostname and `<hostname>.local`), port choice and fallback to the next free port, opening the browser, serving the prebuilt static bundle with no CDN, the localhost guard in front of every request (speech routes included), building the speech adapters from the speech settings it is given, and shutdown: close() cancels the runs this server owns through live-run-registry, waits for them to end, stops the Review Buddy's turns (its checkouts under `.limnos/review-checkouts` stay, for resume), stops the dyffle worker and removes this server's dyffle trees, then closes the streams and the server.
  * @interface startUiServer({ config, host?, port?, open?, staticDir?, pollMs?, heartbeatMs?, speech? }) → { url, port, lanUrls?, close() }. Called by the CLI's `ui` command.
  * @dependsOn engine-api, ui-http-api, run-event-stream, live-run-registry, pr-review, review-buddy, buddy-agent, buddy-log-store, buddy-event-stream, speech-adapters, speech-http-api, speech-settings
  * @rejected A dev server (Vite) or Express in production: a second toolchain and dependency tree for a single-user localhost tool that serves one bundle and a dozen routes.
@@ -18,15 +18,16 @@ import { SdkBuddyAgent } from './buddy/buddy-agent.js';
 import type { BuddyAgent } from './buddy/buddy-agent.js';
 import { BuddyEventStream } from './buddy-event-stream.js';
 import { FileBuddyLogStore, REVIEWS_DIR } from './buddy/buddy-log-store.js';
-import { HeadCheckouts } from './buddy/code-checkouts.js';
+import { HeadCheckouts, REVIEW_CHECKOUTS_DIR } from './buddy/code-checkouts.js';
 import { ReviewBuddy } from './buddy/review-buddy.js';
 import { LiveRunRegistry } from './live-run-registry.js';
 import { RunEventStream } from './run-event-stream.js';
 import { RunViewReader } from './run-view-reader.js';
 import { AnalysisJobs } from './review/analysis-jobs.js';
+import { sweepTrees } from './review/dyffle-analysis.js';
 import { defaultChangeAnalyzer } from './review/change-analyzer.js';
 import type { ChangeAnalyzer } from './review/change-analyzer.js';
-import { REVIEW_CACHE_DIR, ReviewCache } from './review/review-cache.js';
+import { REVIEW_CACHE_DIR, REVIEW_TREES_DIR, ReviewCache } from './review/review-cache.js';
 import { ReviewService } from './review/review-service.js';
 import { OpenAiTtsSynthesizer } from './speech/openai-tts-synthesizer.js';
 import { SpeechHttpApi } from './speech/speech-http-api.js';
@@ -80,7 +81,12 @@ export async function startUiServer(options: UiServerOptions): Promise<UiServer>
   const registry = new LiveRunRegistry();
   const views = new RunViewReader(engine, registry);
   const cache = new ReviewCache(join(options.config.projectRoot, REVIEW_CACHE_DIR));
-  const reviews = new ReviewService(engine, new AnalysisJobs(options.reviewAnalyzer ?? defaultChangeAnalyzer(), cache));
+  // What an earlier server left behind: dyffle trees of a killed server, the old temp checkouts.
+  const trees = join(options.config.projectRoot, REVIEW_TREES_DIR);
+  sweepTrees(trees);
+  await HeadCheckouts.sweepTemp();
+  const jobs = new AnalysisJobs(options.reviewAnalyzer ?? defaultChangeAnalyzer(), cache, Date.now, trees);
+  const reviews = new ReviewService(engine, jobs);
   const buddy = new ReviewBuddy(
     {
       review: (runId, repo) => reviews.review(runId, repo),
@@ -92,7 +98,7 @@ export async function startUiServer(options: UiServerOptions): Promise<UiServer>
     },
     options.buddyAgent ?? new SdkBuddyAgent(),
     new FileBuddyLogStore(join(options.config.projectRoot, REVIEWS_DIR)),
-    new HeadCheckouts(),
+    new HeadCheckouts(join(options.config.projectRoot, REVIEW_CHECKOUTS_DIR)),
   );
   const api = new UiHttpApi(engine, registry, views, new UploadStager(options.config.projectRoot), reviews, buddy);
   const heartbeatMs = options.heartbeatMs ?? 15000;
@@ -143,6 +149,7 @@ export async function startUiServer(options: UiServerOptions): Promise<UiServer>
       closing ??= (async () => {
         await registry.cancelAll();
         await buddy.close();
+        await jobs.close();
         streams.closeAll();
         buddyStreams.closeAll();
         await new Promise<void>(resolve => {

@@ -1,7 +1,7 @@
 /**
  * @mechanic review-buddy
  * @responsibility Run the Review Buddy of one PR (run + repo): its conversation and agreed fix list, one agent turn at a time, with every change streamed to whoever listens.
- * @hides A Facade over buddy sessions, the agent, the read-only code checkouts and the log store. Hides loading a session once and keeping it, the greeting turn, building each prompt (the PR digest on a session's first turn, then the user's selection, the fix list and what the user decided in the UI since the last turn), the fix tools (propose, log, finish, show a file's diff) and their rules, finishing a review the same way from the button and from the agent, the read-only checkout of the PR head, one turn at a time per PR, stopping a turn, saving after every change, and the buddy's wording (BuddyPrompts).
+ * @hides A Facade over buddy sessions, the agent, the read-only code checkouts and the log store. Hides loading a session once and keeping it, the greeting turn, building each prompt (the PR digest on a session's first turn, then the user's selection, the fix list and what the user decided in the UI since the last turn), the fix tools (propose, log, finish, show a file's diff) and their rules, finishing a review the same way from the button and from the agent, the read-only checkout of the PR head (at a stable path, so a session resumes after a restart), one turn at a time per PR, stopping a turn, saving after every change, and the buddy's wording (BuddyPrompts).
  * @interface view, start, send, stop, decide, finish, updateFix, removeFix, fixesMarkdown, runFixes (every PR's list of a run), subscribe (run id, repo, …) → buddy view | a result, or undefined for an unknown run or repo; idle(run, repo) waits for the running turn; close().
  * @dependsOn ui-api-contract, buddy-agent, buddy-log-store, review-fix-list
  * @rejected The buddy offering or starting a rerun: a rerun costs money and is the user's call in the UI, after the review.
@@ -182,7 +182,7 @@ export class ReviewBuddy {
     await (await this.sessions.get(key(runId, repo)))?.flushed();
   }
 
-  /** Stops every turn, waits for them, then removes the checkouts. */
+  /** Stops every turn and waits for them and the saves; the checkouts stay, so the next start resumes in them. */
   public async close(): Promise<void> {
     this.closed = true;
     for (const pending of this.sessions.values()) {

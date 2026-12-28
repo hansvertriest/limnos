@@ -136,6 +136,16 @@ be deleted). In it, `base-<sha>.json` is the base index of a commit (built once 
 shared by every run that starts there) and `change-<base>-<head>.json` the analysed PR. Both are
 keyed by commits, so they never go stale; deleting the folder only costs a rebuild.
 
+**Worktrees.** dyffle indexes each commit in a detached temp worktree under
+`<project>/.limnos/review-trees/limnos-review-<pid>-*`, removed when the analysis ends. The Review
+Buddy reads the PR head in a detached worktree at a stable path,
+`<project>/.limnos/review-checkouts/<repo>-<hash>/<head sha>`, so the Agent SDK can resume its session
+after a restart (it keys sessions by working directory); a checkout still at its commit is reused,
+and each source repo keeps its 3 most recently used heads. Closing the server stops the dyffle worker
+and removes this server's trees; the buddy's checkouts stay. Starting it removes the trees of
+servers that are no longer running, the `limnos-buddy-*` / `limnos-review-*` temp folders of older
+versions (once an hour old), and `git worktree prune`s a repo before its first checkout.
+
 **Shapes** (all in the contract):
 
 - `PrSummary`: `repo`, `base`, `baseSha`, `headBranch`, `headSha`, `partial`, `commits`, `files`,

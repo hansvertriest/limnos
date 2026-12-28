@@ -1,6 +1,7 @@
 import type { Index } from 'dyffle';
 import type { ReviewChecks } from '../../contract/ui-api-contract.js';
 import type { ChangeAnalyzer } from './change-analyzer.js';
+import { sweepTrees } from './dyffle-analysis.js';
 import type { AnalysisRequest } from './dyffle-analysis.js';
 import type { ReviewCache } from './review-cache.js';
 
@@ -34,7 +35,17 @@ export class AnalysisJobs {
     private readonly analyzer: ChangeAnalyzer,
     private readonly cache: ReviewCache,
     private readonly clock: () => number = Date.now,
+    /** Where dyffle's temp worktrees go; see {@link AnalysisRequest.workDir}. */
+    private readonly workDir?: string,
   ) {}
+
+  /** Stops the running analysis (its worker) and removes this server's temp trees. */
+  public async close(): Promise<void> {
+    await this.analyzer.close?.();
+    if (this.workDir !== undefined) {
+      sweepTrees(this.workDir, undefined, process.pid);
+    }
+  }
 
   /** The analysis state of a PR, starting it if needed. */
   public checks(request: Omit<AnalysisRequest, 'cacheDir'>): ReviewChecks {
@@ -72,7 +83,7 @@ export class AnalysisJobs {
   }
 
   private start(key: string, request: Omit<AnalysisRequest, 'cacheDir'>, failures = 0): Job {
-    const full: AnalysisRequest = { ...request, cacheDir: this.cache.dir };
+    const full: AnalysisRequest = { ...request, cacheDir: this.cache.dir, ...this.workDir !== undefined ? { workDir: this.workDir } : {} };
     const job: Job = {
       failures,
       checks: { status: 'indexing', progress: { phase: 'queued' } },

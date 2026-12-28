@@ -8,6 +8,9 @@ import type { Index } from 'dyffle';
 /** The cache folder, relative to the project root. */
 export const REVIEW_CACHE_DIR = '.limnos/review-cache';
 
+/** Where dyffle's temp worktrees go while it indexes, relative to the project root. */
+export const REVIEW_TREES_DIR = '.limnos/review-trees';
+
 /**
  * The format of what limnos keeps in the cache; bump it when the way an analysis is built or merged
  * changes, so old entries are not read as new ones.
