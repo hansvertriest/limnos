@@ -290,6 +290,25 @@ describe('the UI server', () => {
     expect(done.nodes.map(node => node.status)).toEqual(['succeeded', 'succeeded']);
   });
 
+  it('starts a run with pauseAfter, names the target while it is pending, and pauses after that step', async () => {
+    executor.close();
+    await writeFile(join(project.root, 'pipelines/ui-pause.yaml'), PAUSE_PIPELINE);
+    const invalid = await call<ApiError>('POST', routes.runs(), { pipeline: 'pipelines/ui-pause.yaml', repos: { a: 'a' }, pauseAfter: 'nope' });
+    expect(invalid.status).toBe(422);
+    const started = await call<StartedRun>('POST', routes.runs(), { pipeline: 'pipelines/ui-pause.yaml', repos: { a: 'a' }, pauseAfter: 'wait' });
+    expect(started.status).toBe(201);
+    const runId = started.body.runId;
+    await waitFor(async () => (await call<RunView>('GET', routes.run(runId))).body.nodes.some(node => node.path === 'wait' && node.status === 'running'));
+    const pending = (await call<RunView>('GET', routes.run(runId))).body;
+    expect(pending).toMatchObject({ pauseAfter: 'wait', pauseRequested: false });
+    executor.open();
+
+    const paused = await settle(runId);
+    expect(paused.run).toMatchObject({ status: 'paused', pausedBefore: 'last' });
+    expect(paused.pauseAfter).toBeUndefined();
+    expect(paused.nodes.map(node => [node.path, node.status])).toEqual([['wait', 'succeeded'], ['last', 'pending']]);
+  });
+
   it('cancels a paused run, even one this server does not follow', async () => {
     executor.close();
     await writeFile(join(project.root, 'pipelines/ui-pause.yaml'), PAUSE_PIPELINE);

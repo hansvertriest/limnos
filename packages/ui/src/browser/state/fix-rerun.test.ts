@@ -268,6 +268,17 @@ describe('fix-rerun panel', () => {
     panel.dispose();
   });
 
+  it('adds --pause-after to the command line once a target is chosen, and drops it for "don\'t pause"', async () => {
+    const panel = new FixRerun(new FakeGateway(), 'r1', 'backend', 'build:01');
+    await panel.load();
+    panel.chooseMode('reforge');
+    panel.form.value?.set('pauseAfter', 'build:02');
+    expect(panel.commandLine).toBe('r1 --from build:01 --snapshot --context-file /p/.limnos/reviews/r1/run-fixes.md --pause-after build:02');
+    panel.form.value?.set('pauseAfter', '');
+    expect(panel.commandLine).not.toContain('--pause-after');
+    panel.dispose();
+  });
+
   it('hands an edited note to the full form once, and nothing while unedited', async () => {
     const handoff = new FixNoteHandoff();
     const panel = new FixRerun(new FakeGateway(), 'r1', 'backend', 'build:01');
