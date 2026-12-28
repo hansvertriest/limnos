@@ -1,0 +1,114 @@
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { stepPathCodec } from '@limnos/engine';
+import type { ContextFile, OutputReaders, StepPath } from '@limnos/engine';
+import { RunPipelines } from '../buddy/run-pipeline.js';
+import { pipelineFixture } from '../buddy/pipeline-fixture.test-support.js';
+import type { PipelineFixture } from '../buddy/pipeline-fixture.test-support.js';
+import { StepReview, sha256 } from './step-review.js';
+import type { StepReviewEngine } from './step-review.js';
+
+const key = (step: StepPath): string => stepPathCodec.format(step, 'user');
+
+const OUTPUTS: Record<string, string> = {
+  'plan plan': 'The plan.\nStep two.\n',
+  'plan summary': 'Planned.',
+  'slicer slices': JSON.stringify({ slices: [{ id: 'model', title: 'The model', description: '' }, { id: 'api', title: 'The API', description: '' }] }),
+  'build:01/implement summary': 'Model done.',
+  'build:02/implement summary': 'API done.',
+};
+
+const READERS: OutputReaders[] = [
+  { output: { step: 'plan', name: 'plan' }, readers: [{ step: 'build', subStep: 'implement', how: 'template' }, { step: 'test', how: 'template' }] },
+  { output: { step: 'slicer', name: 'slices' }, readers: [{ step: 'build', how: 'foreach' }] },
+  { output: { step: 'build', subStep: 'implement', name: 'summary' }, readers: [{ step: 'build', subStep: 'implement', how: 'context' }] },
+];
+
+describe('StepReview', () => {
+  let fixture: PipelineFixture;
+  let review: StepReview;
+  let reads: number;
+
+  beforeEach(async () => {
+    fixture = await pipelineFixture();
+    reads = 0;
+    const engine: StepReviewEngine = {
+      getRun: id => fixture.runEngine.getRun(id),
+      getNodes: () => Promise.resolve([]),
+      readOutput: (id, step, name) => {
+        reads++;
+        return Promise.resolve(id === 'r' ? OUTPUTS[`${key(step)} ${name}`] : undefined);
+      },
+      readContext: (_id, step) => Promise.resolve(key(step) === 'build:01/implement'
+        ? [{ label: 'current slice', path: '/ctx/slice.json', text: '{"id":"model"}' } satisfies ContextFile]
+        : []),
+      outputReaders: id => Promise.resolve(id === 'r' ? READERS : undefined),
+    };
+    const pipelines = new RunPipelines(fixture.runEngine);
+    review = new StepReview(engine, pipelines, { prSteps: () => Promise.resolve([{ id: 'app', steps: ['build/01-model/implement'] }, { id: 'app:2', steps: ['build/02-api/implement', 'test'] }]) });
+  });
+
+  afterEach(() => fixture.remove());
+
+  it('lists finished agent nodes with their outputs, stacks as groups of slices, and leaves out commands without outputs', async () => {
+    const list = await review.list('r');
+    expect(list?.entries.map(e => e.path)).toEqual(['plan', 'slicer', 'build']);
+    const plan = list?.entries[0];
+    expect(plan?.type === 'node' && plan.outputs).toEqual([
+      { name: 'plan', type: 'md', exists: true, hash: sha256(OUTPUTS['plan plan'] ?? ''), size: 20, viewed: false, comments: 0 },
+      { name: 'summary', type: 'summary', exists: true, hash: sha256('Planned.'), size: 8, viewed: false, comments: 0 },
+    ]);
+    const slicer = list?.entries[1];
+    expect(slicer?.type === 'node' && slicer.outputs.map(o => [o.name, o.type])).toEqual([['slices', 'slices'], ['summary', 'summary']]);
+    const build = list?.entries[2];
+    expect(build?.type === 'stack' && build.slices.map(s => [s.key, s.label, s.title, s.nodes.map(n => n.label)])).toEqual([
+      ['01-model', 'build:01', 'The model', ['build:01/implement']],
+      ['02-api', 'build:02', 'The API', ['build:02/implement']],
+    ]);
+    expect(list?.progress).toEqual({ viewed: 0, present: 5 });
+  });
+
+  it('answers undefined for an unknown run', async () => {
+    expect(await review.list('nope')).toBeUndefined();
+    expect(await review.node('nope', 'plan')).toBeUndefined();
+  });
+
+  it('reads one output with its type and hash, and caches the hash per node state', async () => {
+    expect(await review.output('r', 'plan', 'plan')).toEqual({ text: OUTPUTS['plan plan'], type: 'md', hash: sha256(OUTPUTS['plan plan'] ?? '') });
+    expect(await review.output('r', 'plan', 'nope')).toBeUndefined();
+    const before = reads;
+    expect(await review.hashOf('r', 'plan', 'plan')).toBe(sha256(OUTPUTS['plan plan'] ?? ''));
+    expect(reads).toBe(before);
+    expect(await review.hashOf('r', 'test', 'summary')).toBeUndefined();
+  });
+
+  it('tells how a node was made: its definition, context and the readers of each output with their PRs', async () => {
+    const plan = await review.node('r', 'plan');
+    expect(plan).toMatchObject({
+      label: 'plan',
+      kind: 'agent',
+      instructions: { path: 'context/plan.md', text: 'Plan in small steps.\n' },
+      permissionMode: 'acceptEdits',
+      transcript: 'plan',
+    });
+    expect(plan?.prompt).toBeUndefined();
+    expect(plan?.context.map(c => c.label)).toEqual(['input scope']);
+    expect(plan?.outputs.find(o => o.name === 'plan')?.readers).toEqual([
+      { path: 'build/01-model/implement', label: 'build:01/implement', how: 'template', prs: ['app'] },
+      { path: 'build/02-api/implement', label: 'build:02/implement', how: 'template', prs: ['app:2'] },
+      { path: 'test', label: 'test', how: 'template', prs: ['app:2'] },
+    ]);
+  });
+
+  it('keeps a reader inside the same stack only for the same or the next slice', async () => {
+    const first = await review.node('r', 'build/01-model/implement');
+    expect(first?.outputs.find(o => o.name === 'summary')?.readers.map(r => r.path)).toEqual(['build/02-api/implement']);
+    expect(first?.context.map(c => c.label)).toEqual(['file context/rules.md', 'current slice']);
+    expect(first?.context[1]?.text).toBe('{"id":"model"}');
+    const slicer = await review.node('r', 'slicer');
+    expect(slicer?.outputs.find(o => o.name === 'slices')?.readers).toEqual([{ path: 'build', label: 'build', how: 'foreach', prs: [] }]);
+  });
+
+  it('tells a command node by its command', async () => {
+    expect(await review.node('r', 'test')).toMatchObject({ kind: 'command', command: 'npm test', context: [], outputs: [] });
+  });
+});
