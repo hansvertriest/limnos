@@ -122,9 +122,19 @@ described [below](#rerun-with-fixes).
 ### Review Buddy
 
 An agent that goes over the open PR with you, one per PR (run + repo). It reads code with Read,
-Grep and Glob only, and only inside its checkout of the PR head: a PreToolUse hook refuses any path
-that resolves outside it, through `..` or a symlink (`server/buddy/checkout-read-guard.ts`). It has
-no write or shell tools. `buddy` in `services.ts` is the `BuddyStore`; the review screen opens it with the PR and it follows
+Grep and Glob only, and only inside its checkout of the PR head and the run's pipeline as it ran:
+the snapshot folder (`pipeline.yaml` and the files it references), the run's input copies (the
+scoping doc) and each node's output folder. A PreToolUse hook refuses any other path, through `..`
+or a symlink too (`server/buddy/checkout-read-guard.ts`); the rest of the run folder (workspace,
+events, transcripts) is never readable, a transcript comes through its `step_transcript` tool. It
+has no write or shell tools.
+- **Knows the pipeline.** Its first turn gets a digest of the pipeline (`server/buddy/run-pipeline.ts`,
+  mechanic `buddy-pipeline-context`, read through the engine's `getRun`, `getRunPipeline` and
+  `readTranscript`): the snapshot's paths, the run's inputs, and each step in order with its kind,
+  prompt or command, instructions, context, outputs (with their paths), status and its commits in
+  this PR. So it can say which step introduced a change and where in the pipeline an issue could
+  have been caught (a prompt, an instructions or context file, a missing check, a review step). The
+  greeting has one line on the pipeline and its steps. `buddy` in `services.ts` is the `BuddyStore`; the review screen opens it with the PR and it follows
 `GET …/review/:repo/buddy/events` (see [Review Buddy](ui-http-api.md#review-buddy)).
 
 - **Overlay.** A floating panel at the bottom right of the review. On a screen of at least 1280 px

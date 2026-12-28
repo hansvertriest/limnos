@@ -1,16 +1,31 @@
 /** @mechanic review-buddy */
 import type { BuddyContext, BuddyEntry, PrReview, ReviewFinding, ReviewFix, ReviewHunk, ReviewRepoFinding } from '../../contract/ui-api-contract.js';
+import type { Pipeline, StepRun } from '@limnos/engine';
 import { where } from './fix-list.js';
+import type { RunPipeline } from './run-pipeline.js';
 
 const MAX_FILES = 150;
 const MAX_RECAP_ENTRIES = 60;
+const MAX_PROMPT_CHARS = 400;
+
+/** An agent or command step of a loaded pipeline (top-level or a stack's sub-step). */
+type RunnableStep = Exclude<Pipeline['steps'][number], { readonly kind: 'stack' }>;
+type ContextSource = Extract<RunnableStep, { readonly kind: 'agent' }>['context'][number];
+const MAX_TEXT_INPUT_CHARS = 600;
 
 export const BUDDY_SYSTEM_PROMPT = `You are the Review Buddy in Limnos. Limnos runs pipelines of agent steps that write code; the user is now reviewing one PR of a run: the changes the steps made in one repo. You sit next to them for the whole review. You answer their questions about the code, help them work out what is really wrong, and keep a list of the fixes you agree on.
 
 # Your tools
 - Read, Grep and Glob work on the PR's code at its head commit: your working directory. It is read only.
+- They also read the run's pipeline as it ran: the snapshot folder (its \`pipeline.yaml\` and the instructions and context files it references), the run's inputs (such as the scoping doc) and every step's outputs, at the paths the pipeline digest gives. Nothing else outside the checkout.
 - show_diff gives one file's diff in this PR, with the step that made each hunk.
+- step_transcript gives one step's transcript (trimmed to its end): what its agent did and said, or a command's output.
 - propose_fix, log_fix and finish_review keep the fix list.
+
+# The pipeline
+- You know the pipeline the run ran: its steps in order, what each was told (prompt, instructions, context), what it produced, and which step made which change of this PR.
+- When the user asks which step introduced something, say which (the diff and the digest tell you), and check its prompt, instructions or transcript before you say why.
+- When they ask where in the pipeline an issue could have been caught, be concrete: a sharper prompt or instructions file in a step, a rule in a context file, a missing check command after a step, or a review step. Name the step and the file.
 
 # How you answer
 - The user reviews the PR in dyffle's diff view, where they leave line comments. Each message says what it is about: the PR as a whole, one of their comments or a finding. "This" means that.
@@ -24,7 +39,7 @@ export const BUDDY_SYSTEM_PROMPT = `You are the Review Buddy in Limnos. Limnos r
 - When something should change, call propose_fix: where (file, symbol, line), what is wrong, the fix, and must or nice. Introduce it in one line of text; the card shows the rest. One card per fix.
 - The user answers a card with Log fix or No change. You hear what they chose with their next message. Only agreed fixes go in the list.
 - Call log_fix only when the user agrees in words ("yes, log it"), with the card's id when there was one. Never log your own ideas they didn't accept.
-- You never change code. You never offer, suggest or start a rerun or any other action, and you don't ask whether to apply the fixes: what happens with the fix list after the review is up to the user, in the UI.
+- You never change code or files, the pipeline's included. You never offer, suggest or start a rerun or any other action, and you don't ask whether to apply the fixes: what happens with the fix list after the review is up to the user, in the UI.
 
 # When the user is done
 Words like "done", "that's it", "wrap up" or "finish" end the review. If a proposal is still pending, ask once whether to log it or drop it. Then call finish_review with one or two sentences of summary. The UI shows the whole fix list under it, so don't list the fixes in your text.`;
@@ -32,13 +47,14 @@ Words like "done", "that's it", "wrap up" or "finish" end the review. If a propo
 /** The wording of every buddy prompt: the only place it lives. */
 export class BuddyPrompts {
   /** `comments`: the user's dyffle comments as text ('' for none). */
-  public greeting(review: PrReview, comments = ''): string {
+  public greeting(review: PrReview, comments = '', run?: RunPipeline): string {
     return [
       this.digest(review),
       '',
+      ...run !== undefined ? [this.pipelineDigest(run, review), ''] : [],
       ...comments !== '' ? ['## Their comments so far', comments, ''] : [],
       '## Now',
-      'The user just opened this review. Greet them in two or three sentences: what this PR does, which steps made it, and what needs a look (the findings), if anything. Then invite their questions. Don\'t propose fixes yet.',
+      `The user just opened this review. Greet them in two or three sentences: what this PR does, which steps made it, and what needs a look (the findings), if anything.${run !== undefined ? ' Add one line on the pipeline it came from and its steps.' : ''} Then invite their questions. Don't propose fixes yet.`,
     ].join('\n');
   }
 
@@ -54,11 +70,16 @@ export class BuddyPrompts {
     readonly comments?: string;
     /** They differ from what the agent last read (or it never did): send them. */
     readonly commentsChanged?: boolean;
+    /** The run's pipeline: its digest goes in with the PR's on a session's first turn. */
+    readonly run?: RunPipeline;
   }): string {
     const lines: string[] = [];
     const comments = input.comments ?? '';
     if (input.first && input.review !== undefined) {
       lines.push(this.digest(input.review), '');
+    }
+    if (input.first && input.run !== undefined) {
+      lines.push(this.pipelineDigest(input.run, input.review), '');
     }
     if (input.notes.length > 0) {
       lines.push('## Since your last answer', ...input.notes.map(note => `- ${note}`), '');
@@ -75,10 +96,13 @@ export class BuddyPrompts {
   }
 
   /** What a fresh session gets when the old one can't be resumed. */
-  public recap(review: PrReview | undefined, entries: readonly BuddyEntry[]): string {
+  public recap(review: PrReview | undefined, entries: readonly BuddyEntry[], run?: RunPipeline): string {
     const lines = ['Your earlier session of this review was lost. Here is what you need to carry on.', ''];
     if (review !== undefined) {
       lines.push(this.digest(review), '');
+    }
+    if (run !== undefined) {
+      lines.push(this.pipelineDigest(run, review), '');
     }
     const recent = entries.slice(-MAX_RECAP_ENTRIES);
     if (recent.length > 0) {
@@ -123,7 +147,79 @@ export class BuddyPrompts {
     return lines.join('\n');
   }
 
-  /** One file's diff, hunk by hunk with the steps that made it. */
+  /**
+   * The run's pipeline in brief: where its snapshot is, the run's inputs, and each step in order
+   * with its kind, prompt or command, context, outputs, status and its commits in this PR.
+   */
+  public pipelineDigest(run: RunPipeline, review: PrReview | undefined): string {
+    const p = run.pipeline;
+    const lines = [
+      `## The pipeline: ${p.name}${p.description !== undefined ? ` (${oneLine(p.description, MAX_PROMPT_CHARS)})` : ''}`,
+      `The run (${run.status}) used the snapshot in ${run.snapshotDir}: its YAML is ${run.pipelineFile}, and every file it references is there at its path as written (read them with Read).`,
+      '',
+      '### Inputs of the run',
+      ...run.inputs.length === 0 ? ['- None besides the repos.'] : run.inputs.map(input => input.type === 'text'
+        ? `- ${input.name} (text): ${oneLine(input.value ?? '', MAX_TEXT_INPUT_CHARS)}`
+        : `- ${input.name} (file${input.source !== undefined ? ` from ${input.source}` : ''}): ${input.path ?? ''}`),
+      ...Object.values(p.inputs).filter(spec => spec.type === 'git').map(spec => `- ${spec.name} (repo, base ${spec.base})`),
+      '',
+      '### Steps in order',
+    ];
+    p.steps.forEach((step, index) => {
+      if (step.kind === 'stack') {
+        lines.push(`${index + 1}. ${step.id} (stack over the slices of ${step.foreach.slices.step}.${step.foreach.slices.output})${this.stepFacts(run, review, step.id)}`);
+        for (const sub of step.steps) {
+          lines.push(...this.runnable(run, review, sub, `${step.id}/*/${sub.id}`, '   - '));
+        }
+      } else {
+        lines.push(...this.runnable(run, review, step, step.id, `${index + 1}. `));
+      }
+    });
+    lines.push('', 'Each step\'s transcript: step_transcript with its address (`build:02/implement`). Its outputs: the paths above.');
+    return lines.join('\n');
+  }
+
+  /** One agent or command step: a line of facts, then its prompt or command, context and outputs. */
+  private runnable(run: RunPipeline, review: PrReview | undefined, step: RunnableStep, pattern: string, bullet: string): string[] {
+    const pad = ' '.repeat(bullet.length);
+    const lines = [`${bullet}${step.id} (${step.kind})${this.stepFacts(run, review, pattern)}`];
+    if (step.kind === 'agent') {
+      if (step.instructions !== undefined) {
+        lines.push(`${pad}instructions: ${step.instructions}`);
+      }
+      lines.push(`${pad}prompt: ${oneLine(step.prompt, MAX_PROMPT_CHARS)}`);
+      if (step.context.length > 0) {
+        lines.push(`${pad}context: ${step.context.map(contextText).join('; ')}`);
+      }
+    } else {
+      lines.push(`${pad}run (in ${step.cwd}): ${oneLine(step.run, MAX_PROMPT_CHARS)}`);
+    }
+    if (step.outputs.length > 0) {
+      lines.push(`${pad}outputs: ${step.outputs.map(o => `${o.name}${o.type !== undefined ? ` (${o.type})` : ''}`).join(', ')}`);
+      for (const node of nodesOf(run.nodes, pattern)) {
+        const paths = Object.entries(node.outputs);
+        if (paths.length > 0) {
+          lines.push(`${pad}  ${node.path}: ${paths.map(([name, path]) => `${name} → ${path}`).join(', ')}`);
+        }
+      }
+    }
+    return lines;
+  }
+
+  /** `: succeeded, 2 commits in this PR`, from the nodes matching a step (a sub-step's across slices). */
+  private stepFacts(run: RunPipeline, review: PrReview | undefined, pattern: string): string {
+    const nodes = nodesOf(run.nodes, pattern);
+    const statuses = new Map<string, number>();
+    for (const node of nodes) {
+      statuses.set(node.status, (statuses.get(node.status) ?? 0) + 1);
+    }
+    const status = nodes.length === 0
+      ? 'not run'
+      : nodes.length === 1 ? nodes[0]?.status ?? '' : [...statuses].map(([s, n]) => `${n} ${s}`).join(', ');
+    const commits = (review?.steps ?? []).filter(step => matchesPattern(step.path, pattern)).reduce((sum, step) => sum + step.commits.length, 0);
+    return `: ${status}${review !== undefined ? `, ${commits} commit(s) in this PR` : ''}`;
+  }
+
   /** The done entry's summary when the user finishes the review with the button. */
   public finishSummary(fixes: readonly ReviewFix[]): string {
     if (fixes.length === 0) {
@@ -134,6 +230,7 @@ export class BuddyPrompts {
     return `Review finished with ${count}${must > 0 ? ` (${must} must)` : ''}.`;
   }
 
+  /** One file's diff, hunk by hunk with the steps that made it. */
   public diff(review: PrReview | undefined, path: string): string {
     const file = review?.files.find(f => f.path === path || f.oldPath === path);
     if (review === undefined || file === undefined) {
@@ -244,6 +341,42 @@ function refText(ref: { readonly name: string; readonly file: string; readonly l
 
 function hunkLines(hunk: ReviewHunk): string[] {
   return hunk.lines.map(line => `${line.t}${line.text}`);
+}
+
+/** The nodes of a step: `build` (that node), or `build/<any slice>/implement` (each slice's). */
+function nodesOf(nodes: readonly StepRun[], pattern: string): StepRun[] {
+  return nodes.filter(node => matchesPattern(node.path, pattern));
+}
+
+function matchesPattern(path: string, pattern: string): boolean {
+  const [step, , sub] = pattern.split('/');
+  if (sub === undefined) {
+    return path === pattern;
+  }
+  const parts = path.split('/');
+  return parts.length === 3 && parts[0] === step && parts[2] === sub;
+}
+
+function contextText(source: ContextSource): string {
+  switch (source.source) {
+    case 'input':
+      return `input ${source.input}`;
+    case 'step':
+      return `step ${source.step}${source.output !== undefined ? ` output ${source.output}` : ''}`;
+    case 'file':
+      return `file ${source.file}`;
+    case 'repo':
+      return `repo ${source.repo} ${source.paths.join(', ')}`;
+    case 'slice':
+      return `${source.slice} slice${source.output !== undefined ? ` output ${source.output}` : ''}`;
+    case 'slices':
+      return 'all slices';
+  }
+}
+
+function oneLine(text: string, max: number): string {
+  const flat = text.replace(/\s+/g, ' ').trim();
+  return flat.length > max ? `${flat.slice(0, max)}…` : flat;
 }
 
 function short(sha: string): string {

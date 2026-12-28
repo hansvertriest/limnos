@@ -7,11 +7,13 @@ export const CODE_TOOLS = ['Read', 'Grep', 'Glob'] as const;
 export type ReadDecision = { readonly allow: true } | { readonly allow: false; readonly reason: string };
 
 /**
- * Decide whether one built-in tool call stays inside the checkout. Paths are resolved against the checkout
- * and through symlinks, so a link in the PR that points outside it is refused too. Anything that is not
- * one of the code tools is refused.
+ * Decide whether one built-in tool call stays inside the checkout, or inside one of the extra
+ * read-only roots (folders or single files: the run's pipeline snapshot, its input copies, its
+ * nodes' output folders). Paths are resolved against the checkout and through symlinks, so a link
+ * in the PR that points outside them is refused too. Anything that is not one of the code tools is
+ * refused.
  */
-export async function checkReadInside(root: string, toolName: string, input: unknown): Promise<ReadDecision> {
+export async function checkReadInside(root: string, toolName: string, input: unknown, extraRoots: readonly string[] = []): Promise<ReadDecision> {
   if (!(CODE_TOOLS as readonly string[]).includes(toolName)) {
     return { allow: false, reason: `${toolName} is not available to the Review Buddy` };
   }
@@ -32,15 +34,24 @@ export async function checkReadInside(root: string, toolName: string, input: unk
       return { allow: false, reason: `the pattern ${pattern} reaches outside the PR checkout` };
     }
   }
-  const realRoot = await realpath(root);
+  const roots = [await realpath(root), ...await Promise.all(extraRoots.map(extra => realOf(resolve(extra))))];
   for (const path of paths) {
     const real = await realOf(resolve(root, path));
-    const rel = relative(realRoot, real);
-    if (rel.startsWith('..') || isAbsolute(rel)) {
-      return { allow: false, reason: `${path} is outside the PR checkout; only files of this PR can be read` };
+    if (!roots.some(allowed => inside(allowed, real))) {
+      return {
+        allow: false,
+        reason: extraRoots.length > 0
+          ? `${path} is outside the PR checkout and the run's pipeline, inputs and outputs; only those can be read`
+          : `${path} is outside the PR checkout; only files of this PR can be read`,
+      };
     }
   }
   return { allow: true };
+}
+
+function inside(root: string, path: string): boolean {
+  const rel = relative(root, path);
+  return !rel.startsWith('..') && !isAbsolute(rel);
 }
 
 function escapes(pattern: string): boolean {

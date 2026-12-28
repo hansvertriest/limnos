@@ -5,7 +5,9 @@ import { FakeBuddyAgent, says } from '../../testing/fake-buddy-agent.js';
 import type { BuddyScript } from '../../testing/fake-buddy-agent.js';
 import { MemoryBuddyLogStore } from './buddy-log-store.js';
 import type { CodeCheckouts } from './code-checkouts.js';
+import { pipelineFixture } from './pipeline-fixture.test-support.js';
 import { ReviewBuddy } from './review-buddy.js';
+import { RunPipelines } from './run-pipeline.js';
 import type { BuddyPrSource } from './review-buddy.js';
 
 const DRAFT = { file: 'src/orders/orders.service.ts', symbol: 'OrdersService.create', problem: 'It skips the discount', fix: 'Call DiscountService.apply', priority: 'must' } as const;
@@ -392,5 +394,29 @@ describe('ReviewBuddy', () => {
     expect([...store.logs.keys()]).toEqual(['r/backend']);
     expect(store.logs.get('r/backend')?.fixes.fixes[0]?.pr).toBe('backend:1');
     expect((await buddy.runFixes('r'))?.markdown).toContain('## PR backend · 1. Model');
+  });
+
+  it('knows the run\'s pipeline: its digest in the greeting, its snapshot, inputs and outputs readable, a step\'s transcript on demand', async () => {
+    const fixture = await pipelineFixture({ plan: [{ type: 'message', role: 'assistant', text: 'Planned it.' }] });
+    try {
+      const pipelines = new RunPipelines(fixture.runEngine);
+      let transcript = '';
+      const agent = new FakeBuddyAgent(says('Hi.'), async (_turn, _sink, tools) => {
+        transcript = await tools.stepTranscript('plan');
+        return { ok: true, sessionId: 's1' };
+      });
+      const buddy = new ReviewBuddy({ ...source(), pipelines }, agent, new MemoryBuddyLogStore(), new Checkouts());
+      await buddy.start('r', 'backend');
+      await buddy.idle('r', 'backend');
+      expect(agent.turns[0]?.prompt).toContain('## The pipeline: feature');
+      expect(agent.turns[0]?.prompt).toContain('one line on the pipeline');
+      expect(agent.turns[0]?.recap).toContain('## The pipeline: feature');
+      expect(agent.turns[0]?.readRoots).toContain(fixture.snapshotDir);
+      await buddy.send('r', 'backend', 'Which step did this?', undefined);
+      await buddy.idle('r', 'backend');
+      expect(transcript).toBe('[assistant] Planned it.');
+    } finally {
+      await fixture.remove();
+    }
   });
 });

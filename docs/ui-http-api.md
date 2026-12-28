@@ -180,7 +180,9 @@ that doesn't exist.
 
 **Turns.** One turn runs at a time per PR. `start` runs the greeting (a summary of the PR from the
 review data) once; `messages` runs a turn for the user's text. The first turn of a session gets a
-digest of the PR (summary, steps, files, symbols, findings); every message turn gets the user's
+digest of the PR (summary, steps, files, symbols, findings) and of the run's pipeline (snapshot
+paths, inputs, each step's kind, prompt or command, context, outputs, status and commits in the
+PR); every message turn gets the user's
 selection (`BuddyContext`: `file?`, `symbol?` (dyffle id), `line?` `{ side, line, t, text }`,
 `finding?` in words), the current fix list, and what the user did in the UI since the last turn
 (cards logged or declined, fixes edited or removed). Later turns resume the SDK session by id; when
@@ -188,8 +190,10 @@ it can't be resumed (another machine, a cleared cache) a fresh one gets a recap.
 
 **Tools.** The buddy reads the PR's code at its head commit with `Read`, `Grep` and `Glob`, in a
 detached temporary worktree of the source repo (never the run's worktree; removed when the server
-stops), and has four tools of its own: `propose_fix` (a card), `log_fix` (only after the user
-agreed in words), `finish_review` and `show_diff` (one file's hunks with their steps). It can't
+stops), and the run's pipeline snapshot, input copies and node output folders (read-only, nothing
+else of the run folder). It has tools of its own: `propose_fix` (a card), `log_fix` (only after the
+user agreed in words), `finish_review`, `show_diff` (one file's hunks with their steps) and
+`step_transcript` (one node's transcript by its address, trimmed to its last entries). It can't
 write anything, and it never offers or starts a rerun.
 
 **Fixes.** A proposal becomes a fix only through the card's **Log fix** (`decision: 'log'`) or

@@ -1,11 +1,11 @@
 /**
  * @mechanic buddy-agent
  * @responsibility Run one turn of the Review Buddy as an Agent SDK session: read-only code tools, the fix tools, and the reply streamed as text deltas.
- * @hides An Adapter over the SDK's `query()`. Hides the session options (the system prompt as given, no machine settings, only Read, Grep and Glob, kept inside the checkout by a PreToolUse hook that resolves symlinks, plus the in-process `review` MCP server, nobody to approve so everything else is denied, partial messages on), mapping stream events to text deltas and tool calls, resuming the session by id and falling back to a fresh session with a recap when it can't be resumed, aborting, and the zod schemas of the fix tools.
+ * @hides An Adapter over the SDK's `query()`. Hides the session options (the system prompt as given, no machine settings, only Read, Grep and Glob, kept inside the checkout and the run's read-only pipeline, inputs and outputs by a PreToolUse hook that resolves symlinks, plus the in-process `review` MCP server, nobody to approve so everything else is denied, partial messages on), mapping stream events to text deltas and tool calls, resuming the session by id and falling back to a fresh session with a recap when it can't be resumed, aborting, and the zod schemas of the fix tools.
  * @interface run(turn, sink, signal) → { ok, sessionId?, error? }; the turn carries the prompts, the checkout to work in, the session to resume and the toolset that handles the fix tools.
  * @dependsOn ui-api-contract
  * @rejected A long-lived streaming-input session per review: it dies with the server, while resume-by-id survives a restart and a turn is one request.
- * @invariant The buddy never writes: its only built-in tools are Read, Grep and Glob, they never read outside the PR checkout, and the fix tools change the fix list, never code.
+ * @invariant The buddy never writes: its only built-in tools are Read, Grep and Glob, they never read outside the PR checkout and the run's pipeline snapshot, inputs and outputs, and the fix tools change the fix list, never code.
  */
 import { createSdkMcpServer, query as sdkQuery, tool } from '@anthropic-ai/claude-agent-sdk';
 import type { HookCallback, Options, SDKMessage } from '@anthropic-ai/claude-agent-sdk';
@@ -19,6 +19,8 @@ export interface BuddyToolset {
   logFix(input: { readonly proposal?: string; readonly draft?: FixDraft }): Promise<string>;
   finishReview(summary: string): Promise<string>;
   showDiff(file: string): Promise<string>;
+  /** One step's transcript, trimmed; `step` in user form (`build:02/implement`). */
+  stepTranscript(step: string): Promise<string>;
 }
 
 export interface BuddyTurn {
@@ -26,6 +28,8 @@ export interface BuddyTurn {
   readonly prompt: string;
   /** The read-only checkout of the PR head the agent works in. */
   readonly cwd: string;
+  /** What else it may read, read-only: the run's pipeline snapshot, its input copies and its nodes' output folders (folders or files, absolute). */
+  readonly readRoots?: readonly string[];
   /** The session to resume; none on the first turn. */
   readonly sessionId?: string;
   /** Put before the prompt when `sessionId` can't be resumed: the PR and the conversation so far. */
@@ -61,7 +65,7 @@ export interface SdkBuddyAgentOptions {
 
 const CLIENT_APP = 'limnos-ui/0.0.0';
 const SERVER = 'review';
-const FIX_TOOLS = ['propose_fix', 'log_fix', 'finish_review', 'show_diff'];
+const FIX_TOOLS = ['propose_fix', 'log_fix', 'finish_review', 'show_diff', 'step_transcript'];
 
 const draftShape = {
   file: z.string().optional().describe('Path of the file in the repo, as in the PR'),
@@ -159,7 +163,7 @@ export class SdkBuddyAgent implements BuddyAgent {
       // The code tools are not in allowedTools: a bare rule there allows every path. The hook allows
       // them only inside the checkout instead.
       allowedTools: FIX_TOOLS.map(name => `mcp__${SERVER}__${name}`),
-      hooks: { PreToolUse: [{ matcher: CODE_TOOLS.join('|'), hooks: [readGuard(turn.cwd)], onFailure: 'block' }] },
+      hooks: { PreToolUse: [{ matcher: CODE_TOOLS.join('|'), hooks: [readGuard(turn.cwd, turn.readRoots ?? [])], onFailure: 'block' }] },
       mcpServers: { [SERVER]: fixServer(turn.tools) },
       includePartialMessages: true,
       maxTurns: this.options.maxTurns ?? 40,
@@ -171,13 +175,13 @@ export class SdkBuddyAgent implements BuddyAgent {
   }
 }
 
-/** The PreToolUse hook that keeps Read, Grep and Glob inside the checkout, symlinks included. */
-export function readGuard(root: string): HookCallback {
+/** The PreToolUse hook that keeps Read, Grep and Glob inside the checkout and the extra read-only roots, symlinks included. */
+export function readGuard(root: string, extraRoots: readonly string[] = []): HookCallback {
   return async input => {
     if (input.hook_event_name !== 'PreToolUse') {
       return {};
     }
-    const decision = await checkReadInside(root, input.tool_name, input.tool_input);
+    const decision = await checkReadInside(root, input.tool_name, input.tool_input, extraRoots);
     return {
       hookSpecificOutput: {
         hookEventName: 'PreToolUse',
@@ -220,6 +224,12 @@ function fixServer(tools: BuddyToolset): ReturnType<typeof createSdkMcpServer> {
         'The diff of one file in this PR (base to head), with the step that made each hunk.',
         { file: z.string().describe('Path of the file in the repo') },
         async args => answer(await tools.showDiff(args.file)),
+      ),
+      tool(
+        'step_transcript',
+        'The transcript of one step of the run (trimmed to its last entries): what its agent did and said, or a command\'s output. Read-only.',
+        { step: z.string().describe('The step\'s address: `plan`, or a stack\'s sub-step per slice, `build:02/implement`') },
+        async args => answer(await tools.stepTranscript(args.step)),
       ),
     ],
   });

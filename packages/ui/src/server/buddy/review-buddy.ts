@@ -1,9 +1,9 @@
 /**
  * @mechanic review-buddy
  * @responsibility Run the Review Buddy of one PR (run + PR id): its conversation and agreed fix list, one agent turn at a time, with every change streamed to whoever listens.
- * @hides A Facade over buddy sessions, the agent, the read-only code checkouts and the log store. Hides loading a session once and keeping it, the greeting turn, building each prompt (the PR digest on a session's first turn, then what the message is about (a dyffle comment it names), the user's dyffle comments whenever they changed, the fix list and what the user decided in the UI since the last turn), the fix tools (propose, log, finish, show a file's diff) and their rules, finishing a review the same way from the button and from the agent, the read-only checkout of the PR head (at a stable path, so a session resumes after a restart), keeping each PR's session and log under its stable key while following its id (a repo's first PR is `<repo>` until its slice branch exists, then `<repo>:<n>`), one turn at a time per PR, stopping a turn, saving after every change, and the buddy's wording (BuddyPrompts).
+ * @hides A Facade over buddy sessions, the agent, the read-only code checkouts, the run's pipeline and the log store. Hides loading a session once and keeping it, the greeting turn, building each prompt (the PR digest and the run's pipeline digest on a session's first turn, then what the message is about (a dyffle comment it names), the user's dyffle comments whenever they changed, the fix list and what the user decided in the UI since the last turn), the fix tools (propose, log, finish, show a file's diff, a step's transcript) and their rules, what the agent may read besides the checkout (the run's pipeline snapshot, inputs and outputs), finishing a review the same way from the button and from the agent, the read-only checkout of the PR head (at a stable path, so a session resumes after a restart), keeping each PR's session and log under its stable key while following its id (a repo's first PR is `<repo>` until its slice branch exists, then `<repo>:<n>`), one turn at a time per PR, stopping a turn, saving after every change, and the buddy's wording (BuddyPrompts).
  * @interface view, start, send, stop, decide, finish, updateFix, removeFix, fixesMarkdown, runFixes (every PR's list of a run, a section per PR), subscribe (run id, PR id, …) → buddy view | a result, or undefined for an unknown run or PR; commentsSaved(run, key) after dyffle's page saved the PR's comments; idle(run, pr) waits for the running turn; close().
- * @dependsOn ui-api-contract, buddy-agent, buddy-log-store, review-fix-list
+ * @dependsOn ui-api-contract, buddy-agent, buddy-log-store, review-fix-list, buddy-pipeline-context
  * @rejected The buddy offering or starting a rerun: a rerun costs money and is the user's call in the UI, after the review.
  * @invariant Only agreed fixes are in the list: a proposal becomes a fix by the user's Log fix, or by log_fix after the user agreed in words.
  */
@@ -15,6 +15,7 @@ import { BuddySession } from './buddy-session.js';
 import type { BuddyListener, BuddyPrName } from './buddy-session.js';
 import type { CodeCheckouts } from './code-checkouts.js';
 import { FixListMarkdown, FixLocator, FixRejected } from './fix-list.js';
+import type { RunPipeline } from './run-pipeline.js';
 
 /** One PR as the buddy needs it: how it is named now, its stable key and its repo's source folder. */
 export interface BuddyPr extends BuddyPrName {
@@ -32,6 +33,15 @@ export interface BuddyPrSource {
   prs(runId: string): Promise<readonly string[] | undefined>;
   /** The user's dyffle comments on a PR (by its key): as text for the prompt ('' for none) and how many line comments. */
   comments(runId: string, key: string): BuddyComments;
+  /** The run's pipeline as it ran (RunPipelines); without it the buddy knows only the PR. */
+  readonly pipelines?: BuddyPipelines;
+}
+
+/** Where the buddy reads its run's pipeline: the digest's facts, what it may read, a step's transcript. */
+export interface BuddyPipelines {
+  load(runId: string): Promise<RunPipeline | undefined>;
+  readRoots(run: RunPipeline): string[];
+  transcript(runId: string, step: string): Promise<string>;
 }
 
 /** A PR's dyffle comments as the buddy reads them. */
@@ -296,23 +306,25 @@ export class ReviewBuddy {
         throw new Error(`the review of ${session.title} in run ${session.runId} is gone`);
       }
       const cwd = await this.checkouts.at(pr.repoDir, review.summary.headSha);
+      const run = this.source.pipelines !== undefined ? await this.pipeline(session.runId) : undefined;
       const first = session.sessionId === undefined;
       const comments = this.source.comments(session.runId, session.key);
       session.setComments(comments.count);
       // The comments go in once, then again only when the user changed them (a fresh session hears them anew).
       const changed = first || comments.text !== (session.sentComments ?? '');
       const prompt = turn.kind === 'greeting'
-        ? this.prompts.greeting(review, comments.text)
+        ? this.prompts.greeting(review, comments.text, run)
         : this.prompts.message({
           review, first, text: turn.text, context: turn.context, notes, fixes: session.fixes, done: turn.reopened,
-          comments: comments.text, commentsChanged: changed,
+          comments: comments.text, commentsChanged: changed, ...run !== undefined ? { run } : {},
         });
       const result = await this.agent.run({
         systemPrompt: BUDDY_SYSTEM_PROMPT,
         prompt,
         cwd,
+        ...run !== undefined && this.source.pipelines !== undefined ? { readRoots: this.source.pipelines.readRoots(run) } : {},
         ...session.sessionId !== undefined ? { sessionId: session.sessionId } : {},
-        recap: this.prompts.recap(review, session.history),
+        recap: this.prompts.recap(review, session.history, run),
         tools: this.toolset(session, review),
       }, {
         text: delta => session.appendText(delta),
@@ -363,7 +375,17 @@ export class ReviewBuddy {
         return `The review is finished with ${session.fixes.length} fix(es). The UI shows the fix list under your summary: don't repeat it.`;
       }),
       showDiff: file => Promise.resolve(this.prompts.diff(review, file)),
+      stepTranscript: step => this.source.pipelines?.transcript(session.runId, step) ?? Promise.resolve('The run\'s transcripts are not available.'),
     };
+  }
+
+  /** The run's pipeline, or undefined when it can't be read (the buddy then knows only the PR). */
+  private async pipeline(runId: string): Promise<RunPipeline | undefined> {
+    try {
+      return await this.source.pipelines?.load(runId);
+    } catch {
+      return undefined;
+    }
   }
 }
 

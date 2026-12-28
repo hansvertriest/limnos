@@ -16,6 +16,17 @@ beforeAll(async () => {
   await writeFile(join(dir, 'secret.txt'), 'secret');
   await symlink(join(dir, 'secret.txt'), join(root, 'src', 'link.txt'));
   await symlink(dir, join(root, 'up'));
+  // A run folder: its snapshot, an input copy and a node's outputs may be read; its workspace and events not.
+  await mkdir(join(dir, 'run', 'pipeline', 'context'), { recursive: true });
+  await writeFile(join(dir, 'run', 'pipeline', 'pipeline.yaml'), 'name: p');
+  await writeFile(join(dir, 'run', 'pipeline', 'context', 'rules.md'), 'rules');
+  await mkdir(join(dir, 'run', 'inputs'), { recursive: true });
+  await writeFile(join(dir, 'run', 'inputs', 'scope.md'), 'scope');
+  await writeFile(join(dir, 'run', 'inputs', 'other.md'), 'other');
+  await mkdir(join(dir, 'run', 'steps', 'plan', 'output'), { recursive: true });
+  await writeFile(join(dir, 'run', 'steps', 'plan', 'output', 'plan.md'), 'plan');
+  await writeFile(join(dir, 'run', 'steps', 'plan', 'transcript.jsonl'), '{}');
+  await writeFile(join(dir, 'run', 'events.jsonl'), '{}');
 });
 
 afterAll(async () => {
@@ -50,6 +61,32 @@ describe('checkReadInside', () => {
     }
   });
 
+  it('allows the run\'s pipeline snapshot, its input copies and the nodes\' output folders when given as extra roots', async () => {
+    const extra = [join(dir, 'run', 'pipeline'), join(dir, 'run', 'inputs', 'scope.md'), join(dir, 'run', 'steps', 'plan', 'output')];
+    for (const [tool, input] of [
+      ['Read', { file_path: join(dir, 'run', 'pipeline', 'pipeline.yaml') }],
+      ['Read', { file_path: join(dir, 'run', 'pipeline', 'context', 'rules.md') }],
+      ['Read', { file_path: join(dir, 'run', 'inputs', 'scope.md') }],
+      ['Read', { file_path: join(dir, 'run', 'steps', 'plan', 'output', 'plan.md') }],
+      ['Grep', { pattern: 'x', path: join(dir, 'run', 'pipeline') }],
+      ['Glob', { pattern: '**/*.md', path: join(dir, 'run', 'pipeline') }],
+      ['Read', { file_path: 'src/a.ts' }],
+    ] as const) {
+      expect((await checkReadInside(root, tool, input, extra)).allow, `${tool} ${JSON.stringify(input)}`).toBe(true);
+    }
+    for (const [tool, input] of [
+      ['Read', { file_path: join(dir, 'run', 'inputs', 'other.md') }],
+      ['Read', { file_path: join(dir, 'run', 'steps', 'plan', 'transcript.jsonl') }],
+      ['Read', { file_path: join(dir, 'run', 'events.jsonl') }],
+      ['Read', { file_path: join(dir, 'run', 'pipeline', '..', 'events.jsonl') }],
+      ['Grep', { pattern: 'x', path: join(dir, 'run') }],
+      ['Read', { file_path: join(dir, 'secret.txt') }],
+      ['Read', { file_path: 'src/link.txt' }],
+    ] as const) {
+      expect((await checkReadInside(root, tool, input, extra)).allow, `${tool} ${JSON.stringify(input)}`).toBe(false);
+    }
+  });
+
   it('refuses every tool that is not a code tool', async () => {
     expect(await checkReadInside(root, 'Bash', { command: 'ls' })).toMatchObject({ allow: false });
     expect(await checkReadInside(root, 'Write', { file_path: 'src/a.ts' })).toMatchObject({ allow: false });
@@ -65,5 +102,8 @@ describe('readGuard', () => {
       .toEqual({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'allow' } });
     expect(await hook({ ...base, tool_name: 'Read', tool_input: { file_path: '../secret.txt' } }, 't', { signal }))
       .toMatchObject({ hookSpecificOutput: { permissionDecision: 'deny' } });
+    const withRun = readGuard(root, [join(dir, 'run', 'pipeline')]);
+    expect(await withRun({ ...base, tool_name: 'Read', tool_input: { file_path: join(dir, 'run', 'pipeline', 'pipeline.yaml') } }, 't', { signal }))
+      .toEqual({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'allow' } });
   });
 });
