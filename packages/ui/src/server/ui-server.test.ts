@@ -2,13 +2,14 @@
 // port. Steps run through a gated stub executor: no shell commands, no Agent SDK.
 import { request as httpRequest } from 'node:http';
 import { existsSync } from 'node:fs';
-import { readdir, writeFile } from 'node:fs/promises';
+import { readdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createEngine } from '@limnos/engine';
 import type { EngineConfig } from '@limnos/engine';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { routes } from '../contract/ui-api-contract.js';
-import type { ApiError, NodeLog, PipelineEntry, PrReview, RunListFrame, RunReview, RunStreamFrame, RunView, StartedRun } from '../contract/ui-api-contract.js';
+import type { ApiError, BuddyFrame, BuddyView, NodeLog, PipelineEntry, PrReview, RunListFrame, RunReview, RunStreamFrame, RunView, StartedRun } from '../contract/ui-api-contract.js';
+import { FakeBuddyAgent, says } from '../testing/fake-buddy-agent.js';
 import { GatedExecutor, SseReader, testProject } from '../testing/ui-test-kit.js';
 import type { TestProject } from '../testing/ui-test-kit.js';
 import { startUiServer } from './ui-server.js';
@@ -20,12 +21,14 @@ let executor: GatedExecutor;
 let config: EngineConfig;
 let server: UiServer;
 let base: string;
+let buddyAgent: FakeBuddyAgent;
 
 beforeEach(async () => {
   project = await testProject();
   executor = new GatedExecutor();
   config = { projectRoot: project.root, runsDir: join(project.root, 'runs'), overrides: { executors: { command: executor, agent: executor } } };
-  server = await startUiServer({ config, port: 0, pollMs: 50, heartbeatMs: 1000 });
+  buddyAgent = new FakeBuddyAgent();
+  server = await startUiServer({ config, port: 0, pollMs: 50, heartbeatMs: 1000, buddyAgent });
   base = server.url.replace(/\/$/, '');
 });
 
@@ -293,6 +296,62 @@ describe('the UI server', () => {
     expect((await call<ApiError>('GET', routes.prReview(runId, 'nope'))).status).toBe(404);
     expect((await call<ApiError>('GET', routes.review('no-such-run'))).status).toBe(404);
     expect((await call<ApiError>('POST', routes.review(runId))).status).toBe(405);
+  });
+
+  it('runs the Review Buddy of a PR: greeting and replies on the stream, fix cards, fix edits, stored under .limnos/reviews', async () => {
+    const runId = await startDemo();
+    await settle(runId);
+    buddyAgent.then(says('Hi, this PR is empty.'), async (_turn, sink, tools) => {
+      sink.text('One fix: ');
+      await tools.proposeFix({ file: 'README.md', problem: 'No docs', fix: 'Write them', priority: 'nice' });
+      return { ok: true, sessionId: 's1' };
+    });
+    const { status, reader } = await SseReader.open(`${base}${routes.buddyEvents(runId, 'a')}`);
+    expect(status).toBe(200);
+    const frames: BuddyFrame[] = [];
+    const until = async (done: (frame: BuddyFrame) => boolean): Promise<void> => {
+      for (;;) {
+        const frame = await reader.next();
+        if (frame === undefined) {
+          throw new Error('the stream ended');
+        }
+        frames.push(frame.data as BuddyFrame);
+        if (done(frame.data as BuddyFrame)) {
+          return;
+        }
+      }
+    };
+    await until(frame => frame.type === 'snapshot');
+    expect(frames[0]).toMatchObject({ type: 'snapshot', view: { runId, repo: 'a', status: 'idle', entries: [], fixes: [], done: false } });
+    expect((await call<BuddyView>('POST', routes.buddyStart(runId, 'a'))).status).toBe(200);
+    await until(frame => frame.type === 'status' && frame.status === 'idle');
+    expect(frames.filter(f => f.type === 'delta').map(f => f.type === 'delta' ? f.text : '').join('')).toBe('Hi, this PR is empty.');
+    expect(buddyAgent.turns[0]?.prompt).toContain('## The PR: repo a');
+
+    const sent = await call<BuddyView>('POST', routes.buddyMessages(runId, 'a'), { text: 'Anything?', context: { file: 'README.md', line: { side: 'n', line: 1, t: '+', text: 'x' }, junk: 1 } });
+    expect(sent.status).toBe(202);
+    expect(sent.body.entries.at(-1)).toMatchObject({ kind: 'user', text: 'Anything?', context: { file: 'README.md', line: { line: 1 } } });
+    await until(frame => frame.type === 'status' && frame.status === 'idle');
+    const proposal = (await call<BuddyView>('GET', routes.buddy(runId, 'a'))).body.entries.find(e => e.kind === 'proposal');
+    expect(proposal).toMatchObject({ id: 'p1', state: 'pending' });
+
+    expect((await call<ApiError>('POST', routes.buddyProposal(runId, 'a', 'p1'), { decision: 'maybe' })).status).toBe(400);
+    const logged = await call<BuddyView>('POST', routes.buddyProposal(runId, 'a', 'p1'), { decision: 'log' });
+    expect(logged.body.fixes).toMatchObject([{ id: 'f1', file: 'README.md', priority: 'nice' }]);
+    expect((await call<ApiError>('POST', routes.buddyProposal(runId, 'a', 'p1'), { decision: 'log' })).status).toBe(409);
+    const edited = await call<BuddyView>('PATCH', routes.buddyFix(runId, 'a', 'f1'), { priority: 'must', file: null });
+    expect(edited.body.fixes[0]).toMatchObject({ priority: 'must' });
+    expect(edited.body.fixes[0]?.file).toBeUndefined();
+    expect((await call<ApiError>('PATCH', routes.buddyFix(runId, 'a', 'f1'), { priority: 'urgent' })).status).toBe(400);
+    expect((await call<ApiError>('PATCH', routes.buddyFix(runId, 'a', 'f1'), { problem: '' })).status).toBe(400);
+    const markdown = await readFile(join(project.root, '.limnos/reviews', runId, 'a', 'fixes.md'), 'utf8');
+    expect(markdown).toContain('## Must fix');
+    expect((await call<BuddyView>('DELETE', routes.buddyFix(runId, 'a', 'f1'))).body.fixes).toEqual([]);
+    expect((await call<ApiError>('DELETE', routes.buddyFix(runId, 'a', 'f1'))).status).toBe(404);
+    expect((await call<ApiError>('POST', routes.buddyMessages(runId, 'a'), { text: '  ' })).status).toBe(400);
+    expect((await call<ApiError>('GET', routes.buddy(runId, 'nope'))).status).toBe(404);
+    expect((await SseReader.open(`${base}${routes.buddyEvents('no-such-run', 'a')}`)).status).toBe(404);
+    reader.close();
   });
 
   it('cancels the runs it owns when it closes', async () => {

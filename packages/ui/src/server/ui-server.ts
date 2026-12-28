@@ -1,9 +1,9 @@
 /**
  * @mechanic ui-server
  * @responsibility Start and stop the local UI: build one engine, serve the browser bundle and mount the API and event stream on one localhost port.
- * @hides A composition root (Node `http`, no framework). Hides building the engine from the config the CLI hands over, binding to 127.0.0.1 by default or to the opt-in `host` (e.g. 0.0.0.0 for the LAN, which also lets the guard accept the machine's LAN IPv4 addresses, hostname and `<hostname>.local`), port choice and fallback to the next free port, opening the browser, serving the prebuilt static bundle with no CDN, the localhost guard in front of every request, and shutdown: close() cancels the runs this server owns through live-run-registry, waits for them to end, then closes the streams and the server.
+ * @hides A composition root (Node `http`, no framework). Hides building the engine from the config the CLI hands over, binding to 127.0.0.1 by default or to the opt-in `host` (e.g. 0.0.0.0 for the LAN, which also lets the guard accept the machine's LAN IPv4 addresses, hostname and `<hostname>.local`), port choice and fallback to the next free port, opening the browser, serving the prebuilt static bundle with no CDN, the localhost guard in front of every request, and shutdown: close() cancels the runs this server owns through live-run-registry, waits for them to end, stops the Review Buddy's turns and removes its checkouts, then closes the streams and the server.
  * @interface startUiServer({ config, host?, port?, open?, staticDir?, pollMs?, heartbeatMs? }) → { url, port, lanUrls?, close() }. Called by the CLI's `ui` command.
- * @dependsOn engine-api, ui-http-api, run-event-stream, live-run-registry
+ * @dependsOn engine-api, ui-http-api, run-event-stream, live-run-registry, pr-review, review-buddy, buddy-agent, buddy-log-store, buddy-event-stream
  * @rejected A dev server (Vite) or Express in production: a second toolchain and dependency tree for a single-user localhost tool that serves one bundle and a dozen routes.
  */
 import { spawn } from 'node:child_process';
@@ -14,6 +14,12 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createEngine } from '@limnos/engine';
 import type { EngineConfig } from '@limnos/engine';
+import { SdkBuddyAgent } from './buddy/buddy-agent.js';
+import type { BuddyAgent } from './buddy/buddy-agent.js';
+import { BuddyEventStream } from './buddy-event-stream.js';
+import { FileBuddyLogStore, REVIEWS_DIR } from './buddy/buddy-log-store.js';
+import { HeadCheckouts } from './buddy/code-checkouts.js';
+import { ReviewBuddy } from './buddy/review-buddy.js';
 import { LiveRunRegistry } from './live-run-registry.js';
 import { RunEventStream } from './run-event-stream.js';
 import { RunViewReader } from './run-view-reader.js';
@@ -47,6 +53,8 @@ export interface UiServerOptions {
   readonly heartbeatMs?: number;
   /** How PR reviews run dyffle; defaults to a worker thread (inline when running from source). */
   readonly reviewAnalyzer?: ChangeAnalyzer;
+  /** The Review Buddy's agent; defaults to the Claude Agent SDK. */
+  readonly buddyAgent?: BuddyAgent;
 }
 
 export interface UiServer {
@@ -64,8 +72,16 @@ export async function startUiServer(options: UiServerOptions): Promise<UiServer>
   const views = new RunViewReader(engine, registry);
   const cache = new ReviewCache(join(options.config.projectRoot, REVIEW_CACHE_DIR));
   const reviews = new ReviewService(engine, new AnalysisJobs(options.reviewAnalyzer ?? defaultChangeAnalyzer(), cache));
-  const api = new UiHttpApi(engine, registry, views, new UploadStager(options.config.projectRoot), reviews);
-  const streams = new RunEventStream(engine, registry, views, { pollMs: options.pollMs ?? 2000, heartbeatMs: options.heartbeatMs ?? 15000 });
+  const buddy = new ReviewBuddy(
+    { review: (runId, repo) => reviews.review(runId, repo), repoDir: async (runId, repo) => (await engine.getRun(runId))?.run.repos[repo]?.path },
+    options.buddyAgent ?? new SdkBuddyAgent(),
+    new FileBuddyLogStore(join(options.config.projectRoot, REVIEWS_DIR)),
+    new HeadCheckouts(),
+  );
+  const api = new UiHttpApi(engine, registry, views, new UploadStager(options.config.projectRoot), reviews, buddy);
+  const heartbeatMs = options.heartbeatMs ?? 15000;
+  const streams = new RunEventStream(engine, registry, views, { pollMs: options.pollMs ?? 2000, heartbeatMs });
+  const buddyStreams = new BuddyEventStream(buddy, heartbeatMs);
   const files = new StaticFiles(options.staticDir ?? fileURLToPath(new URL('../../static', import.meta.url)));
 
   const host = options.host ?? DEFAULT_HOST;
@@ -86,7 +102,7 @@ export async function startUiServer(options: UiServerOptions): Promise<UiServer>
       return;
     }
     const url = new URL(request.url ?? '/', 'http://limnos.invalid');
-    if (await streams.handle(request, response, url) || await api.handle(request, response, url)) {
+    if (await streams.handle(request, response, url) || await buddyStreams.handle(request, response, url) || await api.handle(request, response, url)) {
       return;
     }
     await files.serve(url.pathname, response);
@@ -109,7 +125,9 @@ export async function startUiServer(options: UiServerOptions): Promise<UiServer>
     close: () => {
       closing ??= (async () => {
         await registry.cancelAll();
+        await buddy.close();
         streams.closeAll();
+        buddyStreams.closeAll();
         await new Promise<void>(resolve => {
           server.close(() => resolve());
           server.closeAllConnections();

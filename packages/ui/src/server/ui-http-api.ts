@@ -2,10 +2,10 @@
  * @mechanic ui-http-api
  * @responsibility Translate HTTP/JSON requests into engine-api calls and engine results into the wire contract.
  * @hides A thin router (a route table over Node `http`). Hides the URL scheme, JSON (de)serialisation, multipart rerun bodies, step-paths in URLs in their storage form via step-path-codec, mapping validation-error[] to 422 and unknown runs or nodes to 404, staging uploaded extra-context files inside the project root before calling rerun or planRerun (deleted once the engine has copied them), and the localhost guard: requests whose Host or Origin is not the server's own are refused, so no web page can start a paid run.
- * @interface handle(request, response, url) → whether it was an API route. Routes (all JSON, under `/api`): GET pipelines; POST validate {path}; POST runs {run request} → {runId}; GET runs?pipeline&limit; GET runs/:id → run view; GET runs/:id/pipeline; GET runs/:id/extra-context; GET runs/:id/review → the run's PRs; GET runs/:id/review/:repo → one PR's review; GET runs/:id/nodes/:path/(output/:name | transcript | logs/:stream | context); POST runs/:id/rerun/preview and POST runs/:id/rerun (JSON, or multipart: request + files) → preview | {runId}; POST runs/:id/cancel {force?} (force kills the current step at once, like a second Ctrl-C).
- * @dependsOn engine-api, step-path-codec, live-run-registry, pr-review, ui-api-contract, validation-error, run-request, rerun-preview-result
+ * @interface handle(request, response, url) → whether it was an API route. Routes (all JSON, under `/api`): GET pipelines; POST validate {path}; POST runs {run request} → {runId}; GET runs?pipeline&limit; GET runs/:id → run view; GET runs/:id/pipeline; GET runs/:id/extra-context; GET runs/:id/review → the run's PRs; GET runs/:id/review/:repo → one PR's review; the PR's Review Buddy under runs/:id/review/:repo/buddy: GET → buddy view, POST start, POST messages {text, context?} → 202, POST stop, POST proposals/:pid {decision}, PATCH and DELETE fixes/:fid; GET runs/:id/nodes/:path/(output/:name | transcript | logs/:stream | context); POST runs/:id/rerun/preview and POST runs/:id/rerun (JSON, or multipart: request + files) → preview | {runId}; POST runs/:id/cancel {force?} (force kills the current step at once, like a second Ctrl-C).
+ * @dependsOn engine-api, step-path-codec, live-run-registry, pr-review, review-buddy, ui-api-contract, validation-error, run-request, rerun-preview-result
  * @rejected Letting the server read `runs/` files directly for what engine-api lacks: it would be a second reader of the run-store layout (r20).
- * @invariant Holds no state and makes no decisions: one engine call (or registry or review call) per route.
+ * @invariant Holds no state and makes no decisions: one engine call (or registry, review or buddy call) per route.
  */
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { stepPathCodec } from '@limnos/engine';
@@ -20,6 +20,8 @@ import type {
   RunPipeline,
   StartedRun,
 } from '../contract/ui-api-contract.js';
+import type { BuddyContext, FixPatch } from '../contract/ui-api-contract.js';
+import type { ReviewBuddy } from './buddy/review-buddy.js';
 import type { LiveRunRegistry } from './live-run-registry.js';
 import type { ReviewService } from './review/review-service.js';
 import type { RunViewReader } from './run-view-reader.js';
@@ -41,7 +43,7 @@ interface RouteRequest {
 }
 
 interface Route {
-  readonly method: 'GET' | 'POST';
+  readonly method: 'GET' | 'POST' | 'PATCH' | 'DELETE';
   readonly pattern: RegExp;
   readonly handle: (route: RouteRequest) => Promise<Reply>;
 }
@@ -61,9 +63,11 @@ export class UiHttpApi {
     private readonly views: RunViewReader,
     private readonly uploads: UploadStager,
     private readonly reviews: ReviewService,
+    private readonly buddy: ReviewBuddy,
   ) {
     const run = `^${API_PREFIX}/runs/${SEGMENT}`;
     const node = `${run}/nodes/${SEGMENT}`;
+    const pr = `${run}/review/${SEGMENT}/buddy`;
     this.routes = [
       { method: 'GET', pattern: new RegExp(`^${API_PREFIX}/pipelines$`), handle: () => this.pipelines() },
       { method: 'POST', pattern: new RegExp(`^${API_PREFIX}/validate$`), handle: r => this.validate(r) },
@@ -77,6 +81,13 @@ export class UiHttpApi {
       { method: 'POST', pattern: new RegExp(`${run}/rerun$`), handle: r => this.rerun(r, 'start') },
       { method: 'GET', pattern: new RegExp(`${run}/review$`), handle: r => this.review(r) },
       { method: 'GET', pattern: new RegExp(`${run}/review/${SEGMENT}$`), handle: r => this.prReview(r) },
+      { method: 'GET', pattern: new RegExp(`${pr}$`), handle: r => this.buddyView(r) },
+      { method: 'POST', pattern: new RegExp(`${pr}/start$`), handle: r => this.buddyStart(r) },
+      { method: 'POST', pattern: new RegExp(`${pr}/messages$`), handle: r => this.buddyMessage(r) },
+      { method: 'POST', pattern: new RegExp(`${pr}/stop$`), handle: r => this.buddyStop(r) },
+      { method: 'POST', pattern: new RegExp(`${pr}/proposals/${SEGMENT}$`), handle: r => this.buddyDecide(r) },
+      { method: 'PATCH', pattern: new RegExp(`${pr}/fixes/${SEGMENT}$`), handle: r => this.buddyUpdateFix(r) },
+      { method: 'DELETE', pattern: new RegExp(`${pr}/fixes/${SEGMENT}$`), handle: r => this.buddyRemoveFix(r) },
       { method: 'GET', pattern: new RegExp(`${node}/output/${SEGMENT}$`), handle: r => this.output(r) },
       { method: 'GET', pattern: new RegExp(`${node}/transcript$`), handle: r => this.transcript(r) },
       { method: 'GET', pattern: new RegExp(`${node}/logs/(stdout|stderr)$`), handle: r => this.logs(r) },
@@ -216,6 +227,64 @@ export class UiHttpApi {
   private async prReview({ params }: RouteRequest): Promise<Reply> {
     const [runId = '', repo = ''] = params;
     return found(await this.reviews.review(runId, repo), `repo ${repo} in run ${runId}`);
+  }
+
+  // ---- review buddy -------------------------------------------------------------------------
+
+  private async buddyView({ params }: RouteRequest): Promise<Reply> {
+    const [runId = '', repo = ''] = params;
+    return found(await this.buddy.view(runId, repo), `repo ${repo} in run ${runId}`);
+  }
+
+  private async buddyStart({ params }: RouteRequest): Promise<Reply> {
+    const [runId = '', repo = ''] = params;
+    return found(await this.buddy.start(runId, repo), `repo ${repo} in run ${runId}`);
+  }
+
+  private async buddyMessage({ params, request }: RouteRequest): Promise<Reply> {
+    const [runId = '', repo = ''] = params;
+    const body = await readJson(request);
+    const text = body['text'];
+    if (typeof text !== 'string') {
+      throw new BadRequest('`text` must be a string');
+    }
+    const sent = await this.buddy.send(runId, repo, text, buddyContext(body['context']));
+    if (sent === undefined) {
+      return notFound(`repo ${repo} in run ${runId}`);
+    }
+    switch (sent.kind) {
+      case 'accepted':
+        return { status: 202, body: sent.view };
+      case 'busy':
+        return message(409, 'the buddy is still answering: wait for it, or stop it');
+      case 'empty':
+        throw new BadRequest('`text` is empty');
+    }
+  }
+
+  private async buddyStop({ params }: RouteRequest): Promise<Reply> {
+    const [runId = '', repo = ''] = params;
+    return found(await this.buddy.stop(runId, repo), `repo ${repo} in run ${runId}`);
+  }
+
+  private async buddyDecide({ params, request }: RouteRequest): Promise<Reply> {
+    const [runId = '', repo = '', proposal = ''] = params;
+    const decision = (await readJson(request))['decision'];
+    if (decision !== 'log' && decision !== 'decline') {
+      throw new BadRequest('`decision` must be `log` or `decline`');
+    }
+    return changed(await this.buddy.decide(runId, repo, proposal, decision), `repo ${repo} in run ${runId}`, 409);
+  }
+
+  private async buddyUpdateFix({ params, request }: RouteRequest): Promise<Reply> {
+    const [runId = '', repo = '', fix = ''] = params;
+    const patch = fixPatch(await readJson(request));
+    return changed(await this.buddy.updateFix(runId, repo, fix, patch), `repo ${repo} in run ${runId}`, 400);
+  }
+
+  private async buddyRemoveFix({ params }: RouteRequest): Promise<Reply> {
+    const [runId = '', repo = '', fix = ''] = params;
+    return changed(await this.buddy.removeFix(runId, repo, fix), `repo ${repo} in run ${runId}`, 404);
   }
 
   // ---- nodes --------------------------------------------------------------------------------
@@ -359,6 +428,14 @@ function found(value: unknown, what: string): Reply {
   return value === undefined ? notFound(what) : ok(value);
 }
 
+/** A buddy change: the new view, `status` with the reason when it was refused, 404 for an unknown PR. */
+function changed(result: { readonly kind: 'ok'; readonly view: unknown } | { readonly kind: 'rejected'; readonly message: string } | undefined, what: string, status: number): Reply {
+  if (result === undefined) {
+    return notFound(what);
+  }
+  return result.kind === 'ok' ? ok(result.view) : message(status, result.message);
+}
+
 export function sendJson(response: ServerResponse, status: number, body: unknown): void {
   const text = JSON.stringify(body);
   response.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'content-length': Buffer.byteLength(text) });
@@ -447,6 +524,56 @@ function recordField(body: Record<string, unknown>, name: string): Record<string
     throw new BadRequest(`\`${name}\` must be an object of strings`);
   }
   return value as Record<string, string>;
+}
+
+/** The selection sent with a buddy message: the known fields with the right types, nothing else. */
+function buddyContext(value: unknown): BuddyContext | undefined {
+  if (value === undefined || value === null) {
+    return undefined;
+  }
+  if (typeof value !== 'object' || Array.isArray(value)) {
+    throw new BadRequest('`context` must be an object');
+  }
+  const body = value as Record<string, unknown>;
+  const line = body['line'] as Record<string, unknown> | undefined | null;
+  const validLine = typeof line === 'object' && line !== null
+    && (line['side'] === 'o' || line['side'] === 'n') && typeof line['line'] === 'number' && typeof line['text'] === 'string'
+    && (line['t'] === '+' || line['t'] === '-' || line['t'] === ' ');
+  return {
+    ...typeof body['file'] === 'string' ? { file: body['file'] } : {},
+    ...typeof body['symbol'] === 'string' ? { symbol: body['symbol'] } : {},
+    ...validLine ? { line: { side: line['side'] as 'o' | 'n', line: line['line'] as number, t: line['t'] as '+' | '-' | ' ', text: line['text'] as string } } : {},
+    ...typeof body['finding'] === 'string' ? { finding: body['finding'] } : {},
+  };
+}
+
+function fixPatch(body: Record<string, unknown>): FixPatch {
+  const patch: Record<string, unknown> = {};
+  for (const key of ['file', 'symbol', 'problem', 'fix'] as const) {
+    const value = body[key];
+    if (value === undefined) {
+      continue;
+    }
+    if (typeof value !== 'string' && !(value === null && (key === 'file' || key === 'symbol'))) {
+      throw new BadRequest(`\`${key}\` must be a string${key === 'file' || key === 'symbol' ? ' or null' : ''}`);
+    }
+    patch[key] = value;
+  }
+  const line = body['line'];
+  if (line !== undefined) {
+    if (line !== null && typeof line !== 'number') {
+      throw new BadRequest('`line` must be a number or null');
+    }
+    patch['line'] = line;
+  }
+  const priority = body['priority'];
+  if (priority !== undefined) {
+    if (priority !== 'must' && priority !== 'nice') {
+      throw new BadRequest('`priority` must be `must` or `nice`');
+    }
+    patch['priority'] = priority;
+  }
+  return patch;
 }
 
 function stringList(body: Record<string, unknown>, name: string): string[] {

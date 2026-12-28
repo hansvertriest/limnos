@@ -60,6 +60,13 @@ All under `/api`.
 | `GET /runs/:id/nodes/:path/context` | | `{ label, path, text }[]`: the files the engine wrote into the node's `context/` folder (text inputs, the current slice) |
 | `GET /runs/:id/review` | | `RunReview`: `{ runId, runStatus, partial, prs }`, one `PrSummary` per repo of the run (see [Review](#review-dyffle)) |
 | `GET /runs/:id/review/:repo` | | `PrReview`: the full review of one repo's PR; `404` for a repo the run doesn't have |
+| `GET /runs/:id/review/:repo/buddy` | | `BuddyView`: the PR's Review Buddy conversation and fix list (see [Review Buddy](#review-buddy)) |
+| `POST /runs/:id/review/:repo/buddy/start` | | `200 BuddyView`; starts the greeting turn when the conversation is empty and no turn runs, else does nothing |
+| `POST /runs/:id/review/:repo/buddy/messages` | `{ text, context? }` | `202 BuddyView` with the user's entry; the reply streams on the buddy stream. `409` while a turn runs, `400` for empty text |
+| `POST /runs/:id/review/:repo/buddy/stop` | | `200 BuddyView` once the running turn (if any) has stopped |
+| `POST /runs/:id/review/:repo/buddy/proposals/:pid` | `{ decision: 'log' \| 'decline' }` | `200 BuddyView`: Log fix or No change on a card; `409` when it is no longer pending |
+| `PATCH /runs/:id/review/:repo/buddy/fixes/:fid` | `FixPatch` | `200 BuddyView`; `400` when the result isn't a valid fix |
+| `DELETE /runs/:id/review/:repo/buddy/fixes/:fid` | | `200 BuddyView`; `404` for an unknown fix |
 | `POST /runs/:id/rerun/preview` | `RerunBody` | `200 RerunPreview` (from `planRerun`, nothing is created), or `422` |
 | `POST /runs/:id/rerun` | `RerunBody` | `201 { runId }`, or `422`. The server owns the run. |
 | `POST /runs/:id/cancel` | `{ force? }` (optional) | `202 { runId, cancelled: true, force }`, or `409` if this server doesn't own the run. `force: true` kills the current step at once, like a second Ctrl-C in the CLI |
@@ -147,6 +154,53 @@ deleting the folder only costs a rebuild.
   - `findings`: repo-level ones: `module-dependency` (`from`, `to`, `via`), `module-cycle`
     (`modules`), `file-cycle` (`files`), new in this PR.
 
+## Review Buddy
+
+Each PR (run + repo) has one **Review Buddy**: an Agent SDK session that talks the user through the
+review and keeps the **fix list** they agree on. Every buddy route answers `404` for a run or repo
+that doesn't exist.
+
+**Turns.** One turn runs at a time per PR. `start` runs the greeting (a summary of the PR from the
+review data) once; `messages` runs a turn for the user's text. The first turn of a session gets a
+digest of the PR (summary, steps, files, symbols, findings); every message turn gets the user's
+selection (`BuddyContext`: `file?`, `symbol?` (dyffle id), `line?` `{ side, line, t, text }`,
+`finding?` in words), the current fix list, and what the user did in the UI since the last turn
+(cards logged or declined, fixes edited or removed). Later turns resume the SDK session by id; when
+it can't be resumed (another machine, a cleared cache) a fresh one gets a recap.
+
+**Tools.** The buddy reads the PR's code at its head commit with `Read`, `Grep` and `Glob`, in a
+detached temporary worktree of the source repo (never the run's worktree; removed when the server
+stops), and has four tools of its own: `propose_fix` (a card), `log_fix` (only after the user
+agreed in words), `finish_review` and `show_diff` (one file's hunks with their steps). It can't
+write anything, and it never offers or starts a rerun.
+
+**Fixes.** A proposal becomes a fix only through the card's **Log fix** (`decision: 'log'`) or
+`log_fix`. A `ReviewFix` is `{ id, repo, file?, symbol?, line?, problem, fix, priority: 'must' |
+'nice', steps, createdAt, updatedAt }`; `steps` (`{ path, label }`) are the nodes that made the
+code it points at: the symbol's steps, else the hunk around `line`, else the file's. Ids (`f1`,
+`f2`, …) are never reused. A `FixPatch` sets any of those fields; `file`, `symbol` and `line` set to
+`null` are cleared, and a changed location finds the steps again.
+
+**Done.** When the user says they're done, the buddy calls `finish_review`: pending cards are
+declined, a `done` entry with its summary closes the conversation and `done` is `true`. A new
+message reopens the review.
+
+**Storage.** `<project>/.limnos/reviews/<run-id>/<repo>/` (both URL-encoded), next to the review
+cache and outside the engine's `runs/` layout:
+
+- `conversation.json`: `{ formatVersion: 1, sessionId?, entries: BuddyEntry[] }`.
+- `fixes.json`: `{ formatVersion: 1, runId, repo, fixes: ReviewFix[], done, doneAt?, nextFix }`.
+- `fixes.md`: the fix list as markdown, for a rerun's extra context: `# Fixes: <repo> (run <id>)`,
+  a line saying whether the review is finished, then `## Must fix` and `## Nice to have`, each fix
+  as `### <n>. <file:line> · <symbol>` (or `Whole PR`) with `- Problem:`, `- Fix:` and
+  `- Made by:` (step labels and storage paths). `<n>` is the fix's place in the list.
+
+**Entries.** `BuddyEntry` is one of `user` (`text`, `context?`), `buddy` (`text`), `proposal`
+(`draft: FixDraft`, `state: 'pending' | 'logged' | 'declined'`, `fixId?`), `note` (`text`, e.g.
+"Logged fix #2") and `done` (`summary`). Every entry has an `id` and an `at` time. A `BuddyView` is
+`{ runId, repo, status: 'idle' | 'thinking' | 'streaming' | 'error', error?, entries, fixes, done }`;
+a reply still streaming is the last entry, with its text so far.
+
 ## Event streams (SSE)
 
 Each frame's SSE `event` is its `type`, and its `data` the JSON frame. A `: ping` comment keeps an
@@ -170,6 +224,20 @@ id) whenever it changed, then `end` once the run is no longer running. There are
 for such a run while it runs.
 
 An unknown run answers `404` instead of a stream.
+
+### `GET /api/runs/:id/review/:repo/buddy/events`
+
+A PR's Review Buddy, live: `snapshot` `{ type, view: BuddyView }` first, then
+
+- `entry` `{ type, entry }`: an entry added, or replaced by its `id` (a card logged or declined, a
+  streamed reply finished);
+- `delta` `{ type, entryId, text }`: reply text to append to that entry (a `buddy` entry to create
+  when it isn't there yet). A tool call ends a reply, so a card lands between the text around it;
+- `status` `{ type, status, error? }`;
+- `fixes` `{ type, fixes, done }`: the whole fix list, after every change.
+
+The stream stays open until the client closes it; there are no SSE ids, so a reconnect starts with a
+fresh snapshot. An unknown run or repo answers `404`.
 
 ### `GET /api/events`
 

@@ -29,7 +29,7 @@ const LIST_EVENTS = `${API_PREFIX}/events`;
 const ENDING: ReadonlySet<EngineEvent['type']> = new Set(['RunFinished', 'RunFailed']);
 
 /** One open SSE connection: frames, heartbeats and its cleanup. */
-class SseConnection {
+export class SseConnection {
   private readonly cleanups: (() => void)[] = [];
   private closed = false;
 

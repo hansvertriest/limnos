@@ -183,14 +183,18 @@ export class ReviewBuddy {
     session.turn = abort;
     session.setStatus('thinking');
     const id = key(session.runId, session.repo);
-    const running = this.runTurn(session, turn, abort).finally(() => {
+    const running = this.runTurn(session, turn, abort).then(async outcome => {
+      await session.saveConversation();
+      // Free before the status says so, so a message sent on `idle` is never refused as busy.
       session.turn = undefined;
       this.running.delete(id);
+      session.setStatus(outcome.status, outcome.error);
     });
     this.running.set(id, running);
   }
 
-  private async runTurn(session: BuddySession, turn: Turn, abort: AbortController): Promise<void> {
+  /** Runs one turn; answers the status it ends in. Never throws. */
+  private async runTurn(session: BuddySession, turn: Turn, abort: AbortController): Promise<{ readonly status: 'idle' | 'error'; readonly error?: string }> {
     const notes = session.takeNotes();
     try {
       if (this.closed) {
@@ -225,17 +229,14 @@ export class ReviewBuddy {
         session.sessionId = result.sessionId;
       }
       if (result.ok || abort.signal.aborted) {
-        session.setStatus('idle');
-      } else {
-        session.restoreNotes(notes);
-        session.setStatus('error', result.error ?? 'the buddy could not answer');
+        return { status: 'idle' };
       }
+      session.restoreNotes(notes);
+      return { status: 'error', error: result.error ?? 'the buddy could not answer' };
     } catch (error) {
       session.closeDraft();
       session.restoreNotes(notes);
-      session.setStatus('error', error instanceof Error ? error.message : String(error));
-    } finally {
-      await session.saveConversation();
+      return { status: 'error', error: error instanceof Error ? error.message : String(error) };
     }
   }
 
