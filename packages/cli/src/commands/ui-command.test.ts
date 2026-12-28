@@ -84,8 +84,8 @@ describe('limnos ui', () => {
     await new Promise(resolve => setTimeout(resolve, 10));
     flags.interrupt();
     expect(await running).toBe(EXIT_OK);
-    expect(calls[0]?.speech).toEqual({ whisperUrl: 'https://whisper.example:8448', ttsUrl: 'http://env-tts:2' });
-    expect(flags.output()).toContain('voice: speech to text https://whisper.example:8448, reading aloud http://env-tts:2');
+    expect(calls[0]?.speech).toEqual({ whisperUrl: 'https://whisper.example:8448', ttsUrl: 'http://env-tts:2', ttsModel: 'kokoro', ttsVoice: 'af_heart' });
+    expect(flags.output()).toContain('voice: speech to text https://whisper.example:8448, reading aloud http://env-tts:2 (kokoro, voice af_heart)');
 
     const none = setup(ui);
     const plain = none.app.main(['ui', '--no-open']);
@@ -94,6 +94,28 @@ describe('limnos ui', () => {
     expect(await plain).toBe(EXIT_OK);
     expect(calls[1]?.speech).toBeUndefined();
     expect(none.output()).toContain('voice: speech to text off, reading aloud off');
+  });
+
+  it('passes the TTS model and voice from the flags, else the environment, else Kokoro\'s af_heart', async () => {
+    const calls: { speech?: object }[] = [];
+    const ui = (): Promise<UiModule> => Promise.resolve({
+      startUiServer: options => {
+        calls.push(options);
+        return Promise.resolve({ url: 'http://127.0.0.1:4317/', close: () => Promise.resolve() });
+      },
+    });
+    const flagged = setup(ui, { LIMNOS_TTS_MODEL: 'env-model', LIMNOS_TTS_VOICE: 'env-voice' });
+    const running = flagged.app.main(['ui', '--no-open', '--tts-url', 'http://127.0.0.1:8880', '--tts-voice', 'bf_emma']);
+    await new Promise(resolve => setTimeout(resolve, 10));
+    flagged.interrupt();
+    expect(await running).toBe(EXIT_OK);
+    expect(calls[0]?.speech).toEqual({ ttsUrl: 'http://127.0.0.1:8880', ttsModel: 'env-model', ttsVoice: 'bf_emma' });
+    const plain = setup(ui);
+    const second = plain.app.main(['ui', '--no-open', '--tts-url', 'http://127.0.0.1:8880', '--tts-model', 'tts-1']);
+    await new Promise(resolve => setTimeout(resolve, 10));
+    plain.interrupt();
+    expect(await second).toBe(EXIT_OK);
+    expect(calls[1]?.speech).toEqual({ ttsUrl: 'http://127.0.0.1:8880', ttsModel: 'tts-1', ttsVoice: 'af_heart' });
   });
 
   it('rejects a speech URL that is not http(s)', async () => {

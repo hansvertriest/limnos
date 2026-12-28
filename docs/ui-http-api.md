@@ -230,7 +230,8 @@ passes requests on, so nothing goes to a cloud service unless you point it at on
   only non-speech tags (`[BLANK_AUDIO]`) counts as nothing heard.
 - **Text to speech**: an OpenAI-compatible server (Kokoro-FastAPI, a Piper wrapper), set with
   `--tts-url <url>` or `LIMNOS_TTS_URL`. Text goes to `POST <url>/v1/audio/speech` as
-  `{ model: "kokoro", voice: "af_heart", input, response_format: "mp3" }`.
+  `{ model, voice, input, response_format: "mp3" }`; the model and voice come from `--tts-model` /
+  `LIMNOS_TTS_MODEL` and `--tts-voice` / `LIMNOS_TTS_VOICE`, by default `kokoro` and `af_heart`.
 
 A flag wins over its variable. A service counts as available when any HTTP request to its URL gets
 an answer; that is asked at most every 30 s, and again right after a failed request. The reason a

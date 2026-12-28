@@ -58,7 +58,7 @@ run <pipeline> [--input k=v]... [--repo name=path]... [--to <step>] [--quiet|--v
 rerun <run-id> --from <step>[:<slice>] [--snapshot | --pipeline <path>] [--input k=v]... [--context-text <text>]... [--context-file <path>]... [--to <step>] [--patch] [--dry-run [--json]] [--quiet|--verbose]
 list [--pipeline <name>] [--limit N] [--json]
 show <run-id> [--step <id>[:<slice>[/<sub-step>]]] [--repo <name>] [--transcript] [--json]
-ui [--host <addr>] [--port N] [--no-open] [--whisper-url <url>] [--tts-url <url>]
+ui [--host <addr>] [--port N] [--no-open] [--whisper-url <url>] [--tts-url <url>] [--tts-model <model>] [--tts-voice <voice>]
 ```
 
 ## The UI
@@ -86,6 +86,13 @@ OpenAI-compatible TTS server (such as Kokoro-FastAPI) with `--tts-url <url>` or 
 
 ```sh
 npx limnos ui --whisper-url http://127.0.0.1:8080 --tts-url http://127.0.0.1:8880
+```
+
+`--tts-model <model>` (or `LIMNOS_TTS_MODEL`) and `--tts-voice <voice>` (or `LIMNOS_TTS_VOICE`) pick
+the TTS server's model and voice; they default to Kokoro-FastAPI's `kokoro` and `af_heart`:
+
+```sh
+npx limnos ui --tts-url http://127.0.0.1:8880 --tts-voice bf_emma
 ```
 
 Without a Whisper server the mic is off; without a TTS server replies stay text only. See
