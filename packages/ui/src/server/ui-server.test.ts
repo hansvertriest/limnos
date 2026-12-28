@@ -290,6 +290,23 @@ describe('the UI server', () => {
     expect(done.nodes.map(node => node.status)).toEqual(['succeeded', 'succeeded']);
   });
 
+  it('cancels a paused run, even one this server does not follow', async () => {
+    executor.close();
+    await writeFile(join(project.root, 'pipelines/ui-pause.yaml'), PAUSE_PIPELINE);
+    const started = await call<StartedRun>('POST', routes.runs(), { pipeline: 'pipelines/ui-pause.yaml', repos: { a: 'a' } });
+    const runId = started.body.runId;
+    await waitFor(async () => (await call<RunView>('GET', routes.run(runId))).body.nodes.some(node => node.path === 'wait' && node.status === 'running'));
+    expect((await call('POST', routes.pause(runId))).status).toBe(202);
+    executor.open();
+    expect((await settle(runId)).run.status).toBe('paused');
+
+    expect(await call('POST', routes.cancel(runId))).toEqual({ status: 202, body: { runId, cancelled: true, force: false } });
+    const view = await settle(runId);
+    expect(view.run).toMatchObject({ status: 'failed', error: 'the run was cancelled' });
+    expect(view.nodes.map(node => [node.path, node.status])).toEqual([['wait', 'succeeded'], ['last', 'skipped']]);
+    expect((await call('POST', routes.cancel(runId))).status).toBe(409);
+  });
+
   it('at start, ends a run whose process died mid-run, and leaves one a live process runs; the run stream then ends', async () => {
     executor.close();
     const here = hostname();

@@ -99,7 +99,7 @@ function RunHeader({ state }: { readonly state: RunViewState }) {
   const extra = useResource<ExtraContextItem[]>(run.extraContext.length > 0 ? `extra:${run.id}` : null, () => api.getExtraContext(run.id));
   const doCancel = async (): Promise<void> => {
     try {
-      await api.cancel(run.id, { force });
+      await api.cancel(run.id, { force: force && run.status !== 'paused' });
       setConfirm(false);
     } catch (error) {
       setCancelError(error instanceof ApiFailure ? error.message : String(error));
@@ -150,17 +150,17 @@ function RunHeader({ state }: { readonly state: RunViewState }) {
           {confirm && cancel.enabled && (
             <div class="pop">
               <div style={{ fontWeight: 600, marginBottom: '6px' }}>Cancel {run.id}?</div>
-              <p>The current step is stopped, the run is saved as failed with “the run was cancelled”, and every later node ends as skipped. Branches and commits made so far stay.</p>
-              <label class="fnt" style={{ display: 'flex', gap: '7px', alignItems: 'flex-start', margin: '0 0 10px', fontSize: '12px' }}>
+              <p>{run.status === 'paused' ? 'Nothing is running: ' : 'The current step is stopped, '}the run is saved as failed with “the run was cancelled”, and every later node ends as skipped. Branches and commits made so far stay.</p>
+              {run.status !== 'paused' && <label class="fnt" style={{ display: 'flex', gap: '7px', alignItems: 'flex-start', margin: '0 0 10px', fontSize: '12px' }}>
                 <input type="checkbox" checked={force} onChange={e => setForce((e.target as HTMLInputElement).checked)} />
                 <span><b class="mut">Force</b>: kill the current step now instead of letting it stop (like a second Ctrl-C). Its uncommitted changes may be half-written.</span>
-              </label>
+              </label>}
               {cancelError !== null && <p style={{ color: 'var(--fl)' }}>{cancelError}</p>}
               <div style={{ display: 'flex', gap: '8px', justifyContent: 'flex-end' }}>
-                <button class="sec" onClick={() => setConfirm(false)}>Keep running</button>
-                <button class="dng solid" onClick={() => void doCancel()}>{force ? 'Force cancel' : 'Cancel run'}</button>
+                <button class="sec" onClick={() => setConfirm(false)}>{run.status === 'paused' ? 'Keep it paused' : 'Keep running'}</button>
+                <button class="dng solid" onClick={() => void doCancel()}>{force && run.status !== 'paused' ? 'Force cancel' : 'Cancel run'}</button>
               </div>
-              <p class="fnt" style={{ margin: '10px 0 0', fontSize: '11px' }}>Only runs started from this UI can be cancelled here. A run started with <code>limnos run</code> is cancelled with Ctrl-C in its terminal.</p>
+              {run.status !== 'paused' && <p class="fnt" style={{ margin: '10px 0 0', fontSize: '11px' }}>Only runs started from this UI can be cancelled here. A run started with <code>limnos run</code> is cancelled with Ctrl-C in its terminal.</p>}
             </div>
           )}
         </span>

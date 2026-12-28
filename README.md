@@ -62,6 +62,9 @@ next sub-step. The run is saved as `paused` with the rest `pending`. `list` and 
   process that started the run is gone.
 - Or edit the pipeline and `limnos rerun <run-id> --from <next step>`: a paused run reruns like a
   failed one. A paused `run` exits 0.
+- Or `limnos cancel <run-id>` (or the UI's Cancel run) ends it as cancelled, from any terminal:
+  the pending steps are skipped and the run fails with "the run was cancelled". A running run is
+  still cancelled where it runs (Ctrl-C, or the UI that started it).
 
 Commands (`npx limnos --help`):
 
@@ -71,6 +74,7 @@ run <pipeline> [--input k=v]... [--repo name=path]... [--to <step>] [--quiet|--v
 rerun <run-id> --from <step>[:<slice>] [--snapshot | --pipeline <path> | --pipeline-dir <dir>] [--input k=v]... [--context-text <text>]... [--context-file <path>]... [--to <step>] [--patch] [--dry-run [--json]] [--quiet|--verbose]
 pause <run-id> [--cancel]
 resume <run-id> [--quiet|--verbose]
+cancel <run-id>
 list [--pipeline <name>] [--limit N] [--json]
 show <run-id> [--step <id>[:<slice>[/<sub-step>]]] [--repo <name>] [--transcript] [--json]
 ui [--host <addr>] [--port N] [--no-open] [--whisper-url <url>] [--tts-url <url>] [--tts-model <model>] [--tts-voice <voice>]

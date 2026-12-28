@@ -1,4 +1,4 @@
-// `limnos pause` and `limnos resume` against the real engine on throwaway git repos: a run in one
+// `limnos pause`, `limnos resume` and `limnos cancel` against the real engine on throwaway git repos: a run in one
 // "terminal" paused from another, then listed, shown and resumed.
 import { execFileSync } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { CliApp } from './cli-app.js';
 import { EXIT_FAILED, EXIT_OK } from './support/command.js';
+import { CancelCommand } from './commands/cancel-command.js';
 import { ListCommand } from './commands/list-command.js';
 import { PauseCommand } from './commands/pause-command.js';
 import { ResumeCommand } from './commands/resume-command.js';
@@ -38,7 +39,7 @@ async function repo(name: string): Promise<void> {
 /** One CLI invocation, as if typed in its own terminal. */
 async function cli(...argv: string[]): Promise<{ code: number; out: string }> {
   let out = '';
-  const app = new CliApp([new RunCommand(), new PauseCommand(), new ResumeCommand(), new ListCommand(), new ShowCommand()], {
+  const app = new CliApp([new RunCommand(), new PauseCommand(), new ResumeCommand(), new CancelCommand(), new ListCommand(), new ShowCommand()], {
     cwd: root, out: t => (out += `${t}\n`), err: t => (out += `${t}\n`), interrupts: () => () => undefined,
   });
   return { code: await app.main(argv), out };
@@ -111,6 +112,21 @@ describe('limnos pause and resume', () => {
     const run = await running;
     expect(run.code).toBe(EXIT_OK);
     expect(run.out).toContain(`✓ run ${id} succeeded`);
+  });
+
+  it('cancels a paused run from another terminal: its pending steps are skipped', async () => {
+    const running = cli('run', 'pipelines/slow.yaml', '--repo', 'a=a', '--repo', 'b=b');
+    const id = await whenListing();
+    await cli('pause', id);
+    expect((await running).out).toContain(`run ${id} paused before write-b`);
+    const cancel = await cli('cancel', id);
+    expect(cancel.code).toBe(EXIT_OK);
+    expect(cancel.out).toContain(`run ${id}: cancelled`);
+    const show = await cli('show', id);
+    expect(show.out).toContain('the run was cancelled');
+    expect(show.out).toMatch(/write-b {2}command {2}skipped/);
+    expect(await cli('cancel', id)).toMatchObject({ code: EXIT_FAILED, out: expect.stringContaining('only a paused run can be cancelled') as unknown });
+    expect((await cli('cancel')).out).toContain('usage: limnos cancel <run-id>');
   });
 
   it('refuses a run that is not running or not paused', async () => {

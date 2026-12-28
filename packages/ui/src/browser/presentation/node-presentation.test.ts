@@ -61,6 +61,8 @@ describe('node-presentation', () => {
     expect(cancelAction(run(), true)).toEqual({ shown: true, enabled: true });
     expect(cancelAction(run(), false)).toMatchObject({ shown: true, enabled: false, hint: expect.stringContaining('Ctrl-C') as unknown });
     expect(cancelAction(run({ status: 'succeeded' }), true).shown).toBe(false);
+    expect(cancelAction(run({ status: 'paused', pausedBefore: 'report' }), false)).toEqual({ shown: true, enabled: true });
+    expect(cancelAction(run({ status: 'paused' }), true)).toEqual({ shown: true, enabled: true });
   });
 
   it('shows a paused run as banked ember, still', () => {

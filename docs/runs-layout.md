@@ -30,6 +30,7 @@ runs/<id>/
   run.json             the run record
   refs.json            branch state per repo
   pause-request.json   only while a pause is requested (below)
+  claim.json           only while a resume or a cancel takes a paused run up (below)
   events.jsonl         every event, one JSON object per line
   run.log              a plain, human-readable log
   pipeline/            snapshot of the pipeline and the files it references
@@ -100,6 +101,26 @@ would execute, and about once a second while a node runs, and publishes `PauseRe
   with the next `seq`, and the walk goes on from the next pending node with the run's own
   `pipeline/` snapshot, its worktrees and the branches in `refs.json`. `durationMs` leaves out the
   time spent paused.
+- A request file left over from before the pause (one that came too late to be acted on) is
+  removed when the run resumes, so it doesn't pause the run again before its first node.
+- The resume takes up the workspace (checks out the branches in `refs.json`) before it writes
+  anything. When that fails (a run branch was deleted, a worktree is gone) the resume is refused
+  with `run-setup-failed` and the run stays `paused`, untouched, to be fixed and resumed again.
+- Cancelling a paused run (`cancelRun`, from any process: `limnos cancel`, the UI's Cancel run)
+  ends it as a cancel ends a running run: its `pending` nodes become `skipped`, the run `failed`
+  with `error: "the run was cancelled"`, `pausedBefore`/`pausedAt` removed, `durationMs` the time
+  it executed, and `RunFailed` published with the next `seq`. A running run is cancelled only by
+  the process that executes it.
+
+### Taking up a paused run: `claim.json`
+
+A resume and a cancel each hold the run's claim from reading `run.json` until they have written
+its new status, so of two at the same time (two terminals, a terminal and the UI, a double click)
+exactly one acts; the other is refused with `invalid-run-state`. The claim is `claim.json` (`{
+"pid": <n>, "host": <name>, "claimedAt": <ISO> }`), created exclusively (it fails when the file
+exists) and removed as soon as the status is written, so it lives for seconds. A claim whose
+process on the same host is gone, or one older than 5 minutes, is stale and taken over. Clients
+only read it, if at all: a run with a `claim.json` is being taken up right now.
 
 ## `run.json`
 
