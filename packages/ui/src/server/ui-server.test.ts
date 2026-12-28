@@ -3,6 +3,7 @@
 import { Agent, request as httpRequest } from 'node:http';
 import { existsSync } from 'node:fs';
 import { readdir, readFile, writeFile } from 'node:fs/promises';
+import { hostname } from 'node:os';
 import { join } from 'node:path';
 import { createEngine } from '@limnos/engine';
 import type { EngineConfig } from '@limnos/engine';
@@ -208,6 +209,43 @@ describe('the UI server', () => {
 
     elsewhere.handle.cancel();
     await elsewhere.handle.done;
+  });
+
+  it('at start, ends a run whose process died mid-run, and leaves one a live process runs; the run stream then ends', async () => {
+    executor.close();
+    const here = hostname();
+    // Two `limnos run` processes in a terminal: 4242 is killed mid-run, 4343 still runs.
+    const terminal = (pid: number) => createEngine({ ...config, overrides: { ...config.overrides, processes: { self: { pid, host: here }, isAlive: () => true } } });
+    const started = await Promise.all([4242, 4343].map(pid => terminal(pid).startRun({ pipeline: 'pipelines/ui-demo.yaml', repos: { a: 'a' } })));
+    const [dead, live] = started.map(result => {
+      if (!result.ok) {
+        throw new Error(JSON.stringify(result.errors));
+      }
+      return result.handle;
+    });
+    if (dead === undefined || live === undefined) {
+      throw new Error('no runs');
+    }
+    for (const handle of [dead, live]) {
+      await waitFor(async () => (await call<RunView>('GET', routes.run(handle.runId))).body.nodes.some(node => node.path === 'wait' && node.status === 'running'));
+    }
+    await server.close();
+    server = await startUiServer({
+      config: { ...config, overrides: { ...config.overrides, processes: { self: { pid: process.pid, host: here }, isAlive: pid => pid !== 4242 } } },
+      port: 0, pollMs: 50, heartbeatMs: 1000, buddyAgent,
+    });
+    base = server.url.replace(/\/$/, '');
+    const ended = await call<RunView>('GET', routes.run(dead.runId));
+    expect(ended.body.run).toMatchObject({ status: 'failed', error: "the run's process ended before it finished" });
+    expect(ended.body.nodes.find(node => node.path === 'wait')).toMatchObject({ status: 'failed' });
+    expect(ended.body.nodes.filter(node => node.status === 'pending')).toEqual([]);
+    expect((await call<RunView>('GET', routes.run(live.runId))).body.run.status).toBe('running');
+    expect((await call<RunReview>('GET', routes.review(dead.runId))).body.partial).toBe(false);
+    const { reader } = await SseReader.open(`${base}${routes.runEvents(dead.runId)}`);
+    const frames = await reader.rest();
+    expect(frames.at(-1)).toMatchObject({ event: 'end', data: { type: 'end', status: 'failed' } });
+    live.cancel();
+    await live.done;
   });
 
   it('force-cancels an owned run: the current step is killed and the run saved as cancelled', async () => {

@@ -6,14 +6,15 @@ export type { PreviewAction, PreviewExtraContext, PreviewNode, PreviewReplay, Pr
 export type { EngineEvent, EventBody, EventEnvelope, EventType, LogStream } from './events/engine-event.js';
 export type { EventFilter, EventListener } from './events/event-bus.js';
 export type { ExtraContextFile, ExtraContextRequest, RerunRequest, RunRequest } from './run/run-request.js';
-export type { InputValue, RerunMode, Run, RunDetails, RunStatus, RunSummary } from './run/run.js';
+export type { InputValue, RerunMode, Run, RunDetails, RunOwner, RunStatus, RunSummary } from './run/run.js';
+export type { RecoveredRun, RecoverOptions } from './runner/orphan-recovery.js';
 export type { ExtraContextEntry, ExtraContextItem } from './run/extra-context.js';
 export type { RepoBinding } from './run/repo-binding.js';
 export type { BranchRef, Refs, RepoRefs, RepoRestore, RestoredSlice } from './run/refs.js';
 export type { Fingerprint, FingerprintComponent } from './fingerprint/fingerprint.js';
 export type { StepRun, StepStatus, TokenUsage } from './run/step-run.js';
 export type { ContextFile, RunFilter, TranscriptEntry } from './store/run-store.js';
-export type { EngineConfig, EngineOverrides, FileSystem } from './config/engine-config.js';
+export type { EngineConfig, EngineOverrides, FileSystem, ProcessTable } from './config/engine-config.js';
 export type { Pipeline } from './pipeline/pipeline.js';
 export type {
   AgentStep,

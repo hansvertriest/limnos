@@ -2,7 +2,7 @@
  * @mechanic event-journal
  * @responsibility Persist every event of a run as `events.jsonl` and a plain `run.log`.
  * @hides A subscriber on the event bus. Hides line formats and appending through run-store paths. It is how out-of-process clients follow or replay a run.
- * @interface attach(run id) on run start → detach at the end; no other interface.
+ * @interface attach(run id) on run start → detach at the end; append(run id, event) for an event written outside a run's bus.
  * @dependsOn event-bus, run-store, engine-event
  * @rejected Having the runner write log lines next to emitting events: two code paths that drift and double every call site.
  */
@@ -41,15 +41,23 @@ export class EventJournal {
     };
     return this.events.subscribe(event => {
       try {
-        this.store.appendEvent(runId, event);
-        const line = logLine(event);
-        if (line !== undefined) {
-          this.store.appendRunLog(runId, `${event.time} ${line}`);
-        }
+        this.append(runId, event);
       } catch (error) {
         report(event, error);
       }
     }, { runId });
+  }
+
+  /**
+   * Journals one event that no bus carries, already numbered and timed: what an engine writes for
+   * a run another process left (orphan-recovery). Throws when the write fails.
+   */
+  public append(runId: string, event: EngineEvent): void {
+    this.store.appendEvent(runId, event);
+    const line = logLine(event);
+    if (line !== undefined) {
+      this.store.appendRunLog(runId, `${event.time} ${line}`);
+    }
   }
 }
 

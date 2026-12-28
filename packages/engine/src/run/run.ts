@@ -1,6 +1,6 @@
 /**
  * @entity run
- * @holds A run's record (run.json): formatVersion (2), id (`20261223-1412-a3f`), pipeline name, input values, repo bindings, parent + from + mode (reruns), extra context, to, status (running, succeeded, failed), timings, cost and token totals, warnings (e.g. changed earlier steps, dropped slices). A list view uses a summary of it (id, pipeline, status, mode, parent, duration, cost).
+ * @holds A run's record (run.json): formatVersion (2), id (`20261223-1412-a3f`), pipeline name, input values, repo bindings, parent + from + mode (reruns), extra context, to, status (running, succeeded, failed), timings, cost and token totals, warnings (e.g. changed earlier steps, dropped slices), and the owner (pid and host of the process that executes it). A list view uses a summary of it (id, pipeline, status, mode, parent, duration, cost).
  * @invariant formatVersion is written on every run; readers refuse a format they don't know.
  * @invariant A parent run is never changed by its reruns.
  * @invariant Status is written after every state change, so a crashed run is still readable.
@@ -40,6 +40,18 @@ export interface Run {
   readonly tokens: TokenUsage;
   readonly error?: string;
   readonly warnings: readonly string[];
+  /** The process that executes the run; absent in runs written before it was recorded. */
+  readonly owner?: RunOwner;
+}
+
+/**
+ * The process that executes a run: its pid on its host. Lets a client tell a run whose process
+ * died (it stays `running`) from one that still runs.
+ * @entity run
+ */
+export interface RunOwner {
+  readonly pid: number;
+  readonly host: string;
 }
 
 /**

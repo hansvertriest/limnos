@@ -1,7 +1,7 @@
 /**
  * @mechanic pipeline-runner
  * @responsibility Own a run from creation to its final status: walk the steps in order, stop on failure, stop after `to`, stop when cancelled, and skip reused nodes.
- * @hides A service. Hides run creation (store, snapshot, workspace, journal), dispatching each top-level step to step-runner or stack-runner, applying a rerun plan (record parent, from, mode and extra context, snapshot from the right root, restore branches, reuse the nodes before the point and collect their warnings, pass each later node its treatment and previous result), putting the extra context into the execution scope only for nodes that run again, a dry mode for rerun previews (walk only the reuse phase, in the scratch store and workspace it was built with, and stop before the first node that would execute), the growing execution scope, run status transitions, skipped nodes and totals (reused nodes cost nothing).
+ * @hides A service. Hides run creation (store, snapshot, workspace, journal, the owner process it records in `run.json`), dispatching each top-level step to step-runner or stack-runner, applying a rerun plan (record parent, from, mode and extra context, snapshot from the right root, restore branches, reuse the nodes before the point and collect their warnings, pass each later node its treatment and previous result), putting the extra context into the execution scope only for nodes that run again, a dry mode for rerun previews (walk only the reuse phase, in the scratch store and workspace it was built with, and stop before the first node that would execute), the growing execution scope, run status transitions, skipped nodes and totals (reused nodes cost nothing).
  * @interface create(pipeline, bound request, { to, rerun?, dry? }) → a prepared run (run id) whose execute(abort signal?) walks it and resolves to the final run; an aborted signal stops the current step and fails the run as cancelled. Creation and execution are split so a client can subscribe before the first event.
  * @dependsOn step-runner, stack-runner, run-workspace, run-store, event-bus, event-journal, execution-scope, run, input-binder, step-path-codec, rerun-plan, pipeline, repo-binding, step-run
  * @rejected Making reruns a separate runner: two walkers that drift. A rerun is a normal run with a plan of reused nodes.
@@ -14,6 +14,7 @@ import type { BoundRequest } from '../inputs/input-binder.js';
 import type { Pipeline } from '../pipeline/pipeline.js';
 import type { RerunPlan } from '../rerun/rerun-plan.js';
 import { RUN_FORMAT_VERSION } from '../run/run.js';
+import type { RunOwner } from '../run/run.js';
 import type { Run } from '../run/run.js';
 import type { StepRun } from '../run/step-run.js';
 import type { RunStore } from '../store/run-store.js';
@@ -68,6 +69,8 @@ export class PipelineRunner {
     private readonly stacks: Pick<StackRunner, 'run'>,
     private readonly projectRoot: string,
     private readonly now: () => Date = () => new Date(),
+    /** The process that executes the runs, recorded as their owner. */
+    private readonly owner?: RunOwner,
   ) {}
 
   /**
@@ -104,6 +107,7 @@ export class PipelineRunner {
         tokens: { input: 0, output: 0 },
         extraContext,
         warnings: [],
+        ...this.owner !== undefined ? { owner: { pid: this.owner.pid, host: this.owner.host } } : {},
       };
       await this.store.writeRun(run);
       pending = pipeline.steps.map((step, order): StepRun => ({

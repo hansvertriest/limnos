@@ -13,7 +13,7 @@ context (`extraContext: []`), and a v1 rerun reads as `mode: reforge`. What v2 a
 `extra-context/` folder and the `run.json` fields `mode` and `extraContext`. Patch mode added only
 optional fields (`patchedFrom`, `replayed` and `resolvedConflicts` in `status.json`, the fingerprint
 component `basis`, the `Replayed` event and `StepStarted.patch`), so it is still version 2: a reader
-that doesn't know them can ignore them.
+that doesn't know them can ignore them. The same goes for `owner` in `run.json`.
 
 ## Run id
 
@@ -64,7 +64,14 @@ runs/<id>/
   ignore stray `*.tmp` files.
 - `events.jsonl`, `run.log`, `transcript.jsonl` and the `*.log` files are append-only.
 - State is written on every change, so a crashed or still-running run is readable. A run whose
-  process died stays `running`.
+  process died stays `running` until an engine recovers it (`recoverOrphanedRuns`, which `limnos ui`
+  calls at start). An engine ends a run as orphaned when its `owner` ran on this host and that pid
+  no longer exists, or, for a run without an `owner`, when neither `events.jsonl` nor `run.json`
+  has changed for an hour. Such a run is ended as a cancel ends it: the nodes that were running
+  get `failed` with `error: "the run's process ended before it finished"`, the pending ones
+  `skipped`, the run `failed` with the same error and `finishedAt` at its last write.
+  `events.jsonl` gets a `StepFailed` per failed node and a `RunFailed`, numbered after its last
+  event. A run whose owner is alive, or ran on another host, is never touched.
 
 ## `run.json`
 
@@ -88,6 +95,7 @@ runs/<id>/
 | `tokens` | `{ input, output }` | Token totals, same rule |
 | `error` | string? | Why the run failed; `the run was cancelled` after a cancel (Ctrl-C) |
 | `warnings` | string[] | E.g. reused steps whose fingerprint changed |
+| `owner` | `{ pid, host }`? | The process that executes the run (its pid, and `os.hostname()`); absent in runs written before it was recorded |
 
 An extra context entry (`extraContext[]`), in the order the agent gets them:
 

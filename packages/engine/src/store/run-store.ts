@@ -9,7 +9,7 @@
  */
 import { randomBytes } from 'node:crypto';
 import { appendFileSync, mkdirSync } from 'node:fs';
-import { copyFile, cp, mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { copyFile, cp, mkdir, mkdtemp, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import type { EngineEvent, LogStream } from '../events/engine-event.js';
@@ -62,6 +62,7 @@ export interface ContextFile {
 export class UnknownFormatError extends Error {}
 
 const RUN_FILE = 'run.json';
+const EVENTS_FILE = 'events.jsonl';
 const REFS_FILE = 'refs.json';
 const STATUS_FILE = 'status.json';
 const TRANSCRIPT_FILE = 'transcript.jsonl';
@@ -522,7 +523,37 @@ export class RunStore {
 
   /** Appends an event to `events.jsonl`. */
   public appendEvent(id: string, event: EngineEvent): void {
-    appendLine(join(this.runDir(id), 'events.jsonl'), JSON.stringify(event));
+    appendLine(join(this.runDir(id), EVENTS_FILE), JSON.stringify(event));
+  }
+
+  /**
+   * When the run last wrote anything (`events.jsonl`, else `run.json`) and the sequence number of
+   * its last journaled event (0 when it has none), so a writer can continue the journal.
+   */
+  public async lastActivity(id: string): Promise<{ readonly at: Date; readonly seq: number } | undefined> {
+    const dir = this.runDir(id);
+    const events = await readText(join(dir, EVENTS_FILE));
+    let seq = 0;
+    for (const line of (events ?? '').trimEnd().split('\n').reverse()) {
+      try {
+        const event = JSON.parse(line) as { readonly seq?: unknown };
+        if (typeof event.seq === 'number') {
+          seq = event.seq;
+          break;
+        }
+      } catch {
+        continue;
+      }
+    }
+    const times: number[] = [];
+    for (const file of [EVENTS_FILE, RUN_FILE]) {
+      try {
+        times.push((await stat(join(dir, file))).mtimeMs);
+      } catch {
+        continue;
+      }
+    }
+    return times.length === 0 ? undefined : { at: new Date(Math.max(...times)), seq };
   }
 
   /** Appends a line to the plain `run.log`. */

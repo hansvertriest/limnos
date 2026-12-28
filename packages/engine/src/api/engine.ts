@@ -2,15 +2,15 @@
  * @mechanic engine-api
  * @responsibility Be the engine's whole public surface: one facade object plus the exported types.
  * @hides A Facade and composition root (Factory: `createEngine(config)`). Hides every internal class and how they're wired; nothing else is exported from the package except step-path-codec and the entity types.
- * @interface createEngine(engine-config) → Engine { loadPipeline(path) → pipeline | validation-error[]; startRun(run-request) → RunHandle | validation-error[]; rerun(rerun request, with its mode (reforge, or patch: each node from the point starts from its parent result) and extra context) → RunHandle | validation-error[]; planRerun(rerun request) → rerun-preview-result | the same validation-error[]; listRuns(filter) → summaries; getRun(id) → run + step-runs; getStep(id, step-path) → step-run; getNodes(id, step-path) → the step-runs at or under it; readOutput(id, step-path, name); readExtraContext(id) → its entries with their text; readTranscript(id, step-path); readLog(id, step-path, stdout | stderr) → a command's log; readContext(id, step-path) → the files the engine wrote into the node's context folder as label + path + text; listPipelines() → the project's pipeline files (`pipelines/*.yaml`), each loaded (pipeline or validation-error[]); getRunPipeline(id) → the pipeline of a run's snapshot, loaded; getRefs(id, repo?); subscribe(listener, filter) }. RunHandle { runId, subscribe(listener) (replays the run's events published before it subscribed), cancel(), done → run }. Request errors come back as validation errors before a run is created.
- * @dependsOn pipeline-loader, pipeline-validator, template-engine, input-binder, pipeline-runner, rerun-planner, step-runner, stack-runner, run-workspace, run-store, event-bus, event-journal, git-client, step-executor, agent-step-executor, command-step-executor, context-resolver, output-collector, fingerprinter, step-path-codec, engine-config, pipeline, run, step-run, refs, engine-event, validation-error, run-request, step-path, repo-binding, rerun-plan, extra-context, rerun-preview, rerun-preview-result
+ * @interface createEngine(engine-config) → Engine { loadPipeline(path) → pipeline | validation-error[]; startRun(run-request) → RunHandle | validation-error[]; rerun(rerun request, with its mode (reforge, or patch: each node from the point starts from its parent result) and extra context) → RunHandle | validation-error[]; planRerun(rerun request) → rerun-preview-result | the same validation-error[]; listRuns(filter) → summaries; getRun(id) → run + step-runs; getStep(id, step-path) → step-run; getNodes(id, step-path) → the step-runs at or under it; readOutput(id, step-path, name); readExtraContext(id) → its entries with their text; readTranscript(id, step-path); readLog(id, step-path, stdout | stderr) → a command's log; readContext(id, step-path) → the files the engine wrote into the node's context folder as label + path + text; listPipelines() → the project's pipeline files (`pipelines/*.yaml`), each loaded (pipeline or validation-error[]); getRunPipeline(id) → the pipeline of a run's snapshot, loaded; getRefs(id, repo?); subscribe(listener, filter); recoverOrphanedRuns({ quietMs? }) → the runs it ended }. RunHandle { runId, subscribe(listener) (replays the run's events published before it subscribed), cancel(), done → run }. Request errors come back as validation errors before a run is created.
+ * @dependsOn pipeline-loader, pipeline-validator, template-engine, input-binder, pipeline-runner, rerun-planner, step-runner, stack-runner, run-workspace, run-store, event-bus, event-journal, git-client, step-executor, agent-step-executor, command-step-executor, context-resolver, output-collector, fingerprinter, step-path-codec, engine-config, pipeline, run, step-run, refs, engine-event, validation-error, run-request, step-path, repo-binding, rerun-plan, extra-context, rerun-preview, rerun-preview-result, orphan-recovery
  * @rejected Exporting the classes for clients to compose: every client then depends on internals and can't survive a refactor.
  * @invariant Returns plain data or handles, never formatted text.
  * @invariant In-process only in v1; a server can wrap it later without changing it.
  */
 import { readdir } from 'node:fs/promises';
 import { join } from 'node:path';
-import { NodeFileSystem } from '../config/engine-config.js';
+import { NodeFileSystem, NodeProcessTable } from '../config/engine-config.js';
 import type { EngineConfig } from '../config/engine-config.js';
 import { ContextResolver } from '../context/context-resolver.js';
 import type { EngineEvent, LogStream } from '../events/engine-event.js';
@@ -36,6 +36,8 @@ import type { ExtraContextItem } from '../run/extra-context.js';
 import type { RerunRequest, RunRequest } from '../run/run-request.js';
 import type { Run, RunDetails, RunSummary } from '../run/run.js';
 import type { StepRun } from '../run/step-run.js';
+import { OrphanRecovery } from '../runner/orphan-recovery.js';
+import type { RecoveredRun, RecoverOptions } from '../runner/orphan-recovery.js';
 import { PipelineRunner } from '../runner/pipeline-runner.js';
 import type { PreparedRun } from '../runner/pipeline-runner.js';
 import { StackRunner } from '../runner/stack-runner.js';
@@ -144,6 +146,16 @@ export interface Engine {
   getRefs(runId: string, repo: string): Promise<RepoRefs | undefined>;
   /** Events of every run (or one run) this engine executes. */
   subscribe(listener: EventListener, filter?: EventFilter): () => void;
+  /**
+   * Ends the runs that say `running` but whose process is gone (killed mid-run), as a cancel
+   * would: the running nodes fail with `the run's process ended before it finished`, the pending
+   * ones are skipped, the run fails, and `events.jsonl` gets their `StepFailed` and `RunFailed`.
+   * A run is orphaned when its recorded owner ran on this host and that pid no longer exists; a
+   * run without an owner (written before owners were recorded) when it has written nothing for
+   * `quietMs` (an hour by default). Runs of this process, of a live process (a `limnos run` in a
+   * terminal) or of another host are never touched. Returns the runs it ended.
+   */
+  recoverOrphanedRuns(options?: RecoverOptions): Promise<RecoveredRun[]>;
 }
 
 /**
@@ -201,8 +213,13 @@ class LimnosEngine implements Engine {
     scratch: ScratchRunnerFactory,
     git: GitClientFactory,
     private readonly projectRoot: string,
+    private readonly orphans: OrphanRecovery,
   ) {
     this.previewer = new RerunPreviewer(request => this.checkRerun(request), scratch, git);
+  }
+
+  public recoverOrphanedRuns(options?: RecoverOptions): Promise<RecoveredRun[]> {
+    return this.orphans.recover(options);
   }
 
   public async loadPipeline(path: string): Promise<LoadResult> {
@@ -392,6 +409,7 @@ export function createEngine(config: EngineConfig): Engine {
   const fileSystem = overrides.fileSystem ?? new NodeFileSystem();
   const git = overrides.git ?? gitCli;
   const now = overrides.now ?? (() => new Date());
+  const processes = overrides.processes ?? new NodeProcessTable();
   const templates = new TemplateEngine();
   const validator = new PipelineValidator(defaultRules(fileSystem, templates));
   const loader = new PipelineLoader(fileSystem, validator, config.projectRoot);
@@ -402,7 +420,7 @@ export function createEngine(config: EngineConfig): Engine {
   /** The one wiring of a pipeline runner, for real runs and for a preview's scratch runs alike. */
   const runnerOver = (runs: RunStore, events: EventBus, workspaces: RunWorkspaceFactory): PipelineRunner => {
     const steps = new StepRunner(executors, new ContextResolver(runs), templates, new OutputCollector(runs), new Fingerprinter(templates), runs, events, now);
-    return new PipelineRunner(runs, events, new EventJournal(events, runs), workspaces, steps, new StackRunner(steps, runs, events, now), config.projectRoot, now);
+    return new PipelineRunner(runs, events, new EventJournal(events, runs), workspaces, steps, new StackRunner(steps, runs, events, now), config.projectRoot, now, processes.self);
   };
   const runner = runnerOver(store, bus, new RunWorkspaceFactory(git, bus));
   // A preview's own store, bus and workspaces: its events never reach the engine's subscribers.
@@ -420,5 +438,5 @@ export function createEngine(config: EngineConfig): Engine {
       },
     };
   };
-  return new LimnosEngine(loader, new InputBinder(fileSystem, git, config.projectRoot), runner, new RerunPlanner(store, loader, config.projectRoot, fileSystem), store, bus, scratch, git, config.projectRoot);
+  return new LimnosEngine(loader, new InputBinder(fileSystem, git, config.projectRoot), runner, new RerunPlanner(store, loader, config.projectRoot, fileSystem), store, bus, scratch, git, config.projectRoot, new OrphanRecovery(store, new EventJournal(bus, store), processes, now));
 }
