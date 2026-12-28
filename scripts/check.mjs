@@ -28,7 +28,7 @@
 // on a `limnos ui` that is already running (a real buddy session: it costs, and is slow).
 import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -1173,7 +1173,35 @@ async function shoot(url, list) {
   return problems;
 }
 
+/** The newest modification time of the files under `dir`, skipping test files. */
+async function newest(dir) {
+  let latest = 0;
+  for (const entry of await readdir(dir, { recursive: true, withFileTypes: true })) {
+    if (entry.isFile() && !entry.name.endsWith('.test.ts')) {
+      latest = Math.max(latest, (await stat(join(entry.parentPath, entry.name))).mtimeMs);
+    }
+  }
+  return latest;
+}
+
+/** Refuses a build older than its sources, so the check never shoots a stale bundle. */
+async function assertFreshBuild() {
+  const built = [['engine', 'packages/engine/dist/index.js'], ['ui', 'packages/ui/dist/index.js'], ['ui', 'packages/ui/static/assets/main.js']];
+  for (const [pkg, file] of built) {
+    const path = join(ROOT, file);
+    if (!existsSync(path)) {
+      throw new Error(`${file} is missing: run \`npm run build\` first`);
+    }
+    if ((await stat(path)).mtimeMs < await newest(join(ROOT, 'packages', pkg, 'src'))) {
+      throw new Error(`${file} is older than packages/${pkg}/src: run \`npm run build\` first`);
+    }
+  }
+}
+
 async function main() {
+  if (remote === undefined) {
+    await assertFreshBuild();
+  }
   if (remote !== undefined) {
     if (remote.run === undefined) {
       throw new Error('--url needs --run <id>');
