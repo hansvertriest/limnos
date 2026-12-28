@@ -110,7 +110,7 @@ export class UiHttpApi {
       reply = matching.length > 0 ? message(405, `${request.method ?? '?'} is not allowed on ${url.pathname}`) : message(404, `no route ${url.pathname}`);
     } else {
       try {
-        const params = (route.pattern.exec(url.pathname) ?? []).slice(1).map(param => decodeURIComponent(param));
+        const params = (route.pattern.exec(url.pathname) ?? []).slice(1).map(decodeParam);
         reply = await route.handle({ params, url, request });
       } catch (error) {
         reply = error instanceof BadRequest ? message(400, error.message) : message(500, error instanceof Error ? error.message : String(error));
@@ -444,6 +444,15 @@ function notFound(what: string): Reply {
 
 function found(value: unknown, what: string): Reply {
   return value === undefined ? notFound(what) : ok(value);
+}
+
+/** A path segment; a malformed `%` escape is the request's fault (400), not the server's. */
+function decodeParam(param: string): string {
+  try {
+    return decodeURIComponent(param);
+  } catch {
+    throw new BadRequest(`${param} in the path is not valid URL encoding`);
+  }
 }
 
 /** A buddy change: the new view, `status` with the reason when it was refused, 404 for an unknown PR. */

@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -32,5 +32,14 @@ describe('FileBuddyLogStore', () => {
       conversation: { sessionId: 's1', entries: [{ kind: 'buddy', id: 'e1', at: 'a', text: 'hi' }] },
       fixes: { fixes: [fix], done: true, doneAt: 'b', nextFix: 4 },
     });
+  });
+
+  it('refuses a log of a newer formatVersion, and reads one without a version as version 1', async () => {
+    const folder = join(dir, 'r1', 'backend');
+    await mkdir(folder, { recursive: true });
+    await writeFile(join(folder, 'fixes.json'), JSON.stringify({ fixes: [fix], done: false, nextFix: 2 }));
+    expect((await new FileBuddyLogStore(dir).load('r1', 'backend')).fixes.fixes).toEqual([fix]);
+    await writeFile(join(folder, 'conversation.json'), JSON.stringify({ formatVersion: 2, entries: [] }));
+    await expect(new FileBuddyLogStore(dir).load('r1', 'backend')).rejects.toThrow(/formatVersion 2; this limnos reads up to 1/);
   });
 });

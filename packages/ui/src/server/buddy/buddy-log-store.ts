@@ -1,7 +1,7 @@
 /**
  * @mechanic buddy-log-store
  * @responsibility Persist one PR's buddy conversation and fix list, so a reload or a server restart resumes them.
- * @hides The `<project>/.limnos/reviews/<run-id>/<repo>/` layout: `conversation.json` (the entries and the agent session id), `fixes.json` (the fixes, the done flag and the next fix number) and `fixes.md` (the markdown a rerun gets), plus `<run-id>/run-fixes.md` (every PR's list in one), each written to a temp file and renamed so a reader never sees half of one, and URL-encoding run ids and repo names into folder names.
+ * @hides The `<project>/.limnos/reviews/<run-id>/<repo>/` layout: `conversation.json` (the entries and the agent session id), `fixes.json` (the fixes, the done flag and the next fix number) and `fixes.md` (the markdown a rerun gets), plus `<run-id>/run-fixes.md` (every PR's list in one), each written to a temp file and renamed so a reader never sees half of one, and URL-encoding run ids and repo names into folder names, and refusing a file of a newer `formatVersion`.
  * @interface load(runId, repo) → saved buddy log (empty when there is none); saveConversation(…), saveFixes(…); fixesFile(runId, repo) → the path of `fixes.md`; saveRunFixes(runId, markdown) → the path of `run-fixes.md`.
  * @dependsOn ui-api-contract, review-fix-list
  * @rejected Storing it in the run's folder: `runs/` is the engine's layout and its contract (AGENTS.md); a review is the UI's.
@@ -70,10 +70,15 @@ export class FileBuddyLogStore implements BuddyLogStore {
     return path;
   }
 
+  /**
+   * A newer `formatVersion` than this server knows is refused (a newer limnos wrote it; reading it
+   * as ours could lose data on the next save). A file without one is from before versioning, the same
+   * shape as version 1, and read as that.
+   */
   public async load(runId: string, repo: string): Promise<SavedBuddyLog> {
     const folder = this.folder(runId, repo);
-    const conversation = await readJson(join(folder, 'conversation.json'));
-    const fixes = await readJson(join(folder, 'fixes.json'));
+    const conversation = checkedVersion(await readJson(join(folder, 'conversation.json')), join(folder, 'conversation.json'));
+    const fixes = checkedVersion(await readJson(join(folder, 'fixes.json')), join(folder, 'fixes.json'));
     return {
       conversation: {
         ...typeof conversation?.['sessionId'] === 'string' ? { sessionId: conversation['sessionId'] } : {},
@@ -135,6 +140,17 @@ export class MemoryBuddyLogStore implements BuddyLogStore {
     this.logs.set(key, { ...this.logs.get(key) ?? EMPTY_LOG, fixes });
     return Promise.resolve();
   }
+}
+
+/** The error a review saved by a newer limnos raises on load. */
+export class NewerFormatError extends Error {}
+
+function checkedVersion(value: Record<string, unknown> | undefined, path: string): Record<string, unknown> | undefined {
+  const version = value?.['formatVersion'];
+  if (typeof version === 'number' && version > FORMAT_VERSION) {
+    throw new NewerFormatError(`${path} has formatVersion ${version}; this limnos reads up to ${FORMAT_VERSION}. Update limnos to open this review.`);
+  }
+  return value;
 }
 
 async function readJson(path: string): Promise<Record<string, unknown> | undefined> {

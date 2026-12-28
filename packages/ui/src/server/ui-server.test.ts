@@ -373,6 +373,8 @@ describe('the UI server', () => {
     expect((await call<ApiError>('POST', routes.buddyMessages(runId, 'a'), { text: '  ' })).status).toBe(400);
     expect((await call<ApiError>('GET', routes.buddy(runId, 'nope'))).status).toBe(404);
     expect((await SseReader.open(`${base}${routes.buddyEvents('no-such-run', 'a')}`)).status).toBe(404);
+    expect((await fetch(`${base}/api/runs/${runId}/review/%E0%A4%A/buddy/events`)).status).toBe(400);
+    expect((await fetch(`${base}/api/runs/${runId}/review/%E0%A4%A/buddy`)).status).toBe(400);
     reader.close();
   });
 

@@ -24,8 +24,17 @@ export class BuddyEventStream {
     if (match?.[1] === undefined || match[2] === undefined) {
       return false;
     }
-    const runId = decodeURIComponent(match[1]);
-    const repo = decodeURIComponent(match[2]);
+    let runId: string;
+    let repo: string;
+    try {
+      runId = decodeURIComponent(match[1]);
+      repo = decodeURIComponent(match[2]);
+    } catch {
+      // A malformed `%` escape: the request is wrong, not the server.
+      response.writeHead(400, { 'content-type': 'application/json; charset=utf-8' });
+      response.end(JSON.stringify({ message: 'the run id or repo in the path is not valid URL encoding' }));
+      return true;
+    }
     // Frames that arrive while the connection opens are held, then sent after the snapshot.
     const held: BuddyFrame[] = [];
     const live: { connection?: SseConnection } = {};
