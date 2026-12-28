@@ -192,6 +192,14 @@ describe('a NestJS repo', () => {
     expect(cache.basePath(review.summary.baseSha)).toBe(join(project.root, REVIEW_CACHE_DIR, `dyffle-${DYFFLE_VERSION}.f1`, `base-${review.summary.baseSha}.json`));
     expect(DYFFLE_VERSION).toMatch(/^\d+\.\d+\.\d+/);
     expect(cache.hasChange(review.summary.baseSha, review.summary.headSha)).toBe(true);
+    // The head is kept as a base index too: a stack's next PR starts from it.
+    expect(cache.readSync(cache.basePath(review.summary.headSha))?.kind).toBe('base');
+    // dyffle's pages get the merged index, with its checks, once it is ready.
+    const shown = await reviews.viewerIndex(runId, 'a');
+    expect(shown?.checks.status).toBe('ready');
+    expect((JSON.parse(shown?.json ?? '{}') as { checks?: { danglingReferences: unknown[] } }).checks?.danglingReferences).toHaveLength(1);
+    expect(shown?.stats).toMatchObject({ files: 2 });
+    expect(await reviews.source(runId, 'a', 'src/invoice/invoice.service.ts')).toContain('InvoiceService');
     // A new server (fresh jobs) answers ready at once from the cache.
     const fresh = new ReviewService(engine, new AnalysisJobs(new InlineChangeAnalyzer(), cache));
     expect((await fresh.review(runId, 'a'))?.summary.checks.status).toBe('ready');

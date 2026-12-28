@@ -279,6 +279,20 @@ export interface PrSummary {
   readonly steps: readonly string[];
   readonly checks: ReviewChecks;
   readonly counts?: ReviewCheckCounts;
+  /** Where dyffle's own pages for this PR are: frame one of them (see {@link PrViewerPaths}). */
+  readonly viewer?: PrViewerPaths;
+}
+
+/**
+ * The paths (on this server, outside `/api`) of dyffle's pages for one PR: `diff` the GitHub-style
+ * "Files changed" view with line comments (the default), `classic` the folder map. They hold a
+ * secret token, so only the UI knows them. Frame one in an `<iframe sandbox="allow-scripts
+ * allow-forms">`: the page sends a sandbox CSP itself and talks only to its own folder. The pages
+ * link to each other, so the user can switch inside the frame.
+ */
+export interface PrViewerPaths {
+  readonly diff: string;
+  readonly classic: string;
 }
 
 /** `GET runs/:id/review`: the PRs of a run, repo by repo in the run's repo order, slices in stack order. */

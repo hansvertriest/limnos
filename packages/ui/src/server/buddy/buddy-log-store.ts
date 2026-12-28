@@ -16,6 +16,11 @@ import { FixListMarkdown } from './fix-list.js';
 export const REVIEWS_DIR = '.limnos/reviews';
 const FORMAT_VERSION = 1;
 
+/** The folder of one PR's review (`<reviews>/<run-id>/<pr-id>/`), names URL-encoded. */
+export function prReviewFolder(dir: string, runId: string, pr: string): string {
+  return join(dir, encodeURIComponent(runId), encodeURIComponent(pr));
+}
+
 export interface SavedConversation {
   /** The Agent SDK session to resume, once the first turn has run. */
   readonly sessionId?: string;
@@ -55,7 +60,7 @@ export class FileBuddyLogStore implements BuddyLogStore {
   constructor(public readonly dir: string) {}
 
   public folder(runId: string, repo: string): string {
-    return join(this.dir, encodeURIComponent(runId), encodeURIComponent(repo));
+    return prReviewFolder(this.dir, runId, repo);
   }
 
   public fixesFile(runId: string, repo: string): string {

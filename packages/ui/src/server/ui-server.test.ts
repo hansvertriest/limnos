@@ -297,8 +297,15 @@ describe('the UI server', () => {
     expect(list.body).toMatchObject({ runId, runStatus: 'succeeded', partial: false });
     expect(list.body.prs).toHaveLength(1);
     expect(list.body.prs[0]).toMatchObject({ repo: 'a', base: 'main', commits: 0, files: 0, steps: [], checks: { status: 'unsupported' } });
+    // dyffle's pages for it, outside /api: the sandboxed page's `Origin: null` passes, a foreign Host does not.
+    const viewer = list.body.prs[0]?.viewer;
+    expect(viewer?.diff).toMatch(new RegExp(`^/review-viewer/[0-9a-f]{48}/${runId}/a/diff$`));
+    expect(await raw(viewer?.diff ?? '', { host: `127.0.0.1:${server.port}`, origin: 'null' })).toBe(200);
+    expect(await raw(viewer?.diff ?? '', { host: `evil.example:${server.port}` })).toBe(404);
+    expect(await raw(`/review-viewer/${'0'.repeat(48)}/${runId}/a/diff`, { host: `127.0.0.1:${server.port}` })).toBe(404);
     const pr = await call<PrReview>('GET', routes.prReview(runId, 'a'));
     expect(pr.status).toBe(200);
+    expect(pr.body.summary.viewer).toEqual(viewer);
     expect(pr.body).toMatchObject({ runId, steps: [], commits: [], files: [], findings: [] });
     expect((await call<ApiError>('GET', routes.prReview(runId, 'nope'))).status).toBe(404);
     expect((await call<ApiError>('GET', routes.review('no-such-run'))).status).toBe(404);

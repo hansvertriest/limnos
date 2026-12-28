@@ -12,6 +12,7 @@ import { stepPathCodec } from '@limnos/engine';
 import type { Engine, RepoBinding, RepoRefs, Run, StepRun } from '@limnos/engine';
 import type { PrReview, PrSummary, ReviewChecks, ReviewCommit, ReviewStep, RunReview } from '../../contract/ui-api-contract.js';
 import type { AnalysisJobs } from './analysis-jobs.js';
+import { diffOnlyIndex } from './diff-only-index.js';
 import { GitRepo } from './git-repo.js';
 import type { GitCommit, GitReader } from './git-repo.js';
 import { LineAttribution } from './line-attribution.js';
@@ -50,11 +51,27 @@ interface GitData {
   readonly diff: readonly DiffFile[];
 }
 
+/** What dyffle's pages show for one PR (see {@link ReviewService.viewerIndex}). */
+export interface ViewerIndex {
+  /** The index as JSON: the merged index once the checks are ready, else a diff-only one. */
+  readonly json: string;
+  readonly title: string;
+  readonly headSha: string;
+  readonly checks: ReviewChecks;
+  /** Changes whenever the page should reload: the commits or the checks moved. */
+  readonly version: string;
+  readonly stats: { readonly files: number; readonly additions: number; readonly deletions: number; readonly symbols: number };
+}
+
+/** How many PRs' viewer indexes (JSON, up to tens of MB each) stay in memory. */
+const KEEP_VIEWER_INDEXES = 4;
+
 /** Builds PR reviews of runs (Facade over git, attribution, dyffle jobs and the builder). */
 export class ReviewService {
   private readonly gitData = new Map<string, Promise<GitData>>();
   private readonly built = new Map<string, Promise<PrReview>>();
   private readonly support = new Map<string, Promise<Support>>();
+  private readonly viewerJson = new Map<string, Promise<{ readonly json: string; readonly files: ReadonlySet<string>; readonly symbols: number }>>();
   private readonly projects = new ProjectSupport();
 
   constructor(
@@ -117,6 +134,86 @@ export class ReviewService {
     const review = await built;
     // While indexing, the progress moves on without a rebuild.
     return checks.status === 'indexing' ? { ...review, summary: { ...review.summary, checks } } : review;
+  }
+
+  /**
+   * The index dyffle's pages read for a PR: its merged index once the checks are ready, else (while
+   * indexing, after a failure, or in a project dyffle doesn't support) a diff-only index, so the
+   * diff view opens at once. Undefined for an unknown run or PR.
+   */
+  public async viewerIndex(runId: string, prId: string): Promise<ViewerIndex | undefined> {
+    const pr = await this.pr(runId, prId);
+    if (pr === undefined) {
+      return undefined;
+    }
+    const data = await this.data(pr);
+    const checks = await this.checks(pr, data);
+    const built = await this.viewerData(pr, data, checks);
+    return {
+      json: built.json,
+      title: await this.title(pr),
+      headSha: pr.headSha,
+      checks,
+      version: [pr.baseSha, pr.headSha, checks.status].join(':'),
+      stats: {
+        files: data.diff.length,
+        additions: data.diff.reduce((sum, file) => sum + file.additions, 0),
+        deletions: data.diff.reduce((sum, file) => sum + file.deletions, 0),
+        symbols: built.symbols,
+      },
+    };
+  }
+
+  /**
+   * A file's text at the PR's head, for dyffle's `source.json`: only files of the PR's index (the
+   * changed files, and with the checks ready every indexed file), never a removed one.
+   */
+  public async source(runId: string, prId: string, path: string): Promise<string | undefined> {
+    const pr = await this.pr(runId, prId);
+    if (pr === undefined) {
+      return undefined;
+    }
+    const data = await this.data(pr);
+    const built = await this.viewerData(pr, data, await this.checks(pr, data));
+    return built.files.has(path) ? pr.git.show(pr.headSha, path) : undefined;
+  }
+
+  /** Resolves when the PR's dyffle analysis, if one runs, has ended. */
+  public async settled(runId: string, prId: string): Promise<void> {
+    const pr = await this.pr(runId, prId);
+    if (pr !== undefined) {
+      await this.jobs.settled(this.request(pr));
+    }
+  }
+
+  private viewerData(pr: Pr, data: GitData, checks: ReviewChecks): Promise<{ readonly json: string; readonly files: ReadonlySet<string>; readonly symbols: number }> {
+    const ready = checks.status === 'ready' && data.diff.length > 0;
+    const key = [pr.binding.path, pr.baseSha, pr.headSha, ready ? 'merged' : 'diff'].join('\0');
+    let built = this.viewerJson.get(key);
+    if (built === undefined) {
+      built = (async () => {
+        const changed = data.diff.filter(file => file.status !== 'removed').map(file => file.path);
+        const index = ready ? await this.jobs.result(this.request(pr)) : undefined;
+        if (index !== undefined) {
+          const symbols = index.nodes.filter(node => node.change !== undefined && node.kind !== 'file').length;
+          return { json: JSON.stringify(index), files: new Set([...changed, ...index.files.map(file => file.path)]), symbols };
+        }
+        const plain = diffOnlyIndex(data.diff, { title: await this.title(pr), baseRef: pr.baseBranch, baseCommit: pr.baseSha, headCommit: pr.headSha, root: pr.binding.path });
+        return { json: JSON.stringify(plain), files: new Set(changed), symbols: 0 };
+      })();
+      built.catch(() => this.viewerJson.delete(key));
+      remember(this.viewerJson, key, built, KEEP_VIEWER_INDEXES);
+    }
+    return built;
+  }
+
+  /** How a PR is named: `a · 2. API` for a slice's PR, else the repo. */
+  private async title(pr: Pr): Promise<string> {
+    if (pr.slice === undefined) {
+      return pr.binding.name;
+    }
+    const title = await this.sliceTitleOf(pr.run.id, pr.nodes, pr.slice.key);
+    return `${pr.binding.name} · ${pr.slice.index}. ${title ?? pr.slice.id}`;
   }
 
   /** Builds one PR's review: blames every changed file, so it is kept (see {@link review}). */

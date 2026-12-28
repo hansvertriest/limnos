@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { buildBaseIndex, buildOverlay, merge } from 'dyffle';
+import { buildBaseIndex, buildOverlay, merge, rebase } from 'dyffle';
 import type { Index } from 'dyffle';
 import type { ReviewProgress } from '../../contract/ui-api-contract.js';
 import { ReviewCache } from './review-cache.js';
@@ -25,7 +25,8 @@ export type ProgressListener = (progress: ReviewProgress) => void;
 /**
  * dyffle on a PR, the way drums drives it on a branch: a base index of the base commit (from the
  * cache, or built once and cached), an overlay of the head commit with the diff, merged into an
- * index that carries the checks. Each commit is indexed in a detached temp worktree of its own, so
+ * index that carries the checks. The merged index rebased onto the head is cached as that commit's
+ * base index, so a stack's next PR starts from it. Each commit is indexed in a detached temp worktree of its own, so
  * the run's worktree (which a running step may be changing) is never read. Synchronous and CPU
  * bound: run it in a worker (see `dyffle-worker.ts`).
  */
@@ -47,6 +48,12 @@ export function analyzeChange(request: AnalysisRequest, onProgress: ProgressList
   const merged = merge(base, overlay);
   merged.root = request.repoDir;
   cache.writeSync(cache.changePath(request.base, request.head), merged);
+  // The head is the next PR's base (slice n+1 against slice n): keep it as a base index, so that PR skips indexing it.
+  if (cache.readSync(cache.basePath(request.head))?.kind !== 'base') {
+    const next = rebase(merged, request.head);
+    next.root = request.repoDir;
+    cache.writeSync(cache.basePath(request.head), next);
+  }
   return merged;
 }
 

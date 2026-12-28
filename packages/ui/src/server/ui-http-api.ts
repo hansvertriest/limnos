@@ -17,6 +17,8 @@ import type {
   NodeLog,
   NodeOutput,
   PipelineEntry,
+  PrSummary,
+  PrViewerPaths,
   RunPipeline,
   StartedRun,
 } from '../contract/ui-api-contract.js';
@@ -64,6 +66,7 @@ export class UiHttpApi {
     private readonly uploads: UploadStager,
     private readonly reviews: ReviewService,
     private readonly buddy: ReviewBuddy,
+    private readonly viewer: { paths(runId: string, pr: string): PrViewerPaths },
   ) {
     const run = `^${API_PREFIX}/runs/${SEGMENT}`;
     const node = `${run}/nodes/${SEGMENT}`;
@@ -224,12 +227,19 @@ export class UiHttpApi {
 
   private async review({ params }: RouteRequest): Promise<Reply> {
     const [runId = ''] = params;
-    return found(await this.reviews.list(runId), `run ${runId}`);
+    const list = await this.reviews.list(runId);
+    return found(list === undefined ? undefined : { ...list, prs: list.prs.map(pr => this.withViewer(runId, pr)) }, `run ${runId}`);
   }
 
   private async prReview({ params }: RouteRequest): Promise<Reply> {
-    const [runId = '', repo = ''] = params;
-    return found(await this.reviews.review(runId, repo), `repo ${repo} in run ${runId}`);
+    const [runId = '', pr = ''] = params;
+    const review = await this.reviews.review(runId, pr);
+    return found(review === undefined ? undefined : { ...review, summary: this.withViewer(runId, review.summary) }, `PR ${pr} in run ${runId}`);
+  }
+
+  /** A PR summary with the paths of dyffle's pages for it. */
+  private withViewer(runId: string, pr: PrSummary): PrSummary {
+    return { ...pr, viewer: this.viewer.paths(runId, pr.id) };
   }
 
   // ---- review buddy -------------------------------------------------------------------------
@@ -350,9 +360,13 @@ export class LocalhostGuard {
     this.hosts = new Set(['127.0.0.1', 'localhost', ...lanNames].map(name => `${name.toLowerCase()}:${port}`));
   }
 
+  /** Whether a Host header names this server (the check the review viewer makes, which takes any Origin). */
+  public knowsHost(host: string | undefined): boolean {
+    return host !== undefined && this.hosts.has(host.toLowerCase());
+  }
+
   public allows(request: IncomingMessage): boolean {
-    const host = request.headers.host;
-    if (host === undefined || !this.hosts.has(host.toLowerCase())) {
+    if (!this.knowsHost(request.headers.host)) {
       return false;
     }
     const origin = request.headers.origin;
