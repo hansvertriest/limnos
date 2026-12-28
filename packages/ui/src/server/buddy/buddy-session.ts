@@ -128,7 +128,9 @@ export class BuddySession {
     }
   }
 
+  /** Shows a fix card; a draft the list would refuse (a twin of a logged fix) never becomes one, so Log fix can't fail. */
   public propose(draft: FixDraft): string {
+    this.list.check(draft);
     this.closeDraft();
     const id = `p${this.nextProposal++}`;
     this.push({ kind: 'proposal', id, at: this.now(), draft, state: 'pending' });

@@ -50,13 +50,19 @@ export class FixList {
     return this.fixes.find(fix => fix.id === id);
   }
 
-  /** Adds a fix; one with the same location and problem as a fix in the list is refused. */
-  public add(draft: FixDraft, locator: FixLocator, at: string): { readonly list: FixList; readonly fix: ReviewFix } {
+  /** The draft as `add` would store it; refused like `add` refuses it (incomplete, or a twin of a fix in the list). */
+  public check(draft: FixDraft): FixDraft {
     const clean = cleanDraft(draft);
     const twin = this.fixes.findIndex(other => sameFix(other, clean));
     if (twin >= 0) {
       throw new FixRejected(`that is already fix #${twin + 1}`);
     }
+    return clean;
+  }
+
+  /** Adds a fix; one with the same location and problem as a fix in the list is refused. */
+  public add(draft: FixDraft, locator: FixLocator, at: string): { readonly list: FixList; readonly fix: ReviewFix } {
+    const clean = this.check(draft);
     const fix: ReviewFix = { id: `f${this.nextNumber}`, repo: this.repo, ...clean, steps: locator.steps(clean), createdAt: at, updatedAt: at };
     return { list: new FixList(this.repo, [...this.fixes, fix], this.nextNumber + 1), fix };
   }

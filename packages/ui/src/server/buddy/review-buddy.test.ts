@@ -247,6 +247,21 @@ describe('ReviewBuddy', () => {
     expect((await buddy.view('r', 'backend'))?.fixes).toHaveLength(1);
   });
 
+  it('refuses to propose a twin of a logged fix, so no card appears whose Log fix would fail', async () => {
+    const answers: string[] = [];
+    const { buddy } = setup(proposing, async (_turn, _sink, tools) => {
+      answers.push(await tools.proposeFix(DRAFT));
+      return { ok: true };
+    });
+    await buddy.send('r', 'backend', 'Anything?', undefined);
+    await buddy.idle('r', 'backend');
+    await buddy.decide('r', 'backend', 'p1', 'log');
+    await buddy.send('r', 'backend', 'And now?', undefined);
+    await buddy.idle('r', 'backend');
+    expect(answers).toEqual(['Not done: that is already fix #1.']);
+    expect((await buddy.view('r', 'backend'))?.entries.filter(e => e.kind === 'proposal')).toHaveLength(1);
+  });
+
   it('edits and removes fixes, finding the steps again when the location moves, and tells the agent', async () => {
     const { buddy, agent } = setup(proposing);
     await buddy.send('r', 'backend', 'Anything?', undefined);
@@ -296,7 +311,10 @@ describe('ReviewBuddy', () => {
     await buddy.idle('r', 'backend');
     await buddy.decide('r', 'backend', 'p1', 'log');
     await buddy.idle('r', 'backend');
-    const again = new ReviewBuddy(source(), agent.then(proposing), store, new Checkouts());
+    const again = new ReviewBuddy(source(), agent.then(async (_turn, _sink, tools) => {
+      await tools.proposeFix({ ...DRAFT, problem: 'Another problem in the same place.' });
+      return { ok: true, sessionId: 's1' };
+    }), store, new Checkouts());
     expect((await again.view('r', 'backend'))?.fixes).toHaveLength(1);
     await again.send('r', 'backend', 'More?', undefined);
     await again.idle('r', 'backend');
