@@ -55,7 +55,11 @@ second Ctrl-C kills it at once.
 commit and outputs included, then stops before the next step. Inside a stack it stops before the
 next sub-step. The run is saved as `paused` with the rest `pending`. `list` and `show` say
 `paused before <step>`, and `running, pausing` while a request is pending. `limnos pause <run-id>
---cancel` withdraws a request the run hasn't acted on. Then either:
+--cancel` withdraws a request the run hasn't acted on. To pause at a chosen point instead, start
+it with `--pause-after <step>[:<slice>]` (`run` and `rerun`): the run goes on until that step (or
+that slice of a stack) has finished, then pauses before the next one. While it is pending, `list`
+and `show` say `will pause after <step>`; `limnos pause <run-id>` pauses after the current step
+instead and `--cancel` withdraws it. Then either:
 
 - `limnos resume <run-id>` continues the same run in place (same id, worktrees and branches) from
   the next step and follows its progress like `run`. It works from any terminal, and after the
@@ -70,8 +74,8 @@ Commands (`npx limnos --help`):
 
 ```
 validate <pipeline> [--json]
-run <pipeline> [--input k=v]... [--repo name=path]... [--to <step>] [--quiet|--verbose]
-rerun <run-id> --from <step>[:<slice>] [--snapshot | --pipeline <path> | --pipeline-dir <dir>] [--input k=v]... [--context-text <text>]... [--context-file <path>]... [--to <step>] [--patch] [--dry-run [--json]] [--quiet|--verbose]
+run <pipeline> [--input k=v]... [--repo name=path]... [--to <step>] [--pause-after <step>[:<slice>]] [--quiet|--verbose]
+rerun <run-id> --from <step>[:<slice>] [--snapshot | --pipeline <path> | --pipeline-dir <dir>] [--input k=v]... [--context-text <text>]... [--context-file <path>]... [--to <step>] [--pause-after <step>[:<slice>]] [--patch] [--dry-run [--json]] [--quiet|--verbose]
 pause <run-id> [--cancel]
 resume <run-id> [--quiet|--verbose]
 cancel <run-id>

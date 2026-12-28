@@ -95,6 +95,18 @@ would execute, and about once a second while a node runs, and publishes `PauseRe
   its finished sub-nodes `succeeded`. Then `RunPaused` is published and the request file removed.
 - A run that has nothing left to execute (the request came during its last step, or after its
   `to` step) finishes normally; a cancel wins over a pending request. Either way the file is removed.
+- A request may name a target: `{ "requestedAt": <ISO>, "after": "<step>[:<slice>]" }`, the
+  canonical user form (`plan`, `build:02-api`). The run writes it when it is created with
+  `pauseAfter` (`limnos run|rerun --pause-after`, the UI's Pause after); the engine checked it
+  first (a top-level step or a stack's slice, never a sub-step, not after `to`, in a rerun not
+  before the point). `PauseRequested` then carries `after`. A targeted request doesn't pause the
+  run at the next node: it pauses once the named node has finished (a step, a whole stack, or
+  for `step:slice` that slice's last sub-node), before the next node that would execute, exactly
+  as above. When the stack's slice list turns out not to contain the slice, a `Warning` is
+  published and the run pauses before the stack's first slice that runs. A plain request
+  (`limnos pause`, the UI's Pause now) replaces a pending target and publishes `PauseRequested`
+  without `after`; withdrawing removes either. When the run ends before the target (it failed,
+  was cancelled, or the target was its last node) it simply ends and the file is removed.
 - A paused run is not orphaned: recovery only ends `running` runs.
 - Resuming (`resumeRun`, from any process) continues the run in place: `status` back to `running`,
   `pausedBefore`/`pausedAt` removed, `owner` set to the resuming process, `RunResumed` published

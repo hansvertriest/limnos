@@ -49,9 +49,9 @@ All under `/api`.
 |---|---|---|
 | `GET /pipelines` | | `PipelineEntry[]`: every `pipelines/*.yaml` of the project, `{ path, valid, name?, description?, inputs, steps, errors }` (`steps`: the top-level `{ id, kind }` in order, empty when invalid) |
 | `POST /validate` | `{ path }` | `200 PipelineEntry`, or `422` |
-| `POST /runs` | `{ pipeline, inputs?, repos?, to? }` (pipeline path, inputs and repo paths relative to the project root) | `201 { runId }`, or `422`. The server owns the run. |
+| `POST /runs` | `{ pipeline, inputs?, repos?, to?, pauseAfter? }` (pipeline path, inputs and repo paths relative to the project root; `pauseAfter` a top-level step or `step:slice` in user form, not after `to`) | `201 { runId }`, or `422` (an invalid target on path `pauseAfter`). The server owns the run. With `pauseAfter` it pauses once that node has finished |
 | `GET /runs?pipeline=&limit=` | | `RunSummary[]`, newest first |
-| `GET /runs/:id` | | `RunView`: `{ run, nodes, refs, owned, pauseRequested }` (`pauseRequested`: a running run asked to pause that hasn't yet); `nodes` in run order, each a `StepRun` plus `label` |
+| `GET /runs/:id` | | `RunView`: `{ run, nodes, refs, owned, pauseRequested, pauseAfter? }` (the pending pause request of a running run: `pauseRequested` for a plain one, Pause now, that pauses after the current step; `pauseAfter` for a target chosen at launch, canonical user form like `build:02-api`, with `pauseRequested: false`; both gone once it paused or ended); `nodes` in run order, each a `StepRun` plus `label` |
 | `GET /runs/:id/pipeline` | | The run's snapshot pipeline: `{ valid: true, pipeline }` or `{ valid: false, errors }` |
 | `GET /runs/:id/extra-context` | | `ExtraContextItem[]` (inherited first, each with its text) |
 | `GET /runs/:id/nodes/:path/output/:name` | | `{ name, text }` |
@@ -90,12 +90,16 @@ All under `/api`.
   "pipeline": "pipelines/other.yaml",
   "inputs": { "scope": "docs/scope-v2.md" },
   "to": "report",
+  "pauseAfter": "build:04",
   "contextTexts": ["Use JWT, not sessions."],
   "contextFiles": ["notes/auth.md"]
 }
 ```
 
-Only `from` is required; `mode` is `reforge` (default) or `patch`. Send it as JSON, or as
+Only `from` is required; `mode` is `reforge` (default) or `patch`. `pauseAfter` (`step[:slice]`) is
+sent as written and checked by the engine: a node the rerun executes, at or after `from` and not
+after `to`, else `422` on path `pauseAfter`. The preview answers with the accepted `pauseAfter` and
+marks the row the run pauses after (`pausesAfter: true`). Send it as JSON, or as
 `multipart/form-data` with that JSON in the `request` field and files to upload in `files`
 (repeatable). Uploaded files are extra context like `contextFiles`: the server stages them in
 `<project>/.limnos/ui-uploads/`, the engine copies them into the run's `extra-context/`, and the
