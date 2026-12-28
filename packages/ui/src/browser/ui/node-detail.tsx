@@ -501,7 +501,7 @@ function SlicesTable({ state, stack }: { readonly state: RunViewState; readonly 
       <thead><tr><th></th><th>Slice</th><th>Repos</th><th class="num">Duration</th><th class="num">Cost</th></tr></thead>
       <tbody>
         {groups.map(([key, nodes]) => {
-          const display = sliceDisplay(nodes);
+          const display = sliceDisplay(nodes, state.run.status);
           const slice = sliceFor(slices, key);
           const duration = nodes.filter(n => n.status !== 'reused').reduce((sum, n) => sum + (n.durationMs ?? 0), 0);
           const cost = nodes.filter(n => n.status !== 'reused').reduce((sum, n) => sum + (n.costUsd ?? 0), 0);
@@ -527,7 +527,7 @@ function SliceDetail({ state, slicePath }: { readonly state: RunViewState; reado
   const slices = useSlices(state, pipeline, parts.step);
   const groups = slicesOf(state.nodes, parts.step);
   const nodes = groups.get(key) ?? [];
-  const display = sliceDisplay(nodes);
+  const display = sliceDisplay(nodes, state.run.status);
   const slice = sliceFor(slices, key);
   const position = [...groups.keys()].indexOf(key) + 1;
   const point = pointOf(slicePath);

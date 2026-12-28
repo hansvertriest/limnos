@@ -2,11 +2,11 @@
  * @mechanic node-presentation
  * @responsibility Decide how a run or node is shown: its display status, metal, marks and labels.
  * @hides Pure functions. Hides the mapping from stored state to what the user sees: cancelled derived from a failed status with the cancel error, reused shown as tempered (steel), succeeded as bronze, running as ember, a paused run as banked ember (still), skipped and pending as ash, the patch hammer, a running run not owned by this server with no event for 20 minutes shown as stale, durations, cost and the node label (the `step[:slice]` user form arrives with the run view, since the browser can't use step-path-codec).
- * @interface displayNode(node) / displayRun(run, liveness) → { status, tone, word, patched }; sliceDisplay(sub-nodes); timelineRows(nodes); transcriptLine(entry); previewActionDisplay(action); cancelAction(run, owned); axisTicks(total); formatDuration, formatUsd, formatTokens, shortSha.
+ * @interface displayNode(node) / displayRun(run, liveness) / displaySummary(summary, mode?) → { status, tone, word, patched }; sliceDisplay(sub-nodes, runStatus?); timelineRows(nodes); transcriptLine(entry); previewActionDisplay(action); cancelAction(run, owned); pauseAction(run, pauseRequested, nodes); axisTicks(total); formatDuration, formatUsd, formatTokens, shortSha.
  * @dependsOn ui-api-contract
  * @rejected Status rules inside each screen's markup: the derived states (cancelled, tempered, stale) are exactly the ones that drift when written twice.
  */
-import type { RerunPreview, Run, StepRun, TranscriptEntry } from '../../contract/ui-api-contract';
+import type { NodeView, RerunPreview, Run, RunSummary, StepRun, TranscriptEntry } from '../../contract/ui-api-contract';
 
 /** What the user sees as a status. `cancelled` and `stale` are derived; the engine stores neither. */
 export type DisplayStatus = 'succeeded' | 'reused' | 'running' | 'paused' | 'failed' | 'cancelled' | 'pending' | 'skipped' | 'stale';
@@ -80,6 +80,18 @@ export function displaySummaryStatus(status: Run['status'], mode?: Run['mode']):
   return display(status, mode === 'patch');
 }
 
+/** How a run summary looks with its pause state: `paused · before X`, or `running · pausing`. */
+export function displaySummary(summary: Pick<RunSummary, 'status' | 'pausedBefore' | 'pauseRequested'>, mode?: Run['mode']): Display {
+  const patched = mode === 'patch';
+  if (summary.status === 'paused') {
+    return display('paused', patched, summary.pausedBefore === undefined ? undefined : `before ${summary.pausedBefore}`);
+  }
+  if (summary.status === 'running' && summary.pauseRequested === true) {
+    return display('running', patched, 'pausing');
+  }
+  return display(summary.status, patched);
+}
+
 function isStale(liveness: Liveness): boolean {
   if (liveness.owned) {
     return false;
@@ -101,8 +113,16 @@ export function lastActivity(run: Run, nodes: readonly StepRun[]): string {
   return latest;
 }
 
-/** A slice's look, from its sub-nodes: live wins, then failed, cancelled; all reused is tempered. */
-export function sliceDisplay(subNodes: readonly StepRun[]): Display {
+/**
+ * A slice's look, from its sub-nodes: live wins, then failed, cancelled; all reused is tempered.
+ * Inside a paused run (`runStatus`), a half-done slice is paused, not live.
+ */
+export function sliceDisplay(subNodes: readonly StepRun[], runStatus?: Run['status']): Display {
+  const shown = sliceStatus(subNodes);
+  return runStatus === 'paused' && shown.status === 'running' ? display('paused', shown.patched) : shown;
+}
+
+function sliceStatus(subNodes: readonly StepRun[]): Display {
   const statuses = subNodes.map(node => displayNode(node).status);
   const patched = subNodes.some(node => node.patchedFrom !== undefined);
   const all = (status: DisplayStatus): boolean => statuses.length > 0 && statuses.every(s => s === status);
@@ -264,6 +284,32 @@ export function cancelAction(run: Run, owned: boolean): CancelAction {
   return owned
     ? { shown: true, enabled: true }
     : { shown: true, enabled: false, hint: 'Started from a terminal: cancel it with Ctrl-C there.' };
+}
+
+/** What the run header offers for pausing: Pause, the pending request with Undo, or Resume. */
+export type PauseAction =
+  | { readonly kind: 'none' }
+  | { readonly kind: 'pause' }
+  | { readonly kind: 'pausing'; readonly after?: string }
+  | { readonly kind: 'resume'; readonly before?: string };
+
+/**
+ * The pause controls of a run. A pause works wherever the run executes, so ownership doesn't
+ * matter. `labels` maps storage step-paths to the user form; `after` is the step running now.
+ */
+export function pauseAction(run: Run, pauseRequested: boolean, nodes: readonly Pick<NodeView, 'path' | 'kind' | 'status' | 'label'>[] = []): PauseAction {
+  const labelOf = (path: string): string => nodes.find(n => n.path === path)?.label ?? path;
+  if (run.status === 'paused') {
+    return run.pausedBefore === undefined ? { kind: 'resume' } : { kind: 'resume', before: labelOf(run.pausedBefore) };
+  }
+  if (run.status !== 'running') {
+    return { kind: 'none' };
+  }
+  if (!pauseRequested) {
+    return { kind: 'pause' };
+  }
+  const current = nodes.find(n => n.status === 'running' && n.kind !== 'stack');
+  return current === undefined ? { kind: 'pausing' } : { kind: 'pausing', after: current.label };
 }
 
 /** `42s`, `4m 07s`, `1h 03m`; empty for undefined. */

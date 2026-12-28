@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Run, StepRun } from '../../contract/ui-api-contract';
 import {
-  axisTicks, cancelAction, displayNode, displayRun, formatDuration, formatTokens, formatUsd, previewActionDisplay, sliceDisplay, slicesOf, STALE_AFTER_MS,
+  axisTicks, cancelAction, displayNode, displayRun, displaySummary, formatDuration, formatTokens, formatUsd, pauseAction, previewActionDisplay, sliceDisplay, slicesOf, STALE_AFTER_MS,
   tabsFor, timelineRows, transcriptLine,
 } from './node-presentation';
 
@@ -61,6 +61,39 @@ describe('node-presentation', () => {
     expect(cancelAction(run(), true)).toEqual({ shown: true, enabled: true });
     expect(cancelAction(run(), false)).toMatchObject({ shown: true, enabled: false, hint: expect.stringContaining('Ctrl-C') as unknown });
     expect(cancelAction(run({ status: 'succeeded' }), true).shown).toBe(false);
+  });
+
+  it('shows a paused run as banked ember, still', () => {
+    expect(displayRun(run({ status: 'paused', pausedBefore: 'report' }))).toMatchObject({ status: 'paused', tone: 'H', word: 'paused' });
+    expect(displaySummary({ status: 'paused', pausedBefore: 'build/02-ui/implement' })).toMatchObject({ tone: 'H', aside: 'before build/02-ui/implement' });
+    expect(displaySummary({ status: 'running', pauseRequested: true })).toMatchObject({ tone: 'L', aside: 'pausing' });
+    expect(displaySummary({ status: 'running' })).toMatchObject({ aside: 'forging' });
+    expect(displaySummary({ status: 'paused' }, 'patch')).toMatchObject({ patched: true });
+  });
+
+  it('offers Pause on a running run, Undo while pausing and Resume on a paused one, owned or not', () => {
+    const nodes = [
+      { ...node('scope'), label: 'scope' },
+      { ...node('build', { kind: 'stack', status: 'running' }), label: 'build' },
+      { ...node('build/02-ui/implement', { status: 'running' }), label: 'build:02/implement' },
+      { ...node('report', { status: 'pending' }), label: 'report' },
+    ];
+    expect(pauseAction(run(), false, nodes)).toEqual({ kind: 'pause' });
+    expect(pauseAction(run(), true, nodes)).toEqual({ kind: 'pausing', after: 'build:02/implement' });
+    expect(pauseAction(run(), true)).toEqual({ kind: 'pausing' });
+    expect(pauseAction(run({ status: 'paused', pausedBefore: 'report' }), false, nodes)).toEqual({ kind: 'resume', before: 'report' });
+    expect(pauseAction(run({ status: 'paused', pausedBefore: 'gone' }), false, nodes)).toEqual({ kind: 'resume', before: 'gone' });
+    expect(pauseAction(run({ status: 'succeeded' }), true, nodes)).toEqual({ kind: 'none' });
+    expect(pauseAction(run({ status: 'failed' }), false, nodes)).toEqual({ kind: 'none' });
+  });
+
+  it('shows a half-done slice of a paused run as paused, not live', () => {
+    const half = [node('a', { status: 'succeeded' }), node('b', { status: 'pending' })];
+    expect(sliceDisplay(half).status).toBe('running');
+    expect(sliceDisplay(half, 'running').status).toBe('running');
+    expect(sliceDisplay(half, 'paused')).toMatchObject({ status: 'paused', tone: 'H' });
+    expect(sliceDisplay([node('a'), node('b')], 'paused').status).toBe('succeeded');
+    expect(sliceDisplay([node('a', { status: 'pending' })], 'paused').status).toBe('pending');
   });
 
   it('puts a slice heading before the first sub-node of each slice', () => {

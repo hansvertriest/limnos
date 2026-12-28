@@ -173,7 +173,7 @@ function Points({ view, current, preview, onPick }: {
             <span class="tag">{node.path}</span>
           </button>
           {node.kind === 'stack' && [...slicesOf(view.nodes, node.path)].map(([key, subs]) => (
-            <SlicePoint key={key} stack={node.path} sliceKey={key} subs={subs} current={current} reused={reused} onPick={onPick} />
+            <SlicePoint key={key} stack={node.path} sliceKey={key} subs={subs} runStatus={view.run.status} current={current} reused={reused} onPick={onPick} />
           ))}
         </div>
       ))}
@@ -182,10 +182,11 @@ function Points({ view, current, preview, onPick }: {
   );
 }
 
-function SlicePoint({ stack, sliceKey, subs, current, reused, onPick }: {
+function SlicePoint({ stack, sliceKey, subs, runStatus, current, reused, onPick }: {
   readonly stack: string;
   readonly sliceKey: string;
   readonly subs: readonly NodeView[];
+  readonly runStatus: RunView['run']['status'];
   readonly current: string;
   readonly reused: ReadonlySet<string>;
   readonly onPick: (point: string) => void;
@@ -195,7 +196,7 @@ function SlicePoint({ stack, sliceKey, subs, current, reused, onPick }: {
   return (
     <>
       <button class={`pt slc${current === point ? ' on' : ''}${allReused ? ' reuse' : ''}`} onClick={() => onPick(point)}>
-        <Glyph display={sliceDisplay(subs)} />
+        <Glyph display={sliceDisplay(subs, runStatus)} />
         <span>{sliceKey}</span>
         <span class="tag">{point}</span>
       </button>

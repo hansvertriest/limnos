@@ -29,7 +29,7 @@ export function Strata({ state, stack, highlight }: { readonly state: RunViewSta
               <div class="sch">{repo} · {keys.length} slices</div>
               {keys.map((key, i) => {
                 const nodes = groups.get(key) ?? [];
-                const display = sliceDisplay(nodes);
+                const display = sliceDisplay(nodes, run.status);
                 const ref = repoRefs.slices[key];
                 const margin = `0 ${i * 7}px`;
                 const hl = highlight === key ? ' hl' : '';

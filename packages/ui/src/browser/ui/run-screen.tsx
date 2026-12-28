@@ -2,8 +2,8 @@ import { useEffect, useState } from 'preact/hooks';
 import type { ExtraContextItem } from '../../contract/ui-api-contract';
 import { ApiFailure } from '../api/ui-api-client';
 import {
-  axisTicks, cancelAction, displayNode, displayRun, formatDuration, formatTime, formatTokens, formatUsd, shortSha, sliceDisplay,
-  timelineRows,
+  axisTicks, cancelAction, displayNode, displayRun, formatDuration, formatTime, formatTokens, formatUsd, pauseAction, shortSha,
+  sliceDisplay, timelineRows,
 } from '../presentation/node-presentation';
 import type { TimelineRow } from '../presentation/node-presentation';
 import { api, router, runsList, runView } from '../services';
@@ -78,10 +78,25 @@ function RunHeader({ state }: { readonly state: RunViewState }) {
   const [force, setForce] = useState(false);
   const [extraOpen, setExtraOpen] = useState(false);
   const display = displayRun(run, { owned: state.owned, lastEventAt: state.lastEventAt, now: now.value });
+  const failedNode = state.nodes.find(n => n.status === 'failed' && n.kind !== 'stack');
   const cancel = cancelAction(run, state.owned);
+  const pause = pauseAction(run, state.pauseRequested, state.nodes);
+  const [pauseError, setPauseError] = useState<string | null>(null);
+  const [pauseBusy, setPauseBusy] = useState(false);
+  const callPause = async (call: () => Promise<unknown>): Promise<void> => {
+    setPauseBusy(true);
+    setPauseError(null);
+    try {
+      await call();
+    } catch (error) {
+      setPauseError(error instanceof ApiFailure ? error.message : String(error));
+    } finally {
+      setPauseBusy(false);
+    }
+  };
+  const reforgeFrom = pointOf(run.status === 'paused' && run.pausedBefore !== undefined ? run.pausedBefore : failedNode?.path ?? state.nodes[0]?.path ?? '');
   const children = (runsList.runs.value ?? []).filter(r => r.parent === run.id);
   const extra = useResource<ExtraContextItem[]>(run.extraContext.length > 0 ? `extra:${run.id}` : null, () => api.getExtraContext(run.id));
-  const failedNode = state.nodes.find(n => n.status === 'failed' && n.kind !== 'stack');
   const doCancel = async (): Promise<void> => {
     try {
       await api.cancel(run.id, { force });
@@ -121,10 +136,16 @@ function RunHeader({ state }: { readonly state: RunViewState }) {
         {run.mode === 'patch' && <PatchTag />}
         <span class="sp" />
         <span style={{ position: 'relative', display: 'flex', gap: '8px' }}>
+          {pause.kind === 'pause' && (
+            <button class="sec" disabled={pauseBusy} title="Let the current step finish, then stop the run as paused" onClick={() => void callPause(() => api.pause(run.id))}>Pause</button>
+          )}
+          {pause.kind === 'resume' && (
+            <button class="pri" disabled={pauseBusy} title="Continue this run where it paused, on its snapshot" onClick={() => void callPause(() => api.resume(run.id))}>Resume</button>
+          )}
           {cancel.shown && (
             <button class="dng" disabled={!cancel.enabled} title={cancel.hint} onClick={() => setConfirm(!confirm)}>Cancel run</button>
           )}
-          <a class="sec" style={{ textDecoration: 'none' }} href={router.href({ screen: 'rerun', runId: run.id, from: pointOf(failedNode?.path ?? state.nodes[0]?.path ?? ''), mode: 'reforge' })} title="A new run on top of this one, from a point">Reforge / Patch…</a>
+          <a class="sec" style={{ textDecoration: 'none' }} href={router.href({ screen: 'rerun', runId: run.id, from: reforgeFrom, mode: 'reforge' })} title="A new run on top of this one, from a point">Reforge / Patch…</a>
           <ReviewButton run={run} review={review} />
           {confirm && cancel.enabled && (
             <div class="pop">
@@ -145,6 +166,21 @@ function RunHeader({ state }: { readonly state: RunViewState }) {
         </span>
       </div>
       {cancel.shown && !cancel.enabled && <div class="off-hint" style={{ marginTop: '6px' }}>{cancel.hint}</div>}
+      {pause.kind === 'pausing' && (
+        <div class="strip lvs pause">
+          <span>Pausing after {pause.after !== undefined ? <span class="mono">{pause.after}</span> : 'the current step'}…</span>
+          <span class="fnt">the step finishes first</span>
+          <span class="sp" />
+          <button class="lnk" disabled={pauseBusy} onClick={() => void callPause(() => api.pause(run.id, { cancel: true }))}>Undo</button>
+        </div>
+      )}
+      {pause.kind === 'resume' && (
+        <div class="strip lvs pause">
+          <span>Paused{pause.before !== undefined && <> before <span class="mono">{pause.before}</span></>}</span>
+          <span class="fnt">Edit the pipeline, then <a href={router.href({ screen: 'rerun', runId: run.id, from: reforgeFrom, mode: 'reforge' })}>Reforge from <span class="mono">{reforgeFrom}</span></a></span>
+        </div>
+      )}
+      {pauseError !== null && <div class="strip e"><span>{pauseError}</span></div>}
       <div class="facts">
         <span>started <b>{formatTime(run.startedAt)}</b></span>
         <span>duration <b>{formatDuration(duration)}</b></span>
@@ -239,7 +275,7 @@ function TimelineItem({ row, state, start, total, onSelect }: {
   readonly onSelect: (path: string) => void;
 }) {
   if (row.kind === 'slice') {
-    const display = sliceDisplay(row.nodes);
+    const display = sliceDisplay(row.nodes, state.run.status);
     const title = state.sliceTitles[row.path];
     return (
       <button class={`tlg sl${state.selected === row.path ? ' on' : ''}`} onClick={() => onSelect(row.path)}>

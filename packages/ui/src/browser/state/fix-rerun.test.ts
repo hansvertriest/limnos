@@ -84,6 +84,17 @@ describe('fix-rerun point', () => {
     expect(defaultPoint(failed, fixes, 'succeeded')).toBe('report');
   });
 
+  it('starts a paused run at the node it paused before, unless a fix points earlier', () => {
+    const late = [reviewFix('f1', { steps: [step('report')] })];
+    const early = [reviewFix('f1', { steps: [step('build/01-entity/implement')] })];
+    expect(defaultPoint(NODES, late, 'paused', [], 'build/02-api/implement')).toBe('build:02');
+    expect(defaultPoint(NODES, early, 'paused', [], 'build/02-api/implement')).toBe('build:01');
+    expect(defaultPoint(NODES, [], 'paused', [], 'report')).toBe('report');
+    expect(defaultPoint(NODES, [], 'paused', ['slice'], 'report')).toBe('slice');
+    expect(defaultPoint(NODES, late, 'succeeded', [], 'build/02-api/implement')).toBe('report');
+    expect(defaultPoint([], [], 'paused', [], 'report')).toBe('report');
+  });
+
   it('has no default when no fix knows its step', () => {
     expect(defaultPoint(NODES, [reviewFix('f1', { steps: [] })], 'succeeded')).toBeUndefined();
   });

@@ -1,6 +1,6 @@
 import type { RunSummary, RunView } from '../../contract/ui-api-contract';
 import {
-  displayNode, displayRun, displaySummaryStatus, formatDuration, formatTime, formatUsd, lastActivity,
+  displayNode, displayRun, displaySummary, displaySummaryStatus, formatDuration, formatTime, formatUsd, lastActivity,
 } from '../presentation/node-presentation';
 import { api, router, runsList } from '../services';
 import { OfflineBanner } from './offline-banner';
@@ -77,7 +77,7 @@ function RunRow({ run }: { readonly run: RunSummary }) {
   const open = (): void => router.navigate({ screen: 'run', runId: run.id });
   return (
     <tr class={`rr ${display.tone}`} onClick={open}>
-      <td><Pill display={displaySummaryStatus(run.status)} /></td>
+      <td><Pill display={displaySummary(run)} /></td>
       <td class="mono" style={{ fontSize: '12px' }}>
         <a href={router.href({ screen: 'run', runId: run.id })} style={{ textDecoration: 'none' }}>{run.id}</a>
       </td>
@@ -98,6 +98,7 @@ function LiveCard({ summary, view }: { readonly summary: RunSummary; readonly vi
   const current = leaves.filter(node => node.status === 'running').at(-1);
   const done = leaves.filter(node => ['succeeded', 'reused', 'failed'].includes(node.status)).length;
   const run = view?.run;
+  const pausing = summary.pauseRequested === true || view?.pauseRequested === true;
   const display = run === undefined
     ? displaySummaryStatus('running')
     : displayRun(run, { owned: view?.owned ?? false, lastEventAt: lastActivity(run, view?.nodes ?? []), now: now.value });
@@ -106,8 +107,9 @@ function LiveCard({ summary, view }: { readonly summary: RunSummary; readonly vi
       <Glyph display={display} />
       <div>
         <span class="mono" style={{ fontSize: '13px' }}>{summary.id}</span> <span class="mut">· {summary.pipeline}</span>{' '}
-        <span class="fnt">· {display.status === 'stale' ? 'stale, no events for 20 min' : 'forging'}</span>{' '}
+        <span class="fnt">· {display.status === 'stale' ? 'stale, no events for 20 min' : pausing ? 'pausing after' : 'forging'}</span>{' '}
         <span class="mono" style={{ color: 'var(--em)' }}>{current?.label ?? ''}</span>
+        {pausing && <span class="fnt">…</span>}
       </div>
       <div class="mx">
         {view !== undefined && <span>{done} / {leaves.length} nodes</span>}
