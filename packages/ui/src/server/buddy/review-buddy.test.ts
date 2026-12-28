@@ -230,6 +230,23 @@ describe('ReviewBuddy', () => {
     expect(await buddy.runFixes('nope')).toBeUndefined();
   });
 
+  it('logs a card once: Log fix again and the agent logging it after the user answer the same fix', async () => {
+    const answers: string[] = [];
+    const { buddy } = setup(proposing, async (_turn, _sink, tools) => {
+      answers.push(await tools.logFix({ proposal: 'p1' }));
+      answers.push(await tools.logFix({ draft: DRAFT }));
+      return { ok: true };
+    });
+    await buddy.send('r', 'backend', 'Anything?', undefined);
+    await buddy.idle('r', 'backend');
+    expect(await buddy.decide('r', 'backend', 'p1', 'log')).toMatchObject({ kind: 'ok' });
+    expect(await buddy.decide('r', 'backend', 'p1', 'log')).toMatchObject({ kind: 'ok', view: { fixes: [{ id: 'f1' }] } });
+    await buddy.send('r', 'backend', 'yes log it', undefined);
+    await buddy.idle('r', 'backend');
+    expect(answers).toEqual(['Logged as fix #1.', 'Not done: that is already fix #1.']);
+    expect((await buddy.view('r', 'backend'))?.fixes).toHaveLength(1);
+  });
+
   it('edits and removes fixes, finding the steps again when the location moves, and tells the agent', async () => {
     const { buddy, agent } = setup(proposing);
     await buddy.send('r', 'backend', 'Anything?', undefined);

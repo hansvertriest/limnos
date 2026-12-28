@@ -345,7 +345,11 @@ describe('the UI server', () => {
     expect((await call<ApiError>('POST', routes.buddyProposal(runId, 'a', 'p1'), { decision: 'maybe' })).status).toBe(400);
     const logged = await call<BuddyView>('POST', routes.buddyProposal(runId, 'a', 'p1'), { decision: 'log' });
     expect(logged.body.fixes).toMatchObject([{ id: 'f1', file: 'README.md', priority: 'nice' }]);
-    expect((await call<ApiError>('POST', routes.buddyProposal(runId, 'a', 'p1'), { decision: 'log' })).status).toBe(409);
+    // Logging the same card again is a no-op: still one fix.
+    const again = await call<BuddyView>('POST', routes.buddyProposal(runId, 'a', 'p1'), { decision: 'log' });
+    expect(again.status).toBe(200);
+    expect(again.body.fixes).toHaveLength(1);
+    expect((await call<ApiError>('POST', routes.buddyProposal(runId, 'a', 'p1'), { decision: 'decline' })).status).toBe(409);
     const edited = await call<BuddyView>('PATCH', routes.buddyFix(runId, 'a', 'f1'), { priority: 'must', file: null });
     expect(edited.body.fixes[0]).toMatchObject({ priority: 'must' });
     expect(edited.body.fixes[0]?.file).toBeUndefined();

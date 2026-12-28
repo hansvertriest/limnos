@@ -1,7 +1,7 @@
 /**
  * @mechanic review-fix-list
  * @responsibility Own a PR's fix list: add, edit and remove fixes, tie each fix to the steps that made its code, and render the list as `fixes.md`.
- * @hides Fix ids (`f1`, `f2`, … never reused), trimming and checking a draft, finding the steps from the PR review (the symbol's steps, else the hunk around the line, else the file's), clearing location fields, and the markdown wording and order (musts first, then nice to haves, numbered as in the list).
+ * @hides Fix ids (`f1`, `f2`, … never reused), trimming and checking a draft, refusing a fix the list already has (same location and problem), finding the steps from the PR review (the symbol's steps, else the hunk around the line, else the file's), clearing location fields, and the markdown wording and order (musts first, then nice to haves, numbered as in the list).
  * @interface FixList.add(draft) / update(id, patch) / remove(id) → the new list; FixListMarkdown.render(list) → markdown; renderRun(the run's lists) → one markdown, a section per repo.
  * @dependsOn ui-api-contract
  * @rejected The agent naming the step itself: the review data already says which node made each line, and an agent can misread it.
@@ -50,8 +50,13 @@ export class FixList {
     return this.fixes.find(fix => fix.id === id);
   }
 
+  /** Adds a fix; one with the same location and problem as a fix in the list is refused. */
   public add(draft: FixDraft, locator: FixLocator, at: string): { readonly list: FixList; readonly fix: ReviewFix } {
     const clean = cleanDraft(draft);
+    const twin = this.fixes.findIndex(other => sameFix(other, clean));
+    if (twin >= 0) {
+      throw new FixRejected(`that is already fix #${twin + 1}`);
+    }
     const fix: ReviewFix = { id: `f${this.nextNumber}`, repo: this.repo, ...clean, steps: locator.steps(clean), createdAt: at, updatedAt: at };
     return { list: new FixList(this.repo, [...this.fixes, fix], this.nextNumber + 1), fix };
   }
@@ -167,6 +172,12 @@ export function where(fix: { readonly file?: string; readonly symbol?: string; r
     parts.push(`\`${fix.symbol}\``);
   }
   return parts.length > 0 ? parts.join(' · ') : 'Whole PR';
+}
+
+/** Same file, line, symbol and problem (case and spacing aside): the same fix. */
+function sameFix(a: FixDraft, b: FixDraft): boolean {
+  const norm = (text: string): string => text.trim().replace(/\s+/g, ' ').toLowerCase();
+  return a.file === b.file && a.line === b.line && a.symbol === b.symbol && norm(a.problem) === norm(b.problem);
 }
 
 function cleanDraft(draft: FixDraft): FixDraft {

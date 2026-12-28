@@ -138,7 +138,9 @@ no write or shell tools. `buddy` in `services.ts` is the `BuddyStore`; the revie
   message can't be sent while a turn runs.
 - **Fix cards.** When the buddy proposes a fix it shows a card: priority (`must` / `nice`), where
   (file:line · symbol), the problem and the fix, with **Log fix** and **No change**. A logged card
-  says which fix number it became; a declined one says **No change**.
+  says which fix number it became; a declined one says **No change**. Logging a card is idempotent
+  (pressing Log fix again, or the buddy logging it after you, answers the same fix), and the list
+  refuses a fix it already has (same file, line, symbol and problem).
 - **Fixes tab.** The agreed fix list, numbered, each with the steps that made the code it points at,
   **edit** (problem, fix, priority, file, symbol, line) and **remove**; under it **Decided, no
   change** lists the declined proposals.

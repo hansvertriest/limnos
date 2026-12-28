@@ -140,11 +140,16 @@ export class BuddySession {
     return entry?.kind === 'proposal' ? entry : undefined;
   }
 
-  /** Logs a pending proposal as a fix. `by`: the user's Log fix button, or the agent after the user agreed in words. */
+  /** Logs a pending proposal as a fix; a logged one answers the fix it became. `by`: the user's Log fix button, or the agent after the user agreed in words. */
   public logProposal(id: string, locator: FixLocator, by: 'user' | 'buddy'): ReviewFix {
     const proposal = this.proposal(id);
     if (proposal === undefined) {
       throw new FixRejected(`no proposal ${id}`);
+    }
+    // Idempotent: logging a logged card again (a double click, the agent after the user) answers its fix.
+    const logged = proposal.state === 'logged' ? this.list.find(proposal.fixId ?? '') : undefined;
+    if (logged !== undefined) {
+      return logged;
     }
     if (proposal.state !== 'pending') {
       throw new FixRejected(`proposal ${id} is already ${proposal.state}`);

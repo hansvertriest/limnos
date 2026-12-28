@@ -22,6 +22,14 @@ describe('FixLocator', () => {
 });
 
 describe('FixList', () => {
+  it('refuses a fix it already has: same location and problem, case and spacing aside', () => {
+    const draft = { file: 'a.ts', line: 3, problem: 'It skips the discount', fix: 'Apply it', priority: 'must' as const };
+    const { list } = new FixList('backend', []).add(draft, locator, AT);
+    expect(() => list.add({ ...draft, problem: '  it skips  the discount ', fix: 'Other words' }, locator, AT)).toThrow(new FixRejected('that is already fix #1'));
+    expect(list.add({ ...draft, line: 4 }, locator, AT).list.fixes).toHaveLength(2);
+    expect(list.add({ ...draft, problem: 'Another problem' }, locator, AT).list.fixes).toHaveLength(2);
+  });
+
   it('adds fixes with fresh ids and steps, trimmed', () => {
     const first = new FixList('backend', []).add({ file: 'src/orders/orders.service.ts', symbol: 'OrdersService.create', problem: ' broken ', fix: 'mend', priority: 'must' }, locator, AT);
     expect(first.fix).toEqual({
