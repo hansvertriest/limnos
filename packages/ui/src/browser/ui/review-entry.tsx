@@ -31,17 +31,21 @@ export function useRunReview(run: Run): RunReview | null {
   return value;
 }
 
-/** The run header's primary action: Review changes ▸ (Review so far ▸ while running), or a dimmed No code changes. */
+/**
+ * The run header's review action: Review changes ▸ (Review so far ▸ while running), or a dimmed No code changes.
+ * It is the header's primary, except on a paused run, where Resume is.
+ */
 export function ReviewButton({ run, review }: { readonly run: Run; readonly review: RunReview | null }) {
   if (Object.keys(run.repos).length === 0) {
     return null;
   }
   const summary = review === null ? null : reviewSummary(review);
+  const cls = run.status === 'paused' ? 'sec' : 'pri';
   if (summary !== null && !summary.changed && run.status !== 'running') {
-    return <button class="pri" disabled title="No step committed code to the run's repos">No code changes</button>;
+    return <button class={cls} disabled title="No step committed code to the run's repos">No code changes</button>;
   }
   return (
-    <a class="pri" style={{ textDecoration: 'none' }} href={router.href({ screen: 'review', runId: run.id })}>
+    <a class={cls} style={{ textDecoration: 'none' }} href={router.href({ screen: 'review', runId: run.id })}>
       {run.status === 'running' ? 'Review so far ▸' : 'Review changes ▸'}
     </a>
   );
