@@ -1,7 +1,7 @@
 /**
  * @mechanic rerun-planner
  * @responsibility Decide what a rerun reuses and where it starts.
- * @hides A service. Hides loading the parent, choosing current files vs the parent's snapshot, resolving `from` (step or step:slice) against both pipelines and the reused slice list, the structural checks (from exists in both, reused ids kept, parent reached the point, same repos), replaying the reused nodes' commits into the branch tips to restore, carrying the parent's input values with the overrides, the mode, the treatment of each node from the point (run in a reforge; in a patch, patch when the parent has a succeeded result for it, else fresh) with its previous result (outputs, its own commit range per repo derived from the recorded SHAs by walking the parent's branches, and fingerprint), keyed by slice id so a changed slice list still finds it, and binding the extra context (the parent's entries inherited, the new texts and files checked to exist inside the project; the new entries belong to the run being created; a patch must add at least one). Fingerprints are compared later, by step-runner, as each node is reused.
+ * @hides A service. Hides loading the parent, choosing current files vs the parent's snapshot vs a folder laid out like one (`pipelineDir`), resolving `from` (step or step:slice) against both pipelines and the reused slice list, the structural checks (from exists in both, reused ids kept, parent reached the point, same repos), replaying the reused nodes' commits into the branch tips to restore, carrying the parent's input values with the overrides, the mode, the treatment of each node from the point (run in a reforge; in a patch, patch when the parent has a succeeded result for it, else fresh) with its previous result (outputs, its own commit range per repo derived from the recorded SHAs by walking the parent's branches, and fingerprint), keyed by slice id so a changed slice list still finds it, and binding the extra context (the parent's entries inherited, the new texts and files checked to exist inside the project; the new entries belong to the run being created; a patch must add at least one). Fingerprints are compared later, by step-runner, as each node is reused.
  * @interface plan(rerun request) → the plan (with mode, extra context, treatments and previous results), the pipeline to use and the run's input values, or validation errors.
  * @dependsOn engine-config, extra-context, run-store, pipeline-loader, pipeline-schema, pipeline, step-path-codec, rerun-plan, run-request, run, step-run, refs, slice, validation-error, repo-binding, step-definition, step-path
  * @rejected Copying the parent run folder and deleting from the point on: it mutates history-shaped data by hand and can't compare fingerprints.
@@ -77,8 +77,16 @@ export class RerunPlanner {
       return fail('invalid-value', 'pipeline', '`snapshot` and `pipeline` exclude each other: the snapshot is the parent\'s pipeline');
     }
 
-    const pipelineRoot = request.snapshot === true ? this.store.snapshotDir(parent.id) : this.projectRoot;
-    const loaded = await this.loader.load(request.snapshot === true ? SNAPSHOT_PIPELINE_FILE : request.pipeline ?? parent.pipelineFile, pipelineRoot);
+    if (request.pipelineDir !== undefined && (request.snapshot === true || request.pipeline !== undefined)) {
+      return fail('invalid-value', 'pipelineDir', '`pipelineDir` excludes `snapshot` and `pipeline`: the folder holds the pipeline');
+    }
+    const dir = request.pipelineDir;
+    if (dir !== undefined && (dir.trim() === '' || isAbsolute(dir) || dir.split(/[\\/]/).includes('..'))) {
+      return fail('file-outside-project', 'pipelineDir', `folder \`${dir}\` must be a relative path inside the project root (no absolute path, no \`..\`)`);
+    }
+    const pipelineRoot = request.snapshot === true ? this.store.snapshotDir(parent.id) : dir !== undefined ? resolve(this.projectRoot, dir) : this.projectRoot;
+    const folder = request.snapshot === true || dir !== undefined;
+    const loaded = await this.loader.load(folder ? SNAPSHOT_PIPELINE_FILE : request.pipeline ?? parent.pipelineFile, pipelineRoot);
     if (!loaded.ok) {
       return loaded;
     }

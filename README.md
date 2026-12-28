@@ -55,7 +55,7 @@ Commands (`npx limnos --help`):
 ```
 validate <pipeline> [--json]
 run <pipeline> [--input k=v]... [--repo name=path]... [--to <step>] [--quiet|--verbose]
-rerun <run-id> --from <step>[:<slice>] [--snapshot | --pipeline <path>] [--input k=v]... [--context-text <text>]... [--context-file <path>]... [--to <step>] [--patch] [--dry-run [--json]] [--quiet|--verbose]
+rerun <run-id> --from <step>[:<slice>] [--snapshot | --pipeline <path> | --pipeline-dir <dir>] [--input k=v]... [--context-text <text>]... [--context-file <path>]... [--to <step>] [--patch] [--dry-run [--json]] [--quiet|--verbose]
 list [--pipeline <name>] [--limit N] [--json]
 show <run-id> [--step <id>[:<slice>[/<sub-step>]]] [--repo <name>] [--transcript] [--json]
 ui [--host <addr>] [--port N] [--no-open] [--whisper-url <url>] [--tts-url <url>] [--tts-model <model>] [--tts-voice <voice>]

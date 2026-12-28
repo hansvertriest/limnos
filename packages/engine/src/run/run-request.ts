@@ -1,6 +1,6 @@
 /**
  * @entity run-request
- * @holds What a client asks for. New run: pipeline (or its path), input values, repo paths by name, optional `to` step. Rerun: parent run id, `from` (a step-path), `snapshot` flag, optional pipeline path, input overrides for steps from the point on, optional `to`, `mode` (reforge, the default, or patch), and new extra context (text and/or file paths).
+ * @holds What a client asks for. New run: pipeline (or its path), input values, repo paths by name, optional `to` step. Rerun: parent run id, `from` (a step-path), `snapshot` flag, optional pipeline path or pipeline folder (laid out like a snapshot), input overrides for steps from the point on, optional `to`, `mode` (reforge, the default, or patch), and new extra context (text and/or file paths).
  * @invariant A rerun carries no repo paths: it always uses the parent's repos.
  * @dependsOn pipeline, step-path
  */
@@ -34,6 +34,12 @@ export interface RerunRequest {
   readonly snapshot?: boolean;
   /** Another pipeline file (relative to the project root) instead of the parent's. */
   readonly pipeline?: string;
+  /**
+   * A folder laid out like a run's snapshot (`pipeline.yaml` plus every referenced file at its
+   * project-relative path), relative to the project root: the pipeline is loaded from it and its
+   * instructions and `file:` context resolve inside it. Excludes `snapshot` and `pipeline`.
+   */
+  readonly pipelineDir?: string;
   /** Overrides of file and text input values; they only affect the steps that run again. */
   readonly inputs?: Readonly<Record<string, string>>;
   /** Stop the rerun after this top-level step. */

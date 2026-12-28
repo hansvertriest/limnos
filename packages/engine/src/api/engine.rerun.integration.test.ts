@@ -198,6 +198,38 @@ describe('rerun from a point', () => {
     expect(await readFile(join(root.dir, 'runs', run.id, 'pipeline/context/notes.md'), 'utf8')).toBe('Slice small.\n');
   });
 
+  it('--pipeline-dir loads the pipeline from a folder laid out like a snapshot, its files resolved inside it', async () => {
+    const parent = await parentRun();
+    const dir = join(project, '.limnos/suggested');
+    await mkdir(join(dir, 'context'), { recursive: true });
+    const yaml = await readFile(join(root.dir, 'runs', parent.id, 'pipeline/pipeline.yaml'), 'utf8');
+    await writeFile(join(dir, 'pipeline.yaml'), yaml);
+    await writeFile(join(dir, 'context/notes.md'), 'Slice by layer.\n');
+    expect((await engine.loadPipelineFolder('.limnos/suggested')).ok).toBe(true);
+    const { run } = await rerun(parent.id, { step: 'slice' }, { pipelineDir: '.limnos/suggested' });
+    expect(run.status).toBe('succeeded');
+    expect(run.pipelineFile).toBe(join(dir, 'pipeline.yaml'));
+    expect(await readFile(join(root.dir, 'runs', run.id, 'pipeline/context/notes.md'), 'utf8')).toBe('Slice by layer.\n');
+    // The project's own file is not what the slicer read.
+    expect(await readFile(join(project, 'context/notes.md'), 'utf8')).toBe('Slice small.\n');
+  });
+
+  it('refuses --pipeline-dir with --snapshot or outside the project, and reports a folder whose pipeline is invalid', async () => {
+    const parent = await parentRun();
+    const codes = async (request: Partial<RerunRequest>) => {
+      const result = await engine.planRerun({ parent: parent.id, from: { step: 'slice' }, ...request });
+      return result.ok ? [] : result.errors.map(e => e.code);
+    };
+    expect(await codes({ pipelineDir: 'x', snapshot: true })).toEqual(['invalid-value']);
+    expect(await codes({ pipelineDir: '../x' })).toEqual(['file-outside-project']);
+    const dir = join(project, 'broken');
+    await mkdir(dir, { recursive: true });
+    await writeFile(join(dir, 'pipeline.yaml'), 'name: Not Kebab\nsteps: []\n');
+    const loaded = await engine.loadPipelineFolder(dir);
+    expect(loaded.ok).toBe(false);
+    expect((await codes({ pipelineDir: 'broken' })).length).toBeGreaterThan(0);
+  });
+
   it('never changes the parent run: its files and its branches', async () => {
     const parent = await parentRun();
     const dir = join(root.dir, 'runs', parent.id);

@@ -7,17 +7,19 @@ import type { ProgressLevel } from '../output/progress-renderer.js';
 /**
  * `limnos rerun <run-id> --from <step>[:<slice>]`: a new run that reuses its parent up to the point.
  * `--context-text` and `--context-file` (repeatable) add extra context for the agent steps that run again.
+ * `--pipeline-dir <dir>` takes the pipeline from a folder laid out like a run's snapshot (`pipeline.yaml` and its referenced files).
  * `--patch` reruns in patch mode: each node from the point starts from its parent result (it needs extra context).
  * `--dry-run` only shows what the rerun would do (engine.planRerun, rule r17) and starts nothing.
  */
 export class RerunCommand implements Command {
   public readonly name = 'rerun';
-  public readonly usage = 'rerun <run-id> --from <step>[:<slice>] [--snapshot | --pipeline <path>] [--input k=v]... [--context-text <text>]... [--context-file <path>]... [--to <step>] [--patch] [--dry-run [--json]] [--quiet|--verbose]';
+  public readonly usage = 'rerun <run-id> --from <step>[:<slice>] [--snapshot | --pipeline <path> | --pipeline-dir <dir>] [--input k=v]... [--context-text <text>]... [--context-file <path>]... [--to <step>] [--patch] [--dry-run [--json]] [--quiet|--verbose]';
   public readonly summary = 'Rerun from a step or slice as a new run; exit 1 if it fails';
   public readonly options = {
     from: { type: 'string' },
     snapshot: { type: 'boolean' },
     pipeline: { type: 'string' },
+    'pipeline-dir': { type: 'string' },
     input: { type: 'string', multiple: true },
     'context-text': { type: 'string', multiple: true },
     'context-file': { type: 'string', multiple: true },
@@ -51,6 +53,7 @@ export class RerunCommand implements Command {
       return EXIT_USAGE;
     }
     const pipeline = args.values['pipeline'];
+    const pipelineDir = args.values['pipeline-dir'];
     const to = args.values['to'];
     const texts = strings(args.values['context-text']);
     const files = strings(args.values['context-file']);
@@ -59,6 +62,7 @@ export class RerunCommand implements Command {
       from: from.value,
       ...args.values['snapshot'] === true ? { snapshot: true } : {},
       ...typeof pipeline === 'string' ? { pipeline } : {},
+      ...typeof pipelineDir === 'string' ? { pipelineDir } : {},
       inputs: inputs.pairs,
       ...texts.length > 0 || files.length > 0 ? { extraContext: { texts, files } } : {},
       ...typeof to === 'string' ? { to } : {},

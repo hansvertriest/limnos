@@ -202,7 +202,11 @@ the parent's nodes before the point and runs again from there.
 - **Reuse**: reused nodes are copied byte for byte (outputs, transcript) and marked `reused`; their
   branches are recreated under the new run id at the recorded SHAs. They cost nothing.
 - **Pipeline**: by default the current files on disk (or `--pipeline <path>`); `--snapshot` uses
-  the parent's snapshot instead. They exclude each other.
+  the parent's snapshot instead; `--pipeline-dir <dir>` loads it from a folder laid out like a
+  snapshot (`pipeline.yaml` plus every referenced file at its project-relative path, e.g.
+  `<dir>/context/scope.md`), relative to the project root and inside it, and resolves its
+  instructions and `file:` context inside that folder rather than the project root. A client uses
+  it to rerun with a changed copy of a run's pipeline. They exclude each other.
 - **Checks**: same repos as the parent (it uses the parent's repo paths); the steps before the
   point keep their ids, kinds and order; reused slices have the same sub-steps; the parent reached
   the point (every reused node succeeded or was reused).
