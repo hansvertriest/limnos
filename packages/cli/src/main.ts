@@ -1,13 +1,15 @@
 #!/usr/bin/env node
 import { CliApp } from './cli-app.js';
 import { ListCommand } from './commands/list-command.js';
+import { PauseCommand } from './commands/pause-command.js';
 import { RerunCommand } from './commands/rerun-command.js';
+import { ResumeCommand } from './commands/resume-command.js';
 import { RunCommand } from './commands/run-command.js';
 import { ShowCommand } from './commands/show-command.js';
 import { UiCommand } from './commands/ui-command.js';
 import { ValidateCommand } from './commands/validate-command.js';
 
-const app = new CliApp([new ValidateCommand(), new RunCommand(), new RerunCommand(), new ListCommand(), new ShowCommand(), new UiCommand()], {
+const app = new CliApp([new ValidateCommand(), new RunCommand(), new RerunCommand(), new PauseCommand(), new ResumeCommand(), new ListCommand(), new ShowCommand(), new UiCommand()], {
   // `npx limnos` inside a workspace runs from the package folder; INIT_CWD is where the user typed it.
   cwd: process.env['INIT_CWD'] ?? process.cwd(),
   out: text => console.log(text),

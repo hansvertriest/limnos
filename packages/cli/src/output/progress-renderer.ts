@@ -1,7 +1,7 @@
 /**
  * @mechanic progress-renderer
  * @responsibility Render a live run's events as terminal progress.
- * @hides An Observer on a RunHandle. Hides TTY colours, indentation by step-path, quiet/default/verbose levels (verbose streams command output and agent messages), reused nodes dimmed and changed-step warnings with their components, and the final line; patched nodes marked, replayed commits per repo, and a replay conflict handed to the agent (repo, files).
+ * @hides An Observer on a RunHandle. Hides the pause lines (requested, withdrawn, paused before a node with how to resume or rerun from there, resumed), TTY colours, indentation by step-path, quiet/default/verbose levels (verbose streams command output and agent messages), reused nodes dimmed and changed-step warnings with their components, and the final line; patched nodes marked, replayed commits per repo, and a replay conflict handed to the agent (repo, files).
  * @interface attach(RunHandle, level) → detach.
  * @dependsOn engine-api, engine-event, step-path-codec
  * @rejected Printing from inside the engine: rejected by the engine ↔ client contract.
@@ -42,6 +42,19 @@ export class ProgressRenderer {
         return [`${this.paint('green', '✓')} run ${event.runId} succeeded in ${seconds(event.durationMs)}`];
       case 'RunFailed':
         return [`${this.paint('red', '✗')} run ${event.runId} failed${event.path !== undefined ? ` at ${event.path}` : ''} after ${seconds(event.durationMs)}: ${event.error}`];
+      case 'PauseRequested':
+        return [`${this.paint('yellow', '‖')} pause requested: the current step finishes, then run ${event.runId} pauses`];
+      case 'PauseCancelled':
+        return [`${this.paint('dim', '‖ pause request withdrawn: the run goes on')}`];
+      case 'RunPaused': {
+        const point = pausePoint(event.before);
+        return [
+          `${this.paint('yellow', '‖')} run ${event.runId} paused before ${point.label} after ${seconds(event.durationMs)}`,
+          `  ${this.paint('dim', `resume: limnos resume ${event.runId}   or rerun with changes: limnos rerun ${event.runId} --from ${point.from}`)}`,
+        ];
+      }
+      case 'RunResumed':
+        return [`${this.paint('bold', `run ${event.runId}`)}  resumed from ${pausePoint(event.before).label}`];
       case 'BranchCreated':
         return quiet ? [] : [`${this.indent(event.path)}${this.paint('dim', `branch ${event.repo}  ${event.branch} @ ${short(event.sha)}`)}`];
       case 'StepStarted':
@@ -102,6 +115,19 @@ export class ProgressRenderer {
   private paint(color: Color, text: string): string {
     return this.color ? `\u001b[${COLORS[color]}m${text}\u001b[0m` : text;
   }
+}
+
+/**
+ * A node a run paused before, for people: its user form (`build:02/check`) and the rerun point
+ * that starts there (a sub-step's slice, `build:02`, since a rerun starts at a step or slice).
+ */
+export function pausePoint(storagePath: string): { readonly label: string; readonly from: string } {
+  const parsed = stepPathCodec.parseStorage(storagePath);
+  if (!parsed.ok) {
+    return { label: storagePath, from: storagePath };
+  }
+  const { step, slice } = parsed.value;
+  return { label: stepPathCodec.format(parsed.value, 'user'), from: stepPathCodec.format(slice !== undefined ? { step, slice } : { step }, 'user') };
 }
 
 export function seconds(ms: number): string {

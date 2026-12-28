@@ -50,12 +50,27 @@ are marked skipped, the run is saved as `failed`, and `limnos` exits with 130. R
 that was cut off to continue. A command that ignores the stop signal is killed after 5 seconds; a
 second Ctrl-C kills it at once.
 
+**Pause** a run to stop it from going all the way while you change the pipeline:
+`limnos pause <run-id>` (from any terminal, or the UI's Pause button) lets the current step finish,
+commit and outputs included, then stops before the next step. Inside a stack it stops before the
+next sub-step. The run is saved as `paused` with the rest `pending`. `list` and `show` say
+`paused before <step>`, and `running, pausing` while a request is pending. `limnos pause <run-id>
+--cancel` withdraws a request the run hasn't acted on. Then either:
+
+- `limnos resume <run-id>` continues the same run in place (same id, worktrees and branches) from
+  the next step and follows its progress like `run`. It works from any terminal, and after the
+  process that started the run is gone.
+- Or edit the pipeline and `limnos rerun <run-id> --from <next step>`: a paused run reruns like a
+  failed one. A paused `run` exits 0.
+
 Commands (`npx limnos --help`):
 
 ```
 validate <pipeline> [--json]
 run <pipeline> [--input k=v]... [--repo name=path]... [--to <step>] [--quiet|--verbose]
 rerun <run-id> --from <step>[:<slice>] [--snapshot | --pipeline <path> | --pipeline-dir <dir>] [--input k=v]... [--context-text <text>]... [--context-file <path>]... [--to <step>] [--patch] [--dry-run [--json]] [--quiet|--verbose]
+pause <run-id> [--cancel]
+resume <run-id> [--quiet|--verbose]
 list [--pipeline <name>] [--limit N] [--json]
 show <run-id> [--step <id>[:<slice>[/<sub-step>]]] [--repo <name>] [--transcript] [--json]
 ui [--host <addr>] [--port N] [--no-open] [--whisper-url <url>] [--tts-url <url>] [--tts-model <model>] [--tts-voice <voice>]

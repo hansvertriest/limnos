@@ -1,7 +1,7 @@
 /**
  * @mechanic output-formatter
  * @responsibility Render the engine's returned data for the terminal or as JSON.
- * @hides Strategy: a text formatter and a JSON formatter (`--json`). Hides tables, the step/slice tree, durations and cost formatting, validation errors with their YAML paths, a run's mode and extra context (in `show`, and marked in `list`), a patched marker on nodes with the commits they replayed and the conflicts they resolved, and a rerun preview (`rerun --dry-run`: per node reuse / run / patch / fresh / skip, the restore tips, the commits a patch replays, warnings).
+ * @hides Strategy: a text formatter and a JSON formatter (`--json`). Hides tables, a paused run (paused before which node, how to resume or rerun from there) and a pending pause request, the step/slice tree, durations and cost formatting, validation errors with their YAML paths, a run's mode and extra context (in `show`, and marked in `list`), a patched marker on nodes with the commits they replayed and the conflicts they resolved, and a rerun preview (`rerun --dry-run`: per node reuse / run / patch / fresh / skip, the restore tips, the commits a patch replays, warnings).
  * @interface format(validation-errors | run summaries | run + step-runs | refs | output | rerun-preview-result) → string.
  * @dependsOn engine-api, pipeline, validation-error, run, step-run, refs, step-path-codec, progress-renderer, rerun-preview-result
  * @rejected Formatting inside each command: list and show would format runs differently and --json would be re-implemented five times.
@@ -9,7 +9,7 @@
 import { relative } from 'node:path';
 import { stepPathCodec } from '@limnos/engine';
 import type { LoadResult, Pipeline, PreviewAction, Refs, RerunPreview, RunDetails, RunSummary, StepRun, TranscriptEntry, ValidationError } from '@limnos/engine';
-import { agentFacts, cost, seconds, short } from './progress-renderer.js';
+import { agentFacts, cost, pausePoint, seconds, short } from './progress-renderer.js';
 
 /** One output of a step, with its contents. */
 export interface OutputView {
@@ -57,15 +57,22 @@ export class TextFormatter implements OutputFormatter {
       return 'no runs yet';
     }
     return table(['ID', 'PIPELINE', 'STATUS', 'PARENT', 'MODE', 'DURATION', 'COST'], runs.map(run => [
-      run.id, run.pipeline, run.status, run.parent ?? '-', `${run.mode ?? '-'}${run.hasExtraContext ? ' +context' : ''}`, run.durationMs !== undefined ? seconds(run.durationMs) : '-', cost(run.costUsd),
+      run.id, run.pipeline, runStatus(run), run.parent ?? '-', `${run.mode ?? '-'}${run.hasExtraContext ? ' +context' : ''}`, run.durationMs !== undefined ? seconds(run.durationMs) : '-', cost(run.costUsd),
     ]));
   }
 
-  public run({ run, steps }: RunDetails, refs: Refs | undefined, repo?: string): string {
+  public run({ run, steps, pauseRequest }: RunDetails, refs: Refs | undefined, repo?: string): string {
     const lines = [
-      `run ${run.id}  ${run.pipeline}  ${run.status}`,
-      `  started ${run.startedAt}${run.durationMs !== undefined ? `  took ${seconds(run.durationMs)}` : ''}  cost ${cost(run.costUsd)}`,
+      `run ${run.id}  ${run.pipeline}  ${runStatus({ ...run, ...pauseRequest !== undefined ? { pauseRequested: true } : {} })}`,
+      `  started ${run.startedAt}${run.durationMs !== undefined ? `  ${run.status === 'paused' ? 'ran' : 'took'} ${seconds(run.durationMs)}` : ''}  cost ${cost(run.costUsd)}`,
     ];
+    if (run.status === 'paused' && run.pausedBefore !== undefined) {
+      const point = pausePoint(run.pausedBefore);
+      lines.push(`  paused ${run.pausedAt ?? ''}: resume with \`limnos resume ${run.id}\`, or edit the pipeline and \`limnos rerun ${run.id} --from ${point.from}\``);
+    }
+    if (pauseRequest !== undefined) {
+      lines.push(`  pause requested ${pauseRequest.requestedAt}: pauses after the current step (\`limnos pause ${run.id} --cancel\` withdraws it)`);
+    }
     if (run.parent !== undefined) {
       lines.push(`  rerun of ${run.parent} from ${run.from ?? '?'}  mode ${run.mode ?? 'reforge'}`);
     }
@@ -315,6 +322,14 @@ export class JsonFormatter implements OutputFormatter {
 const ACTION_MARK: Readonly<Record<PreviewAction, string>> = {
   reuse: '=', run: '▸', patch: '~', fresh: '+', skip: '-',
 };
+
+/** A run's status for people: `paused before write-b`, `running, pausing`, or the status. */
+function runStatus(run: { readonly status: RunSummary['status']; readonly pausedBefore?: string; readonly pauseRequested?: true }): string {
+  if (run.status === 'paused') {
+    return run.pausedBefore !== undefined ? `paused before ${pausePoint(run.pausedBefore).label}` : 'paused';
+  }
+  return run.status === 'running' && run.pauseRequested === true ? 'running, pausing' : run.status;
+}
 
 const MARK: Readonly<Record<StepRun['status'], string>> = {
   pending: '·', running: '▸', succeeded: '✓', failed: '✗', reused: '=', skipped: '-',

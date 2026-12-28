@@ -1,0 +1,123 @@
+// `limnos pause` and `limnos resume` against the real engine on throwaway git repos: a run in one
+// "terminal" paused from another, then listed, shown and resumed.
+import { execFileSync } from 'node:child_process';
+import { mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { CliApp } from './cli-app.js';
+import { EXIT_FAILED, EXIT_OK } from './support/command.js';
+import { ListCommand } from './commands/list-command.js';
+import { PauseCommand } from './commands/pause-command.js';
+import { ResumeCommand } from './commands/resume-command.js';
+import { RunCommand } from './commands/run-command.js';
+import { ShowCommand } from './commands/show-command.js';
+
+const fixture = fileURLToPath(new URL('../../engine/fixtures/project/pipelines/command-demo.yaml', import.meta.url));
+let root: string;
+
+function git(cwd: string, ...args: string[]): string {
+  const env = { ...process.env };
+  delete env['GIT_DIR'];
+  delete env['GIT_WORK_TREE'];
+  return execFileSync('git', args, { cwd, env, encoding: 'utf8' }).trim();
+}
+
+async function repo(name: string): Promise<void> {
+  const path = join(root, name);
+  await mkdir(path);
+  git(path, 'init', '--quiet', '--initial-branch=main');
+  git(path, 'config', 'user.name', 'Test');
+  git(path, 'config', 'user.email', 'test@example.com');
+  await writeFile(join(path, 'README.md'), name);
+  git(path, 'add', '--all');
+  git(path, 'commit', '--quiet', '-m', 'initial');
+}
+
+/** One CLI invocation, as if typed in its own terminal. */
+async function cli(...argv: string[]): Promise<{ code: number; out: string }> {
+  let out = '';
+  const app = new CliApp([new RunCommand(), new PauseCommand(), new ResumeCommand(), new ListCommand(), new ShowCommand()], {
+    cwd: root, out: t => (out += `${t}\n`), err: t => (out += `${t}\n`), interrupts: () => () => undefined,
+  });
+  return { code: await app.main(argv), out };
+}
+
+/** The id of the one run, once its `list` step runs. */
+async function whenListing(): Promise<string> {
+  for (;;) {
+    const ids = await readdir(join(root, 'runs')).catch(() => []);
+    for (const id of ids) {
+      const status = await readFile(join(root, 'runs', id, 'steps/list/status.json'), 'utf8').catch(() => '');
+      if (status.includes('"running"')) {
+        return id;
+      }
+    }
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
+}
+
+beforeEach(async () => {
+  root = await realpath(await mkdtemp(join(tmpdir(), 'limnos-cli-pause-')));
+  await repo('a');
+  await repo('b');
+  await mkdir(join(root, 'pipelines'));
+  const yaml = await readFile(fixture, 'utf8');
+  await writeFile(join(root, 'pipelines/slow.yaml'), yaml
+    .replace('name: command-demo', 'name: slow')
+    .replace('run: ls {{repos.a.path}} {{repos.b.path}} > files.txt', 'run: sleep 1 && ls {{repos.a.path}} {{repos.b.path}} > files.txt'));
+});
+
+afterEach(async () => {
+  await rm(root, { recursive: true, force: true });
+});
+
+describe('limnos pause and resume', () => {
+  it('pauses a run from another terminal, lists and shows it paused, and resumes it to the end', async () => {
+    const running = cli('run', 'pipelines/slow.yaml', '--repo', 'a=a', '--repo', 'b=b', '--input', 'note=hey');
+    const id = await whenListing();
+    const pause = await cli('pause', id);
+    expect(pause).toMatchObject({ code: EXIT_OK });
+    expect(pause.out).toContain(`run ${id}: pausing after the current step`);
+    expect((await cli('show', id)).out).toContain('running, pausing');
+
+    const run = await running;
+    expect(run.code).toBe(EXIT_OK);
+    expect(run.out).toContain('pause requested');
+    expect(run.out).toContain(`run ${id} paused before write-b`);
+    expect(run.out).toContain(`limnos resume ${id}`);
+    expect(run.out).toContain(`limnos rerun ${id} --from write-b`);
+
+    expect((await cli('list')).out).toContain('paused before write-b');
+    const show = await cli('show', id);
+    expect(show.out).toContain(`run ${id}  slow  paused before write-b`);
+    expect(show.out).toContain(`resume with \`limnos resume ${id}\``);
+    expect(show.out).toMatch(/write-b {2}command {2}pending/);
+
+    const resume = await cli('resume', id);
+    expect(resume.code).toBe(EXIT_OK);
+    expect(resume.out).toContain(`run ${id}  resumed from write-b`);
+    expect(resume.out).toContain(`✓ run ${id} succeeded`);
+    expect((await cli('show', id)).out).toContain(`run ${id}  slow  succeeded`);
+  });
+
+  it('withdraws a request with --cancel, so the run finishes', async () => {
+    const running = cli('run', 'pipelines/slow.yaml', '--repo', 'a=a', '--repo', 'b=b');
+    const id = await whenListing();
+    await cli('pause', id);
+    const cancel = await cli('pause', id, '--cancel');
+    expect(cancel.out).toContain('pause request withdrawn');
+    const run = await running;
+    expect(run.code).toBe(EXIT_OK);
+    expect(run.out).toContain(`✓ run ${id} succeeded`);
+  });
+
+  it('refuses a run that is not running or not paused', async () => {
+    const run = await cli('run', 'pipelines/slow.yaml', '--repo', 'a=a', '--repo', 'b=b');
+    const id = /^run (\S+)/.exec(run.out)?.[1] ?? '';
+    expect(await cli('pause', id)).toEqual({ code: EXIT_FAILED, out: `limnos pause: run ${id} is succeeded; only a running run can be paused\n` });
+    expect(await cli('resume', id)).toEqual({ code: EXIT_FAILED, out: `limnos resume: run ${id} is succeeded; only a paused run can be resumed\n` });
+    expect((await cli('pause', 'nope')).code).toBe(EXIT_FAILED);
+  });
+});
