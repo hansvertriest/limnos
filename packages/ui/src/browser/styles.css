@@ -344,6 +344,7 @@ font-family:var(--sans);font-size:13px;line-height:1.4;color:var(--tx);backgroun
   #lm .chips{padding:0 14px 12px;flex-wrap:wrap}
   #lm .live{margin:0 14px 14px}
   #lm table.runs th:nth-child(n+3):nth-child(-n+5),#lm table.runs td:nth-child(n+3):nth-child(-n+5){display:none}
+  #lm table.runs .pill .fnt{display:none}
   #lm th,#lm td{padding:8px 6px}
   #lm .rh{padding:12px 14px 10px}
   #lm .rt{flex-wrap:wrap;gap:8px 10px}

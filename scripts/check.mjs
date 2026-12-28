@@ -912,6 +912,14 @@ async function shoot(url, list) {
             if (overflow > 1) {
               found.push(`layout: the page is ${overflow}px wider than the viewport`);
             }
+            // A table that scrolls inside its own container hides its overflow from the check above.
+            if (vp.name === 'phone') {
+              // eslint-disable-next-line no-undef -- runs in the browser
+              const wide = await page.evaluate(() => [...document.querySelectorAll('#lm table.runs')].map(t => t.scrollWidth - (t.parentElement?.clientWidth ?? t.scrollWidth)).filter(d => d > 1));
+              for (const d of wide) {
+                found.push(`layout: the runs table is ${d}px wider than its container`);
+              }
+            }
           } catch (error) {
             found.push(`check: ${error instanceof Error ? error.message.split('\n')[0] : String(error)}`);
           }

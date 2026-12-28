@@ -6,12 +6,16 @@ export function Glyph({ display }: { readonly display: Display }) {
   return <i class={`g ${display.tone}${display.patched ? ' hm' : ''}`} title={display.aside !== undefined ? `${display.word}, ${display.aside}` : display.word} />;
 }
 
-/** A status pill: glyph, word and its aside (`forging`, `tempered`, `patched`). */
+/**
+ * A status pill: glyph, word and its aside (`forging`, `tempered`, `patched`). The tooltip holds the
+ * full text, as a phone's runs table hides the aside.
+ */
 export function Pill({ display, word }: { readonly display: Display; readonly word?: string }) {
+  const text = word ?? display.word;
   return (
-    <span class={`pill ${display.tone}`}>
+    <span class={`pill ${display.tone}`} title={display.aside !== undefined ? `${text} · ${display.aside}` : text}>
       <Glyph display={display} />
-      {word ?? display.word}
+      {text}
       {display.aside !== undefined && <span class="fnt"> · {display.aside}</span>}
     </span>
   );
