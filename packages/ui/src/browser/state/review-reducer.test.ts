@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { ReviewReducer, neighbours, nextPollMs, prGroups, selectedPr } from './review-reducer';
+import { ReviewReducer, neighbours, nextPollMs, prGroups, selectedOutput, selectedPr, shownFromUrl, shownToUrl, stepNodes } from './review-reducer';
 import type { ReviewAction } from './review-reducer';
-import type { ReviewState } from './review-state';
-import { runReview, summary } from './review-fixtures.test-support';
+import type { ReviewShown, ReviewState } from './review-state';
+import { runReview, stepList, summary } from './review-fixtures.test-support';
 
 const reducer = new ReviewReducer();
 
@@ -10,35 +10,78 @@ function fold(state: ReviewState, ...actions: ReviewAction[]): ReviewState {
   return actions.reduce((s, a) => reducer.reduce(s, a), state);
 }
 
+const pr = (id: string): ReviewShown => ({ kind: 'pr', pr: id });
+const step = (path: string, output?: string): ReviewShown => ({ kind: 'step', path, ...output !== undefined ? { output } : {} });
+
 /** A run with a docs repo (no changes) and a backend stack of two slices. */
 const stacked = runReview([
   summary({ repo: 'docs', files: 0 }),
   summary({ id: 'backend:1', repo: 'backend', slice: { index: 1, key: '01-a', id: 'a', title: 'Entity' } }),
   summary({ id: 'backend:2', repo: 'backend', slice: { index: 2, key: '02-b', id: 'b' } }),
 ]);
+const steps = stepList();
+const both: ReviewAction[] = [{ type: 'list', review: stacked }, { type: 'steps', steps }];
 
 describe('review-store reducer', () => {
   it('opens on the first PR with changes when the URL names none, and keeps a PR the URL names', () => {
-    expect(fold(reducer.initial('r'), { type: 'list', review: stacked }).pr).toBe('backend:1');
-    expect(fold(reducer.initial('r', 'backend:2'), { type: 'list', review: stacked }).pr).toBe('backend:2');
-    expect(fold(reducer.initial('r', 'docs'), { type: 'list', review: stacked }).pr).toBe('docs');
-    expect(fold(reducer.initial('r', 'gone'), { type: 'list', review: stacked }).pr).toBe('backend:1');
+    expect(fold(reducer.initial('r'), { type: 'list', review: stacked }).shown).toEqual(pr('backend:1'));
+    expect(fold(reducer.initial('r', pr('backend:2')), { type: 'list', review: stacked }).shown).toEqual(pr('backend:2'));
+    expect(fold(reducer.initial('r', pr('docs')), { type: 'list', review: stacked }).shown).toEqual(pr('docs'));
+    expect(fold(reducer.initial('r', pr('gone')), { type: 'list', review: stacked }).shown).toEqual(pr('backend:1'));
   });
 
   it('reads a bare repo as its first PR, which is what `<repo>` was before the slice branch existed', () => {
-    expect(fold(reducer.initial('r', 'backend'), { type: 'list', review: stacked }).pr).toBe('backend:1');
-    const shown = fold(reducer.initial('r'), { type: 'list', review: stacked }, { type: 'select', pr: 'backend:2' });
-    expect(shown.pr).toBe('backend:2');
-    expect(fold(shown, { type: 'select', pr: undefined }).pr).toBe('backend:1');
+    expect(fold(reducer.initial('r', pr('backend')), { type: 'list', review: stacked }).shown).toEqual(pr('backend:1'));
+    const shown = fold(reducer.initial('r'), { type: 'list', review: stacked }, { type: 'select', shown: pr('backend:2') });
+    expect(shown.shown).toEqual(pr('backend:2'));
+    expect(fold(shown, { type: 'select', shown: undefined }).shown).toEqual(pr('backend:1'));
   });
 
-  it('walks the PRs in order and groups them per repo for the picker', () => {
-    const state = fold(reducer.initial('r', 'backend:1'), { type: 'list', review: stacked });
+  it('shows a step output the URL names once the steps are in, its first output when it names none or an unknown one', () => {
+    const wanted = reducer.initial('r', step('build/02-b/implement', 'summary'));
+    expect(fold(wanted, { type: 'list', review: stacked }).shown).toEqual(step('build/02-b/implement', 'summary'));
+    expect(fold(wanted, ...both).shown).toEqual(step('build/02-b/implement', 'summary'));
+    expect(fold(reducer.initial('r', step('scope')), ...both).shown).toEqual(step('scope', 'scope.md'));
+    expect(fold(reducer.initial('r', step('scope', 'nope')), ...both).shown).toEqual(step('scope', 'scope.md'));
+    expect(fold(reducer.initial('r', step('gone')), ...both).shown).toEqual(pr('backend:1'));
+    const state = fold(reducer.initial('r'), ...both, { type: 'select', shown: step('scope', 'summary') });
+    expect(selectedOutput(state)?.output?.name).toBe('summary');
+    expect(selectedPr(state)).toBeUndefined();
+  });
+
+  it('falls back to the first step output when no PR has changes, waiting for the steps', () => {
+    const flat = runReview([summary({ files: 0 })]);
+    const listed = fold(reducer.initial('r'), { type: 'list', review: flat });
+    expect(listed.shown).toBeNull();
+    expect(fold(listed, { type: 'steps', steps }).shown).toEqual(step('scope', 'scope.md'));
+    expect(fold(listed, { type: 'steps-failed', message: 'boom' }).shown).toEqual(pr('backend'));
+  });
+
+  it('keeps the output shown through a reload of the steps, and lists the nodes in run order', () => {
+    const state = fold(reducer.initial('r', step('build/01-a/implement', 'summary')), ...both);
+    expect(fold(state, { type: 'steps', steps: stepList() }).shown).toEqual(step('build/01-a/implement', 'summary'));
+    expect(stepNodes(steps).map(n => n.path)).toEqual(['scope', 'build/01-a/implement', 'build/02-b/implement']);
+  });
+
+  it('round-trips the subject shown through the URL, a PR by its id and a step by its subject key', () => {
+    for (const shown of [pr('backend:2'), step('build/01-a/implement', 'summary')]) {
+      const url = shownToUrl(shown);
+      expect(shownFromUrl(url.subject, url.output)).toEqual(shown);
+    }
+    expect(shownToUrl(step('scope', 'scope.md'))).toEqual({ subject: '~steps/scope', output: 'scope.md' });
+    expect(shownFromUrl('~steps/', undefined)).toBeUndefined();
+    expect(shownFromUrl(undefined, 'x')).toBeUndefined();
+  });
+
+  it('walks the step outputs, then the PRs, in order and groups the PRs per repo for the picker', () => {
+    const state = fold(reducer.initial('r', pr('backend:1')), ...both);
     expect(selectedPr(state)?.slice?.title).toBe('Entity');
-    expect(neighbours(state).prev?.id).toBe('docs');
-    expect(neighbours(state).next?.id).toBe('backend:2');
-    expect(neighbours(fold(state, { type: 'select', pr: 'backend:2' })).next).toBeUndefined();
-    expect(prGroups(stacked).map(g => [g.repo, g.prs.map(pr => pr.id)])).toEqual([['docs', ['docs']], ['backend', ['backend:1', 'backend:2']]]);
+    expect(neighbours(state).prev).toEqual(pr('docs'));
+    expect(neighbours(state).next).toEqual(pr('backend:2'));
+    expect(neighbours(fold(state, { type: 'select', shown: pr('backend:2') })).next).toBeUndefined();
+    expect(neighbours(fold(state, { type: 'select', shown: pr('docs') })).prev).toEqual(step('build/02-b/implement', 'summary'));
+    expect(neighbours(fold(state, { type: 'select', shown: step('scope', 'scope.md') }))).toEqual({ next: step('scope', 'summary') });
+    expect(prGroups(stacked).map(g => [g.repo, g.prs.map(p => p.id)])).toEqual([['docs', ['docs']], ['backend', ['backend:1', 'backend:2']]]);
   });
 
   it('polls fast while indexing, slower while the run commits, and stops when settled', () => {

@@ -14,7 +14,8 @@ describe('ui-router hash codec', () => {
       { screen: 'rerun', runId: '20261225-0812-4b8', from: 'build:02', mode: 'patch' },
       { screen: 'rerun', runId: 'x', from: 'build:01', fixes: 'backend' },
       { screen: 'review', runId: '20261225-0812-4b8' },
-      { screen: 'review', runId: '20261225-0812-4b8', pr: 'backend:2', view: 'classic' },
+      { screen: 'review', runId: '20261225-0812-4b8', subject: 'backend:2', view: 'classic' },
+      { screen: 'review', runId: 'x', subject: '~steps/build/02-auth-api/implement', output: 'summary' },
       { screen: 'new' },
       { screen: 'new', pipeline: 'pipelines/a.yaml' },
       { screen: 'validate', path: 'pipelines/a.yaml' },
@@ -22,6 +23,10 @@ describe('ui-router hash codec', () => {
     for (const route of routes) {
       expect(codec.parse(codec.format(route))).toEqual(route);
     }
+  });
+
+  it('still reads the review link of before, `pr=`, as the subject', () => {
+    expect(codec.parse('#/run/x/review?pr=backend%3A2&view=classic')).toEqual({ screen: 'review', runId: 'x', subject: 'backend:2', view: 'classic' });
   });
 
   it('reads an empty or unknown hash as the runs list', () => {

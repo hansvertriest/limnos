@@ -1,12 +1,12 @@
 /**
  * @mechanic review-presentation
- * @responsibility Decide how a run's PR review is shown: the PR picker's names and states, the checks wording, the summary strip.
- * @hides How a PR is named in the picker (`PR 2 of 3 · title`), which checks state it shows (indexing, checks ready, plain diff) and its words, and summing the strip over the PRs with changes.
- * @interface Pure functions over ui-api-contract review shapes: prName, prState, checksView, reviewSummary, summaryParts, prCounts, noChangesReason, plural.
+ * @responsibility Decide how a run's review is shown: the picker's groups, names and states for PRs and step outputs, the checks wording, the summary strip and the outputs progress.
+ * @hides How a PR is named in the picker (`PR 2 of 3 · title`), how a step output is named (`build › 02 auth-api › implement › summary`) with its type, viewed tick and fix count, the Steps group above the PRs (and the `Steps` optgroup of the phone's select), which checks state a PR shows and its words, summing the strip over the PRs with changes, and the outputs progress (`outputs 3/9 viewed`), kept apart from the reviewed badge.
+ * @interface Pure functions over ui-api-contract review shapes: prName, prState, checksView, reviewSummary, summaryParts, prCounts, noChangesReason, plural, stepOutputName, stepGroups, outputsProgress.
  * @dependsOn ui-api-contract
  * @rejected Deciding this inside the review components: the summary strip and the review screen word the same counts, and only pure functions are tested without a browser.
  */
-import type { PrSummary, ReviewChecks, RunReview } from '../../contract/ui-api-contract';
+import type { PrSummary, ReviewChecks, RunReview, StepOutputEntry, StepOutputType, StepReviewList, StepReviewNode } from '../../contract/ui-api-contract';
 
 /** `1 fix`, `2 fixes`, `0 files`: a count with its noun in the right number (`many` defaults to `one` + s). */
 export function plural(count: number, one: string, many = `${one}s`): string {
@@ -150,4 +150,87 @@ export function noChangesReason(summary: PrSummary): string {
   return summary.commits === 0
     ? `This run changed no code in ${summary.repo}: no step committed to it (a step with git: commit: none, or one that changed nothing).`
     : `The run's ${plural(summary.commits, 'commit')} in ${summary.repo} add up to no change against ${summary.base}.`;
+}
+
+// ---- the Steps group --------------------------------------------------------------------------
+
+/** A slice key as the picker says it: `02-auth-api` → `02 auth-api`. */
+function sliceWords(key: string): string {
+  return key.replace('-', ' ');
+}
+
+/**
+ * A step output's full name, for the select, prev / next and the main pane:
+ * `scope › scope.md`, or inside a stack `build › 02 auth-api › implement › summary`.
+ */
+export function stepOutputName(path: string, output: string): string {
+  const [stack, slice, sub] = path.split('/');
+  return sub !== undefined && stack !== undefined && slice !== undefined
+    ? `${stack} › ${sliceWords(slice)} › ${sub} › ${output}`
+    : `${path} › ${output}`;
+}
+
+/** One output row of the Steps group. */
+export interface StepOutputRow {
+  readonly type: 'output';
+  readonly path: string;
+  readonly output: string;
+  /** The row's name: the output's, prefixed with the sub-step inside a stack (`implement › summary`). */
+  readonly name: string;
+  /** The type badge (`md`, `sum`, `json`, `slices`, `text`) and its colour class (`md`, `sl` or none). */
+  readonly badge: string;
+  readonly badgeClass: string;
+  readonly viewed: boolean;
+  readonly exists: boolean;
+  /** Under a stack's slice. */
+  readonly nested: boolean;
+}
+
+/** A row of the Steps group, in run order: a node, a stack, a stack's slice, or an output. */
+export type StepRow =
+  | { readonly type: 'node'; readonly path: string; readonly label: string; readonly status: StepReviewNode['status']; readonly fixes: number }
+  | { readonly type: 'stack'; readonly path: string; readonly label: string; readonly status: StepReviewNode['status'] }
+  /** `fixes`: the fixes of the slice's nodes (a stack lists no row per sub-step). */
+  | { readonly type: 'slice'; readonly key: string; readonly label: string; readonly title?: string; readonly fixes: number }
+  | StepOutputRow;
+
+const BADGES: Readonly<Record<StepOutputType, string>> = { md: 'md', summary: 'sum', json: 'json', slices: 'slices', text: 'text' };
+
+function outputRow(node: StepReviewNode, output: StepOutputEntry, nested: boolean): StepOutputRow {
+  const sub = node.path.split('/')[2];
+  return {
+    type: 'output',
+    path: node.path,
+    output: output.name,
+    name: nested && sub !== undefined ? `${sub} › ${output.name}` : output.name,
+    badge: BADGES[output.type],
+    badgeClass: output.type === 'md' || output.type === 'summary' ? 'md' : output.type === 'slices' ? 'sl' : '',
+    viewed: output.viewed,
+    exists: output.exists,
+    nested,
+  };
+}
+
+/** The Steps group's rows in run order: each node and its outputs, a stack's slices nested under it. */
+export function stepGroups(list: StepReviewList): readonly StepRow[] {
+  return list.entries.flatMap((entry): StepRow[] => entry.type === 'node'
+    ? [
+      { type: 'node', path: entry.path, label: entry.label, status: entry.status, fixes: entry.fixes },
+      ...entry.outputs.map(output => outputRow(entry, output, false)),
+    ]
+    : [
+      { type: 'stack', path: entry.path, label: entry.label, status: entry.status },
+      ...entry.slices.flatMap((slice): StepRow[] => [
+        {
+          type: 'slice', key: slice.key, label: sliceWords(slice.key), ...slice.title !== undefined ? { title: slice.title } : {},
+          fixes: slice.nodes.reduce((sum, node) => sum + node.fixes, 0),
+        },
+        ...slice.nodes.flatMap(node => node.outputs.map(output => outputRow(node, output, true))),
+      ]),
+    ]);
+}
+
+/** The Steps group's header count, `outputs 3/9 viewed`: never part of the reviewed badge. */
+export function outputsProgress(list: StepReviewList): string {
+  return `outputs ${list.progress.viewed}/${list.progress.present} viewed`;
 }

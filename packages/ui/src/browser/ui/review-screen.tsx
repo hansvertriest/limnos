@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'preact/hooks';
 import type { PrSummary } from '../../contract/ui-api-contract';
 import { displayNode, displayRun } from '../presentation/node-presentation';
-import { checksView, noChangesReason, plural, prCounts, prName, prState } from '../presentation/review-presentation';
+import { checksView, noChangesReason, outputsProgress, plural, prCounts, prName, prState, stepGroups, stepOutputName } from '../presentation/review-presentation';
 import type { Route } from '../router/ui-router';
 import { api, buddy, review, router, runView, viewerBridge } from '../services';
 import { rerunGate } from '../state/fix-rerun';
-import { neighbours, prGroups, selectedPr } from '../state/review-reducer';
-import type { ReviewState } from '../state/review-state';
+import { neighbours, prGroups, selectedOutput, selectedPr, shownToUrl, subjectOf } from '../state/review-reducer';
+import type { ReviewShown, ReviewState } from '../state/review-state';
 import { BuddyOverlay } from './buddy-overlay';
 import { now } from './clock';
 import { FixRerunPanel } from './fix-rerun-panel';
@@ -15,18 +15,31 @@ import { OfflineBanner } from './offline-banner';
 
 type View = 'diff' | 'classic';
 
-/** Where a pick in the review goes: the same screen with another PR or dyffle page. */
-function to(runId: string, pr: string | undefined, view: View | undefined): Route {
-  return { screen: 'review', runId, ...pr !== undefined ? { pr } : {}, ...view === 'classic' ? { view } : {} };
+/** Where a pick in the review goes: the same screen with another subject, or a PR in another dyffle page. */
+function to(runId: string, shown: ReviewShown | undefined, view: View | undefined): Route {
+  return {
+    screen: 'review',
+    runId,
+    ...shown !== undefined ? shownToUrl(shown) : {},
+    ...view === 'classic' && shown?.kind !== 'step' ? { view } : {},
+  };
 }
 
+const prShown = (pr: string): ReviewShown => ({ kind: 'pr', pr });
+
 /**
- * The review of a run, one PR at a time: the PR picker (per repo, in stack order) and dyffle's own
- * page for the PR in a sandboxed frame, with the Review Buddy of that PR over it.
+ * The review of a run, one subject at a time: the picker (the Steps group in run order, then the PRs
+ * per repo in stack order) and, for a PR, dyffle's own page in a sandboxed frame with the Review
+ * Buddy of that PR over it.
  */
-export function ReviewScreen({ runId, pr, view }: { readonly runId: string; readonly pr?: string | undefined; readonly view?: View | undefined }) {
+export function ReviewScreen({ runId, subject, output, view }: {
+  readonly runId: string;
+  readonly subject?: string | undefined;
+  readonly output?: string | undefined;
+  readonly view?: View | undefined;
+}) {
   useEffect(() => {
-    review.open(runId, pr);
+    review.open(runId, subject, output);
     runView.open(runId);
     // Opened once per run; the effect below keeps the URL and the store in step.
   }, [runId]);
@@ -37,10 +50,12 @@ export function ReviewScreen({ runId, pr, view }: { readonly runId: string; read
   }, []);
   // URL → store: a link, back/forward or a click.
   useEffect(() => {
-    review.select(pr);
-  }, [pr]);
-  // One buddy per PR: it follows the PR shown, and greets when it opens (once per PR).
-  const shown = review.state.value?.list !== null ? review.state.value?.pr ?? null : null;
+    review.select(subject, output);
+  }, [subject, output]);
+  // One buddy per PR: it follows the PR shown, and greets when it opens (once per PR). A step's buddy
+  // comes with its overlay; until then a step shown leaves the buddy on its PR.
+  const current = review.state.value;
+  const shown = current?.list !== null && current?.shown?.kind === 'pr' ? current.shown.pr : null;
   useEffect(() => {
     if (shown !== null) {
       buddy.open(runId, shown);
@@ -60,16 +75,19 @@ export function ReviewScreen({ runId, pr, view }: { readonly runId: string; read
       ? <div class="ban"><i class="g F" /><span>Couldn't load the review of <code>{runId}</code>: {state.listError?.message}</span><span class="sp" /><button class="sec" onClick={() => review.reload()}>Retry</button></div>
       : <OfflineBanner onRetry={() => review.reload()} />;
   }
-  if (state.list.prs.length === 0) {
-    return <><ReviewHead runId={runId} state={state} /><Empty title="No repos">This run has no repos, so there is no code to review.</Empty></>;
+  if (state.list.prs.length === 0 && state.steps === null && state.stepsError === null) {
+    return <><ReviewHead runId={runId} state={state} /><div class="rvx"><div class="rvk"><Skeleton lines={6} full /></div><div class="rvm"><Skeleton lines={6} full /></div></div></>;
+  }
+  if (state.list.prs.length === 0 && (state.steps?.entries.length ?? 0) === 0) {
+    return <><ReviewHead runId={runId} state={state} /><Empty title="Nothing to review">This run has no repos and no step outputs yet.</Empty></>;
   }
   return (
     <>
       {!online && <OfflineBanner onRetry={() => review.reload()} />}
       <ReviewHead runId={runId} state={state} />
       <div class={`rvx${buddy.state.value?.open === true ? ' bdg' : ''}`}>
-        <PrPicker state={state} view={view} />
-        <PrFrame state={state} view={view ?? 'diff'} />
+        <Picker state={state} view={view} />
+        {state.shown?.kind === 'step' ? <StepPane state={state} /> : <PrFrame state={state} view={view ?? 'diff'} />}
       </div>
       <BuddyOverlay />
     </>
@@ -176,37 +194,76 @@ function madeBy(pr: PrSummary): string[] {
   return pr.steps.map(path => nodes.find(node => node.path === path)?.label ?? path);
 }
 
-/** The PRs of the run, per repo in stack order, and prev / next. On a phone, a select. */
-function PrPicker({ state, view }: { readonly state: ReviewState; readonly view: View | undefined }) {
+/** What a subject is called in prev / next and the phone's select. */
+function shownName(state: ReviewState, shown: ReviewShown): string {
+  if (shown.kind === 'step') {
+    return stepOutputName(shown.path, shown.output ?? 'summary');
+  }
+  const pr = state.list?.prs.find(p => p.id === shown.pr);
+  if (pr === undefined) {
+    return shown.pr;
+  }
+  return `${pr.repo} · ${prName(pr, state.list?.prs.filter(p => p.repo === pr.repo).length ?? 1)}`;
+}
+
+function isShown(state: ReviewState, shown: ReviewShown): boolean {
+  const current = state.shown;
+  return current !== null && subjectOf(current) === subjectOf(shown) && (current.kind === 'pr' || shown.kind === 'pr' || current.output === shown.output);
+}
+
+/**
+ * The picker: the Steps group (run order, stack slices nested, outputs viewed of present), then the
+ * PRs per repo in stack order, and prev / next over both. On a phone, a select with a `Steps` optgroup.
+ */
+function Picker({ state, view }: { readonly state: ReviewState; readonly view: View | undefined }) {
   const list = state.list;
   if (list === null) {
     return null;
   }
   const { prev, next } = neighbours(state);
   const groups = prGroups(list);
-  const step = (target: PrSummary | undefined, label: string, rel: string) => target !== undefined
-    ? <a class="sec" rel={rel} href={router.href(to(state.runId, target.id, view))} title={`${target.repo} · ${prName(target, groups.find(g => g.repo === target.repo)?.prs.length ?? 1)}`}>{label}</a>
+  const step = (target: ReviewShown | undefined, label: string, rel: string) => target !== undefined
+    ? <a class="sec" rel={rel} href={router.href(to(state.runId, target, view))} title={shownName(state, target)}>{label}</a>
     : <span class="sec" aria-disabled="true">{label}</span>;
+  const rows = state.steps === null ? [] : stepGroups(state.steps);
+  // The phone's select: every subject, by its place in this list.
+  const options: ReviewShown[] = [
+    ...rows.flatMap(row => row.type === 'output' ? [{ kind: 'step' as const, path: row.path, output: row.output }] : []),
+    ...list.prs.map(pr => prShown(pr.id)),
+  ];
+  const selected = options.findIndex(option => isShown(state, option));
+  const stepOptions = options.filter(option => option.kind === 'step');
   return (
-    <nav class="rvk" aria-label="PRs">
+    <nav class="rvk" aria-label="Steps and PRs">
       <div class="rvkn">
         <span class="kd">{plural(list.prs.length, 'PR')}</span>
         <span class="sp" />
         {step(prev, '‹ prev', 'prev')}
         {step(next, 'next ›', 'next')}
       </div>
-      <select aria-label="PR" value={state.pr ?? ''} onChange={e => router.navigate(to(state.runId, (e.target as HTMLSelectElement).value, view))}>
-        {groups.flatMap(group => group.prs.map(pr => <option key={pr.id} value={pr.id}>{pr.repo} · {prName(pr, group.prs.length)}</option>))}
+      <select aria-label="Subject" value={selected < 0 ? '' : String(selected)} onChange={e => router.navigate(to(state.runId, options[Number((e.target as HTMLSelectElement).value)], view))}>
+        {stepOptions.length > 0 && (
+          <optgroup label="Steps">
+            {stepOptions.map((option, i) => <option key={`s${i}`} value={String(i)}>{shownName(state, option)}</option>)}
+          </optgroup>
+        )}
+        {groups.map(group => (
+          <optgroup key={group.repo} label={group.repo}>
+            {group.prs.map(pr => <option key={pr.id} value={String(options.findIndex(o => o.kind === 'pr' && o.pr === pr.id))}>{pr.repo} · {prName(pr, group.prs.length)}</option>)}
+          </optgroup>
+        ))}
       </select>
       <div class="rvkl">
+        <StepsGroup state={state} view={view} />
         {groups.map(group => (
           <div key={group.repo}>
             <div class="rvkg">{group.repo}</div>
             {group.prs.map(pr => {
               const status = prState(pr);
               const by = madeBy(pr);
+              const on = isShown(state, prShown(pr.id));
               return (
-                <a key={pr.id} class={`rvki${pr.id === state.pr ? ' on' : ''}`} data-pr={pr.id} href={router.href(to(state.runId, pr.id, view))} aria-current={pr.id === state.pr ? 'page' : undefined}>
+                <a key={pr.id} class={`rvki${on ? ' on' : ''}`} data-pr={pr.id} href={router.href(to(state.runId, prShown(pr.id), view))} aria-current={on ? 'page' : undefined}>
                   <span class="nm">{prName(pr, group.prs.length)}</span>
                   <span class="mx"><span class={`ck ${status.kind}`}>{status.label}</span><span>{prCounts(pr)}</span></span>
                   {by.length > 0 && <span class="by mono">{by.join(', ')}</span>}
@@ -217,6 +274,71 @@ function PrPicker({ state, view }: { readonly state: ReviewState; readonly view:
         ))}
       </div>
     </nav>
+  );
+}
+
+/** A fix count, as the picker marks it. */
+function FixCount({ count }: { readonly count: number }) {
+  return count > 0 ? <span class="fxc" title={plural(count, 'fix', 'fixes')}>{count}</span> : null;
+}
+
+/** The Steps group: each node (its fix count on its row) and its outputs (type, viewed tick), a stack's slices nested. */
+function StepsGroup({ state, view }: { readonly state: ReviewState; readonly view: View | undefined }) {
+  if (state.stepsError !== null && state.steps === null) {
+    return <div class="rvkg stg" title={state.stepsError}>Steps <span class="cnt">didn't load</span></div>;
+  }
+  if (state.steps === null || state.steps.entries.length === 0) {
+    return null;
+  }
+  return (
+    <div data-group="steps">
+      <div class="rvkg stg">Steps <span class="cnt">{outputsProgress(state.steps)}</span></div>
+      {stepGroups(state.steps).map(row => {
+        switch (row.type) {
+          case 'node':
+          case 'stack':
+            return <div key={`n:${row.path}`} class="nd" data-status={row.status}><b>{row.label}</b>{row.type === 'node' && <span class="c"><FixCount count={row.fixes} /></span>}</div>;
+          case 'slice':
+            return <div key={`s:${row.key}`} class="sl">{row.label}{row.title !== undefined && <span class="tt"> · {row.title}</span>}<FixCount count={row.fixes} /></div>;
+          case 'output': {
+            const target: ReviewShown = { kind: 'step', path: row.path, output: row.output };
+            const on = isShown(state, target);
+            return (
+              <a
+                key={`o:${row.path}:${row.output}`}
+                class={`oi${row.nested ? ' d2' : ''}${on ? ' on' : ''}${row.viewed ? ' vw' : ''}${row.exists ? '' : ' gone'}`}
+                href={router.href(to(state.runId, target, view))}
+                aria-current={on ? 'page' : undefined}
+                title={row.exists ? stepOutputName(row.path, row.output) : `${stepOutputName(row.path, row.output)}: not written`}
+              >
+                <span class={`ty ${row.badgeClass}`}>{row.badge}</span>
+                <span class="n">{row.name}</span>
+                <span class="mk">{row.viewed && <span class="vd" title="viewed">✓</span>}</span>
+              </a>
+            );
+          }
+        }
+      })}
+    </div>
+  );
+}
+
+/** The step output shown; its view lands in a later step, so this names it for now. */
+function StepPane({ state }: { readonly state: ReviewState }) {
+  const picked = selectedOutput(state);
+  const shown = state.shown;
+  if (shown?.kind !== 'step') {
+    return <div class="rvm" />;
+  }
+  const name = stepOutputName(shown.path, shown.output ?? 'summary');
+  return (
+    <div class="rvm" data-step={shown.path}>
+      <div class="rvfh">
+        <span class="ttl mono">{name}</span>
+        {picked?.output !== undefined && <span class="fnt">{picked.output.type}</span>}
+      </div>
+      <Empty title={picked?.node.label ?? shown.path}>The view of this step's output comes next.</Empty>
+    </div>
   );
 }
 
@@ -244,8 +366,8 @@ function PrFrame({ state, view }: { readonly state: ReviewState; readonly view: 
         {checks.kind !== 'ready' && <span class="fnt" title={checks.text}>{prState(pr).label}</span>}
         <span class="sp" />
         <div class="segb" role="group" aria-label="dyffle view">
-          <a class={view === 'diff' ? 'on' : ''} href={router.href(to(state.runId, pr.id, 'diff'))}>Diff view</a>
-          <a class={view === 'classic' ? 'on' : ''} href={router.href(to(state.runId, pr.id, 'classic'))}>Classic map</a>
+          <a class={view === 'diff' ? 'on' : ''} href={router.href(to(state.runId, prShown(pr.id), 'diff'))}>Diff view</a>
+          <a class={view === 'classic' ? 'on' : ''} href={router.href(to(state.runId, prShown(pr.id), 'classic'))}>Classic map</a>
         </div>
       </div>
       {pr.files === 0

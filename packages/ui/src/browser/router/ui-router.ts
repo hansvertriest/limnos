@@ -1,7 +1,7 @@
 /**
  * @mechanic ui-router
  * @responsibility Map the browser's URL to a screen and its selection.
- * @hides Hash routes: runs, run/:id with node path and tab, new, validate, run/:id/rerun with from, mode and the repo whose fix list fills the extra context, run/:id/review with the PR shown. Hides parsing and writing them, so a node, tab or rerun form can be linked and survives a reload.
+ * @hides Hash routes: runs, run/:id with node path and tab, new, validate, run/:id/rerun with from, mode and the repo whose fix list fills the extra context, run/:id/review with the subject shown (a PR, or a step and its output; the old `pr=` still reads). Hides parsing and writing them, so a node, tab or rerun form can be linked and survives a reload.
  * @interface the `route` signal { screen, … }; navigate(route, { replace? }); href(route).
  * @rejected A router library: five routes don't need one; and no URL state at all, which loses the selection on reload.
  */
@@ -14,14 +14,17 @@ export type Route =
   | { readonly screen: 'run'; readonly runId: string; readonly node?: string; readonly tab?: string }
   /** The Reforge / Patch form; `fixes` names the repo whose review fix list fills in the extra context. */
   | { readonly screen: 'rerun'; readonly runId: string; readonly from?: string; readonly mode?: 'reforge' | 'patch'; readonly fixes?: string }
-  /** A run's review: the PR `pr` (its id, `<repo>` or `<repo>:<n>`) in dyffle's `view` (diff, the default, or classic). */
-  | { readonly screen: 'review'; readonly runId: string; readonly pr?: string; readonly view?: 'diff' | 'classic' }
+  /**
+   * A run's review: the `subject` shown by its subject key (a PR's id, `<repo>` or `<repo>:<n>`, or
+   * `~steps/<storage path>` with the step's `output`), a PR in dyffle's `view` (diff, the default, or classic).
+   */
+  | { readonly screen: 'review'; readonly runId: string; readonly subject?: string; readonly output?: string; readonly view?: 'diff' | 'classic' }
   | { readonly screen: 'new'; readonly pipeline?: string }
   | { readonly screen: 'validate'; readonly path?: string };
 
 /**
  * Parses and writes `#/…` URLs:
- * `#/runs?pipeline=`, `#/run/<id>?node=&tab=`, `#/run/<id>/rerun?from=&mode=&fixes=`, `#/run/<id>/review?pr=&view=`,
+ * `#/runs?pipeline=`, `#/run/<id>?node=&tab=`, `#/run/<id>/rerun?from=&mode=&fixes=`, `#/run/<id>/review?subject=&output=&view=` (and the older `?pr=`),
  * `#/new?pipeline=`, `#/validate?path=`.
  */
 export class HashCodec {
@@ -43,7 +46,14 @@ export class HashCodec {
         };
       }
       if (rest === 'review') {
-        return { screen: 'review', runId, ...optional('pr', query.get('pr')), ...query.get('view') === 'classic' ? { view: 'classic' as const } : {} };
+        return {
+          screen: 'review',
+          runId,
+          // `pr=` is what review links said before steps could be reviewed; a PR's id is its subject key.
+          ...optional('subject', query.get('subject') ?? query.get('pr')),
+          ...optional('output', query.get('output')),
+          ...query.get('view') === 'classic' ? { view: 'classic' as const } : {},
+        };
       }
       return { screen: 'run', runId, ...optional('node', query.get('node')), ...optional('tab', query.get('tab')) };
     }
@@ -65,7 +75,7 @@ export class HashCodec {
       case 'rerun':
         return `#/run/${encodeURIComponent(route.runId)}/rerun${queryOf({ from: route.from, mode: route.mode, fixes: route.fixes })}`;
       case 'review':
-        return `#/run/${encodeURIComponent(route.runId)}/review${queryOf({ pr: route.pr, view: route.view })}`;
+        return `#/run/${encodeURIComponent(route.runId)}/review${queryOf({ subject: route.subject, output: route.output, view: route.view })}`;
       case 'new':
         return `#/new${queryOf({ pipeline: route.pipeline })}`;
       case 'validate':

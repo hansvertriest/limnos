@@ -81,7 +81,7 @@ export function resolveShown(state: Pick<ReviewState, 'list' | 'steps' | 'stepsE
   return fallback(state);
 }
 
-/** The default subject: the first PR with changes, else the first step output, else the first PR; null until the PR list (and, without changes, the step list) is in. */
+/** The default subject: the first PR with changes, else the first step output, else the first PR; null until the PR list (and, without a PR with changes, the step list or its failure) is in. */
 function fallback(state: Pick<ReviewState, 'list' | 'steps' | 'stepsError'>): ReviewShown | null {
   const prs = state.list?.prs;
   if (prs === undefined) {
@@ -91,12 +91,12 @@ function fallback(state: Pick<ReviewState, 'list' | 'steps' | 'stepsError'>): Re
   if (changed !== undefined) {
     return { kind: 'pr', pr: changed.id };
   }
+  if (state.steps === null && state.stepsError === null) {
+    return null;
+  }
   const first = stepNodes(state.steps).find(node => node.outputs.length > 0);
   if (first !== undefined) {
     return { kind: 'step', path: first.path, output: first.outputs[0]?.name ?? 'summary' };
-  }
-  if (state.steps === null && state.stepsError === null && prs.length === 0) {
-    return null;
   }
   return prs[0] !== undefined ? { kind: 'pr', pr: prs[0].id } : null;
 }

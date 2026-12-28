@@ -1,4 +1,4 @@
-import type { BuddyView, PrReview, PrSummary, ReviewFile, ReviewFix, ReviewHunk, ReviewSymbol, RunReview } from '../../contract/ui-api-contract.js';
+import type { BuddyView, PrReview, PrSummary, ReviewFile, ReviewFix, ReviewHunk, ReviewSymbol, RunReview, StepOutputEntry, StepReviewList, StepReviewNode } from '../../contract/ui-api-contract.js';
 
 /** Test data: a backend PR made by two slices of a build step. */
 export function summary(overrides: { readonly [K in keyof PrSummary]?: PrSummary[K] | undefined } = {}): PrSummary {
@@ -72,6 +72,35 @@ export function reviewFix(id: string, overrides: Partial<ReviewFix> = {}): Revie
   return {
     id, pr: 'backend', repo: 'backend', file: 'src/orders/orders.service.ts', problem: 'Rounds twice', fix: 'Round once', priority: 'must',
     steps: [{ path: 'build/01-a/implement', label: 'build:01/implement' }], createdAt: '2026-12-28T10:00:00Z', updatedAt: '2026-12-28T10:00:00Z',
+    ...overrides,
+  };
+}
+
+/** Test data: one output of a step, present and not yet viewed. */
+export function stepOutput(name: string, overrides: Partial<StepOutputEntry> = {}): StepOutputEntry {
+  return { name, type: name === 'summary' ? 'summary' : 'md', exists: true, hash: 'a'.repeat(64), size: 10, viewed: false, comments: 0, ...overrides };
+}
+
+/** Test data: a finished agent node with its summary. */
+export function stepNode(path: string, overrides: Partial<StepReviewNode> = {}): StepReviewNode {
+  return { type: 'node', path, label: path, kind: 'agent', status: 'succeeded', outputs: [stepOutput('summary')], fixes: 0, ...overrides };
+}
+
+/** Test data: a scope step with two outputs, then a build stack of two slices with an implement step each. */
+export function stepList(overrides: Partial<StepReviewList> = {}): StepReviewList {
+  return {
+    runId: 'r',
+    entries: [
+      stepNode('scope', { outputs: [stepOutput('scope.md', { viewed: true }), stepOutput('summary')], fixes: 1 }),
+      {
+        type: 'stack', path: 'build', label: 'build', status: 'succeeded',
+        slices: [
+          { key: '01-a', label: 'build:01', title: 'Entity', nodes: [stepNode('build/01-a/implement', { label: 'build:01/implement', fixes: 2 })] },
+          { key: '02-b', label: 'build:02', nodes: [stepNode('build/02-b/implement', { label: 'build:02/implement' })] },
+        ],
+      },
+    ],
+    progress: { viewed: 1, present: 4 },
     ...overrides,
   };
 }

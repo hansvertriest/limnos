@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { checksView, noChangesReason, plural, prCounts, prName, prState, reviewSummary, summaryParts } from './review-presentation';
-import { runReview, summary } from '../state/review-fixtures.test-support';
+import { checksView, noChangesReason, outputsProgress, plural, prCounts, prName, prState, reviewSummary, stepGroups, stepOutputName, summaryParts } from './review-presentation';
+import { runReview, stepList, stepNode, stepOutput, summary } from '../state/review-fixtures.test-support';
 
 describe('review-presentation', () => {
   it('words counts in the right number', () => {
@@ -44,5 +44,32 @@ describe('review-presentation', () => {
   it('says why a PR has no changes', () => {
     expect(noChangesReason(summary({ files: 0, commits: 0 }))).toContain('no step committed');
     expect(noChangesReason(summary({ files: 0, partial: true }))).toContain('Nothing is committed');
+  });
+
+  it('names a step output by its step, and inside a stack by its slice and sub-step', () => {
+    expect(stepOutputName('scope', 'scope.md')).toBe('scope › scope.md');
+    expect(stepOutputName('build/02-auth-api/implement', 'summary')).toBe('build › 02 auth-api › implement › summary');
+  });
+
+  it('lists the Steps group in run order, slices nested, each output with its type, viewed tick and the fix counts', () => {
+    const [, build] = stepList().entries;
+    const scope = stepNode('scope', { outputs: [stepOutput('scope.md', { viewed: true }), stepOutput('summary'), stepOutput('plan', { type: 'slices' })], fixes: 1 });
+    const rows = stepGroups(stepList({ entries: build === undefined ? [scope] : [scope, build] }));
+    expect(rows.map(row => row.type === 'output' ? `${row.nested ? '  ' : ''}${row.badge} ${row.name}${row.viewed ? ' ✓' : ''}` : `${row.type} ${row.label}${'fixes' in row ? ` ${row.fixes}` : ''}`)).toEqual([
+      'node scope 1',
+      'md scope.md ✓',
+      'sum summary',
+      'slices plan',
+      'stack build',
+      'slice 01 a 2',
+      '  sum implement › summary',
+      'slice 02 b 0',
+      '  sum implement › summary',
+    ]);
+    expect(rows.filter(row => row.type === 'output').map(row => row.badgeClass)).toEqual(['md', 'md', 'sl', 'md', 'md']);
+  });
+
+  it('counts the outputs viewed of those present, apart from the reviewed badge', () => {
+    expect(outputsProgress(stepList())).toBe('outputs 1/4 viewed');
   });
 });

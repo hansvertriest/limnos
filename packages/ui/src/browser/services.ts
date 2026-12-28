@@ -19,7 +19,7 @@ export const router = new UiRouter();
 export const runsList = new RunsListStore(api);
 export const runView = new RunViewStore(api);
 export const theme = new Theme();
-/** The open review: the run's PRs and the PR shown. */
+/** The open review: the run's Steps group and PRs, and the subject shown. */
 export const review = new ReviewStore(api);
 /** The Review Buddy of the PR shown. */
 export const buddy = new BuddyStore(api);
