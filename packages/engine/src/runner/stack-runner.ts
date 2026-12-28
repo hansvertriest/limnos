@@ -2,8 +2,8 @@
  * @mechanic stack-runner
  * @responsibility Run a stack node: expand `foreach` over the slice list and run its sub-steps once per slice, each slice on its own stacked branch.
  * @hides A service. Hides reading the validated slice list, slice keys, the sub-nodes' run order, which repos a slice applies to, opening the slice branch per repo, the slice's execution scope (slice, position, branch, the slice list and the earlier slices' outputs), restricting commits to the slice's repos, stopping at the first failed node (the rest are skipped), the stack's aggregated outputs (each output as the list across slices), and in a rerun reusing the slices before the point (their branches were restored, their nodes are copied through step-runner) or the whole stack when the point is after it; a dry mode for rerun previews that reuses the slices before the point and stops before the first slice that would run; pausing before the next sub-node that would run (between sub-steps and between slices, never before a reused one) and taking up a paused stack where it stopped (its finished slices and sub-nodes are kept as they are, a half-done slice continues on its open branch); and in a patch, matching the slice list as it is now against the parent's by slice id (a kept slice is patched, a new one runs fresh, a dropped one is left out with a warning), opening each slice branch on the patched head of the slice before it, so every later slice is restacked by its sub-nodes replaying their own commits, only in the repos the slice lists now (a range in a dropped repo is left out with a warning).
- * @interface run({ stack, scope, workspace, pipeline, order, reused?, treatments?, dry?, pause?, resumed? }) → the stack's step-run, its aggregated outputs and the reuse and slice-list warnings, and `pausedBefore` when it paused (the stack is then `pending` again); the sub-nodes are recorded through run-store.
- * @dependsOn step-runner, run-pause, run-workspace, run-store, step-path-codec, event-bus, execution-scope, slice, step-run, step-path, pipeline, pipeline-schema, step-definition, validation-error, rerun-plan
+ * @interface run({ stack, scope, workspace, pipeline, order, reused?, treatments?, dry?, pause?, resumed? }) → the stack's step-run, its aggregated outputs and the reuse and slice-list warnings, and `pausedBefore` when it paused (the stack is then `pending` again); the sub-nodes are recorded through run-store. It reports each finished sub-node and each finished slice to the pause signal, and once it knows the slice list it checks a pending target that names one of its slices (pause-target.locate).
+ * @dependsOn step-runner, run-pause, pause-target, run-workspace, run-store, step-path-codec, event-bus, execution-scope, slice, step-run, step-path, pipeline, pipeline-schema, step-definition, validation-error, rerun-plan
  * @rejected A generic `foreach` in the pipeline runner: stacking branches per repo is not generic iteration, and mixing it in makes the runner own git.
  * @invariant Every state change is written through run-store before its event is published (r8).
  */
@@ -21,6 +21,10 @@ import type { RunWorkspace } from '../workspace/run-workspace.js';
 import type { NodeWorkspace, StepRunner } from './step-runner.js';
 import type { NodeTreatments } from '../rerun/rerun-plan.js';
 import type { PauseSignal } from './pause-signal.js';
+import { pauseTarget } from './pause-target.js';
+
+/** The part of the run's pause signal a stack uses. */
+export type StackPause = Pick<PauseSignal, 'requested' | 'finished' | 'target' | 'missing'>;
 
 /** The part of run-store the stack runner uses. */
 export type StackStore = Pick<RunStore, 'writeStepRun' | 'readRunFile' | 'copyNode'>;
@@ -50,8 +54,11 @@ export interface StackRequest {
    * slice that would run. Nothing executes, no slice branch is opened, and the stack stays pending.
    */
   readonly dry?: boolean;
-  /** Asked before each sub-node that would run, except the stack's first: whether to pause instead. */
-  readonly pause?: Pick<PauseSignal, 'requested'>;
+  /**
+   * Asked before each sub-node that would run, except the stack's first: whether to pause instead.
+   * Told of each sub-node and slice that finished, and of a target slice the list doesn't have.
+   */
+  readonly pause?: StackPause;
   /**
    * A paused run resuming: this run's own nodes by storage path. Nodes that finished (succeeded or
    * reused) are kept as they are; a stack that finished is kept whole.
@@ -137,6 +144,12 @@ export class StackRunner {
     let error: string | undefined;
     // The pipeline runner asked just before the stack, so the first sub-node that runs isn't asked again.
     const gate = { pause: request.pause, asked: true };
+    const missing = await this.missingTarget(request, list.slices);
+    if (missing !== undefined) {
+      // Asked again before the first slice that runs, which is where the run now pauses.
+      warnings.push(missing);
+      gate.asked = false;
+    }
     for (const job of jobs) {
       if (error !== undefined) {
         for (const node of job.nodes) {
@@ -185,6 +198,21 @@ export class StackRunner {
       this.events.publish({ runId: scope.runId, type: 'Warning', path, message });
       return message;
     });
+  }
+
+  /**
+   * A pending target that names a slice this list doesn't have: warns, and has the run pause before
+   * the stack's first slice that runs instead (the slice can't be found once the list exists).
+   */
+  private async missingTarget({ stack, scope, pause }: StackRequest, slices: readonly Slice[]): Promise<string | undefined> {
+    const target = await pause?.target();
+    if (pause === undefined || target === undefined || pauseTarget.locate(target, stack.id, slices) !== 'missing') {
+      return undefined;
+    }
+    pause.missing(target);
+    const message = `the slice list of \`${stack.id}\` has no slice \`${target}\` to pause after, so the run pauses before the stack's first slice`;
+    this.events.publish({ runId: scope.runId, type: 'Warning', path: stepPathCodec.format({ step: stack.id }, 'storage'), message });
+    return message;
   }
 
   /** Resuming after the stack: it finished before the pause, so its sub-nodes give its outputs as they are. */
@@ -332,7 +360,7 @@ export class StackRunner {
    * its open branch with the sub-steps that finished kept.
    */
   private async runSlice(
-    request: StackRequest, job: SliceJob, slicesFile: string, previous: readonly SliceOutcome['outputs'][], gate: { readonly pause?: Pick<PauseSignal, 'requested'> | undefined; asked: boolean },
+    request: StackRequest, job: SliceJob, slicesFile: string, previous: readonly SliceOutcome['outputs'][], gate: { readonly pause?: StackPause | undefined; asked: boolean },
   ): Promise<SliceOutcome> {
     const { stack, workspace, pipeline } = request;
     const runId = request.scope.runId;
@@ -408,6 +436,7 @@ export class StackRunner {
           failure = `${sub.id}: ${stepRun.error ?? 'the step failed'}`;
           continue;
         }
+        request.pause?.finished(stepRun.path);
         outputs[sub.id] = stepRun.outputs;
         scope = withOutputs(scope, sub.id, stepRun.outputs);
       }
@@ -423,11 +452,12 @@ export class StackRunner {
       return { outputs, runs, error: failure, warnings };
     }
     this.events.publish({ runId, type: 'SliceFinished', path, durationMs: this.now().getTime() - started.getTime() });
+    request.pause?.finished(path);
     return { outputs, runs, warnings };
   }
 
   /** Whether to pause before the next sub-node that would run; the first one after the stack started is not asked. */
-  private async pauses(gate: { readonly pause?: Pick<PauseSignal, 'requested'> | undefined; asked: boolean }): Promise<boolean> {
+  private async pauses(gate: { readonly pause?: StackPause | undefined; asked: boolean }): Promise<boolean> {
     if (gate.asked) {
       gate.asked = false;
       return false;

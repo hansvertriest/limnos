@@ -189,7 +189,7 @@ describe('StackRunner', () => {
     const s = await scope();
     const result = await new StackRunner(cancelling, store, bus).run({
       stack, scope: s, workspace, pipeline: { defaults: { permissionMode: 'acceptEdits' } }, order: 2, signal: abort.signal,
-      pause: { requested: () => Promise.resolve(true) },
+      pause: { requested: () => Promise.resolve(true), target: () => Promise.resolve(undefined), finished: () => undefined, missing: () => undefined },
     });
     expect(result.pausedBefore).toBeUndefined();
     expect(result.stepRun).toMatchObject({ status: 'failed', error: 'slice 01-model: cancelled' });

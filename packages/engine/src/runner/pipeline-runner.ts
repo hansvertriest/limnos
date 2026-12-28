@@ -2,8 +2,8 @@
  * @mechanic pipeline-runner
  * @responsibility Own a run from creation to its final status: walk the steps in order, stop on failure, stop after `to`, stop when cancelled, pause between nodes when asked and resume in place, and skip reused nodes.
  * @hides A service. Hides run creation (store, snapshot, workspace, journal, the owner process it records in `run.json`), dispatching each top-level step to step-runner or stack-runner, applying a rerun plan (record parent, from, mode and extra context, snapshot from the right root, restore branches, reuse the nodes before the point and collect their warnings, pass each later node its treatment and previous result), putting the extra context into the execution scope only for nodes that run again, a dry mode for rerun previews (walk only the reuse phase, in the scratch store and workspace it was built with, and stop before the first node that would execute), the growing execution scope, run status transitions, skipped nodes and totals (reused nodes cost nothing); pausing before the next node that would execute when the run's pause signal says so (never before a reused node, never after the last one: a run that has nothing left finishes), leaving the rest `pending` and the run `paused` with the node it resumes with; and resuming a paused run in place (its workspace taken up from `refs.json`, the nodes that finished kept with their outputs, its owner updated only once its workspace is taken up, the time paused left out of its duration); and ending a paused run as a cancel would (pending nodes skipped, the run failed as cancelled).
- * @interface create(pipeline, bound request, { to, rerun?, dry? }) → a prepared run (run id) whose execute(abort signal?) walks it and resolves to the final (or paused) run; an aborted signal stops the current step and fails the run as cancelled. resume(paused run, its snapshot's pipeline, { nodes, refs, treatments }) → the same, or throws with the run still paused when its workspace can't be taken up. cancelPaused(paused run) → the failed run. requestPause(run id) / withdrawPause(run id) nudge a run this runner executes. Creation and execution are split so a client can subscribe before the first event.
- * @dependsOn step-runner, stack-runner, run-pause, run-workspace, run-store, event-bus, event-journal, execution-scope, run, input-binder, step-path-codec, rerun-plan, pipeline, repo-binding, step-run
+ * @interface create(pipeline, bound request, { to, pauseAfter?, rerun?, dry? }) → a prepared run (run id) whose execute(abort signal?) walks it and resolves to the final (or paused) run; an aborted signal stops the current step and fails the run as cancelled. A checked `pauseAfter` is written as the run's targeted pause request at creation, before its first event (never in dry mode). resume(paused run, its snapshot's pipeline, { nodes, refs, treatments }) → the same, or throws with the run still paused when its workspace can't be taken up. cancelPaused(paused run) → the failed run. requestPause(run id) / withdrawPause(run id) nudge a run this runner executes. Creation and execution are split so a client can subscribe before the first event.
+ * @dependsOn step-runner, stack-runner, run-pause, run-workspace, run-store, event-bus, event-journal, execution-scope, run, input-binder, step-path-codec, rerun-plan, pipeline, repo-binding, step-run, pause-request
  * @rejected Making reruns a separate runner: two walkers that drift. A rerun is a normal run with a plan of reused nodes.
  */
 import type { EventPublisher } from '../events/event-bus.js';
@@ -28,6 +28,8 @@ import type { StepRunner } from './step-runner.js';
 export interface RunOptions {
   /** Stop after this top-level step. */
   readonly to?: string;
+  /** A target checked by pause-target (canonical user form): pause once that node has finished. */
+  readonly pauseAfter?: string;
   /** Makes the run a rerun. */
   readonly rerun?: RerunOptions;
   /**
@@ -213,6 +215,10 @@ export class PipelineRunner {
         ...this.owner !== undefined ? { owner: { pid: this.owner.pid, host: this.owner.host } } : {},
       };
       await this.store.writeRun(run);
+      if (options.pauseAfter !== undefined && options.dry !== true) {
+        // The same request a Pause now writes, with its target (r26).
+        await this.store.writePauseRequest(runId, { requestedAt: run.startedAt, after: options.pauseAfter });
+      }
       pending = pipeline.steps.map((step, order): StepRun => ({
         path: stepPathCodec.format({ step: step.id }, 'storage'), kind: step.kind, status: 'pending', order, outputs: {}, commits: {},
       }));
@@ -250,6 +256,8 @@ export class PipelineRunner {
     let run = created;
     try {
       beginning.announce(workspace);
+      // A target written at creation is announced right after the start.
+      await pause?.nudge();
       const plan = options.rerun?.plan;
       const reused = plan !== undefined ? { parent: plan.parent.id, nodes: plan.reused } : undefined;
       const treatments = plan?.treatments ?? resumed?.treatments;
@@ -318,6 +326,9 @@ export class PipelineRunner {
         }
         if (stops) {
           break;
+        }
+        if (stepRun.status === 'succeeded' || stepRun.status === 'reused') {
+          pause?.finished(stepRun.path);
         }
         if (result.pausedBefore !== undefined) {
           return await this.pause(run, beginning, result.pausedBefore);

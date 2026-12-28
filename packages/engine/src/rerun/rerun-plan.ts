@@ -1,6 +1,6 @@
 /**
  * @entity rerun-plan
- * @holds Internal. The decision for a rerun: parent run, the pipeline used (current files or the parent's snapshot), the start node, the nodes before it to reuse (the parent's state of each, by storage path), the branch tips to restore per repo, and the parent's repos; the mode and the bound extra context (the parent's entries, then this run's); and per node from the point its treatment (run, patch or fresh) and previous result (outputs, its own commit range per repo, fingerprint), keyed by step, slice id and sub-step, so a changed slice list still finds it. Fingerprint warnings are not part of it: they need the new run's resolved context, so step-runner compares fingerprints as it reuses each node.
+ * @holds Internal. The decision for a rerun: parent run, the pipeline used (current files or the parent's snapshot), the start node, the nodes before it to reuse (the parent's state of each, by storage path), the branch tips to restore per repo, and the parent's repos; the mode and the bound extra context (the parent's entries, then this run's); the checked pause target; and per node from the point its treatment (run, patch or fresh) and previous result (outputs, its own commit range per repo, fingerprint), keyed by step, slice id and sub-step, so a changed slice list still finds it. Fingerprint warnings are not part of it: they need the new run's resolved context, so step-runner compares fingerprints as it reuses each node.
  * @invariant The start node exists in both the parent and the pipeline used; a slice index exists in the reused slice list.
  * @invariant Every reused node succeeded in the parent (or was reused there).
  * @invariant Only the planner decides a node's treatment (r12): in a reforge every node runs; in a patch a node with a succeeded parent result is patched, any other runs fresh.
@@ -95,4 +95,6 @@ export interface RerunPlan {
   readonly extraContext: readonly BoundExtraContext[];
   /** The treatment and previous result of each node from the point. */
   readonly treatments: NodeTreatments;
+  /** The pause target, checked by pause-target (canonical user form). */
+  readonly pauseAfter?: string;
 }

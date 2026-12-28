@@ -2,8 +2,8 @@
  * @mechanic rerun-planner
  * @responsibility Decide what a rerun reuses and where it starts.
  * @hides A service. Hides loading the parent, choosing current files vs the parent's snapshot vs a folder laid out like one (`pipelineDir`), resolving `from` (step or step:slice) against both pipelines and the reused slice list, the structural checks (from exists in both, reused ids kept, parent reached the point, same repos), replaying the reused nodes' commits into the branch tips to restore, carrying the parent's input values with the overrides, the mode, the treatment of each node from the point (run in a reforge; in a patch, patch when the parent has a succeeded result for it, else fresh) with its previous result (outputs, its own commit range per repo derived from the recorded SHAs by walking the parent's branches, and fingerprint), keyed by slice id so a changed slice list still finds it, and binding the extra context (the parent's entries inherited, the new texts and files checked to exist inside the project; the new entries belong to the run being created; a patch must add at least one). Fingerprints are compared later, by step-runner, as each node is reused.
- * @interface plan(rerun request) → the plan (with mode, extra context, treatments and previous results), the pipeline to use and the run's input values, or validation errors; resumeTreatments(paused rerun, its nodes) → the treatments it resumes with.
- * @dependsOn engine-config, extra-context, run-store, pipeline-loader, pipeline-schema, pipeline, step-path-codec, rerun-plan, run-request, run, step-run, refs, slice, validation-error, repo-binding, step-definition, step-path
+ * @interface plan(rerun request) → the plan (with mode, extra context, treatments, previous results and the checked pause target), the pipeline to use and the run's input values, or validation errors (a `pauseAfter` before the point, after `to` or unknown is one of them, checked through pause-target against the point, `to` and the reused slice list when it is reused); resumeTreatments(paused rerun, its nodes) → the treatments it resumes with.
+ * @dependsOn engine-config, extra-context, run-store, pipeline-loader, pipeline-schema, pipeline, step-path-codec, rerun-plan, run-request, run, step-run, refs, slice, validation-error, repo-binding, step-definition, step-path, pause-target
  * @rejected Copying the parent run folder and deleting from the point on: it mutates history-shaped data by hand and can't compare fingerprints.
  */
 import { isAbsolute, resolve } from 'node:path';
@@ -22,6 +22,7 @@ import { SNAPSHOT_PIPELINE_FILE } from '../store/run-store.js';
 import { stepPathCodec } from '../step-path/step-path-codec.js';
 import type { NodePath } from '../step-path/step-path.js';
 import type { Checked, ValidationError, ValidationErrorCode } from '../validation/validation-error.js';
+import { pauseTarget } from '../runner/pause-target.js';
 import { NodeTreatments } from './rerun-plan.js';
 import type { PreviousResult, RerunPlan } from './rerun-plan.js';
 
@@ -139,6 +140,11 @@ export class RerunPlanner {
       return { ok: false, errors };
     }
 
+    const pauseAfter = await this.checkPauseAfter(request, pipeline, start.value, parent, nodes);
+    if (!pauseAfter.ok) {
+      return pauseAfter;
+    }
+
     const refs = await this.store.readRefs(parent.id);
     const inputs: Record<string, string> = {};
     const origins: Record<string, string> = {};
@@ -167,6 +173,7 @@ export class RerunPlanner {
       mode,
       extraContext: extraContext.value,
       treatments: mode === 'patch' ? treatments(parent, nodes, new Set(reused.map(node => node.path)), appliesTo) : new NodeTreatments(mode),
+      ...pauseAfter.value !== undefined ? { pauseAfter: pauseAfter.value } : {},
     };
     return { ok: true, value: { plan, pipeline, pipelineRoot, pipelineFile: request.snapshot === true ? parent.pipelineFile : pipeline.sourceFile, inputs, origins } };
   }
@@ -234,6 +241,28 @@ export class RerunPlanner {
       return [];
     }
     return [error('repo-mismatch', 'inputs', `a rerun uses the parent's repos (${had.join(', ') || 'none'}), but the pipeline declares ${declared.join(', ') || 'none'}`)];
+  }
+
+  /**
+   * The request's `pauseAfter` through pause-target, against the point, `to` and, for a point in a
+   * stack, the slice list the rerun reuses.
+   */
+  private async checkPauseAfter(request: RerunRequest, pipeline: Pipeline, start: NodePath, parent: Run, nodes: readonly StepRun[]): Promise<Checked<string | undefined>> {
+    if (request.pauseAfter === undefined) {
+      return { ok: true, value: undefined };
+    }
+    const stack = pipeline.steps.find(step => step.id === start.step);
+    let slices: { stack: string; list: readonly Slice[] } | undefined;
+    if (start.slice !== undefined && stack?.kind === 'stack') {
+      const list = await this.sliceList(stack, parent, nodes);
+      if (!list.ok) {
+        return list;
+      }
+      slices = { stack: stack.id, list: list.value };
+    }
+    return pauseTarget.check(request.pauseAfter, pipeline, {
+      from: start, ...request.to !== undefined ? { to: request.to } : {}, ...slices !== undefined ? { slices } : {},
+    });
   }
 
   /** Resolves the start node; with a slice, against the slice list the parent's slicer made (which is reused). */

@@ -1,6 +1,6 @@
 /**
  * @entity run-request
- * @holds What a client asks for. New run: pipeline (or its path), input values, repo paths by name, optional `to` step. Rerun: parent run id, `from` (a step-path), `snapshot` flag, optional pipeline path or pipeline folder (laid out like a snapshot), input overrides for steps from the point on, optional `to`, `mode` (reforge, the default, or patch), and new extra context (text and/or file paths).
+ * @holds What a client asks for. New run: pipeline (or its path), input values, repo paths by name, optional `to` step, optional `pauseAfter` (user form `step[:slice]`). Rerun: parent run id, `from` (a step-path), `snapshot` flag, optional pipeline path or pipeline folder (laid out like a snapshot), input overrides for steps from the point on, optional `to`, optional `pauseAfter`, `mode` (reforge, the default, or patch), and new extra context (text and/or file paths).
  * @invariant A rerun carries no repo paths: it always uses the parent's repos.
  * @dependsOn pipeline, step-path
  */
@@ -18,6 +18,8 @@ export interface RunRequest {
   readonly repos?: Readonly<Record<string, string>>;
   /** Stop the run after this top-level step. */
   readonly to?: string;
+  /** Pause once this node has finished: a top-level step, a whole stack or a slice (`build:03`, `build:auth-api`); before `to`. */
+  readonly pauseAfter?: string;
 }
 
 /**
@@ -44,6 +46,8 @@ export interface RerunRequest {
   readonly inputs?: Readonly<Record<string, string>>;
   /** Stop the rerun after this top-level step. */
   readonly to?: string;
+  /** Pause once this node has finished (`step[:slice]`): at or after `from`, before `to`. */
+  readonly pauseAfter?: string;
   /** `reforge` (the default) runs the nodes from the point again from scratch; `patch` changes their previous result. */
   readonly mode?: RerunMode;
   /** New extra context for the agent steps that run again; the parent's is inherited. */
