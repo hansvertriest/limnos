@@ -12,7 +12,7 @@ import { subjectKey } from '../../contract/ui-api-contract.js';
 import type { BuddyContext, BuddyView, FixDraft, FixPatch, FixesMarkdown, PipelineChange, PrReview, ReviewFix, RunFixes, RunFixesStep, SuggestedPipeline } from '../../contract/ui-api-contract.js';
 import type { BuddyAgent, BuddyToolset } from './buddy-agent.js';
 import type { BuddyLogStore } from './buddy-log-store.js';
-import { BUDDY_SYSTEM_PROMPT, BuddyPrompts } from './buddy-prompts.js';
+import { BUDDY_SYSTEM_PROMPT, BuddyPrompts, PrDigest } from './buddy-prompts.js';
 import { BuddySession } from './buddy-session.js';
 import type { BuddyListener, BuddyPrName } from './buddy-session.js';
 import type { CodeCheckouts } from './code-checkouts.js';
@@ -397,10 +397,11 @@ export class ReviewBuddy {
       session.setComments(comments.count);
       // The comments go in once, then again only when the user changed them (a fresh session hears them anew).
       const changed = first || comments.text !== (session.sentComments ?? '');
+      const digest = new PrDigest(review, this.prompts);
       const prompt = turn.kind === 'greeting'
-        ? this.prompts.greeting(review, comments.text, run)
+        ? this.prompts.greeting(digest, comments.text, run)
         : this.prompts.message({
-          review, first, text: turn.text, context: turn.context, notes, fixes: session.fixes, done: turn.reopened,
+          digest, first, text: turn.text, context: turn.context, notes, fixes: session.fixes, done: turn.reopened,
           comments: comments.text, commentsChanged: changed, ...run !== undefined ? { run } : {},
         });
       const result = await this.agent.run({
@@ -409,7 +410,7 @@ export class ReviewBuddy {
         cwd,
         ...run !== undefined && this.source.pipelines !== undefined ? { readRoots: this.source.pipelines.readRoots(run) } : {},
         ...session.sessionId !== undefined ? { sessionId: session.sessionId } : {},
-        recap: this.prompts.recap(review, session.history, run),
+        recap: this.prompts.recap(digest, session.history, run),
         tools: this.toolset(session, review, run),
       }, {
         text: delta => session.appendText(delta),

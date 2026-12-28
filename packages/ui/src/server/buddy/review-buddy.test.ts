@@ -275,8 +275,8 @@ describe('ReviewBuddy', () => {
     const step = { path: 'build/02-api/implement', label: 'build:02/implement' };
     const fix = { id: 'f1', pr: '', repo: '', output: 'summary', problem: 'Vague', fix: 'Name the files', priority: 'must', steps: [step], createdAt: 'now', updatedAt: 'now' } as const;
     await store.saveConversation('r', '~steps/build/02-api/implement', { entries: [{ id: 'e1', kind: 'user', text: 'Hm', at: 'now' } as never] });
-    await store.saveFixes('r', '~steps/build/02-api/implement', { fixes: [fix], done: false, nextFix: 2 }, { pr: '', repo: '', title: step.label });
-    await store.saveFixes('r', '~steps/scope', { fixes: [], done: false, nextFix: 1 }, { pr: '', repo: '', title: 'scope' });
+    await store.saveFixes('r', '~steps/build/02-api/implement', { fixes: [fix], done: false, nextFix: 2 });
+    await store.saveFixes('r', '~steps/scope', { fixes: [], done: false, nextFix: 1 });
     const all = await buddy.runFixes('r');
     expect(all?.steps).toEqual([{ ...step, fixes: [fix], done: false, started: true }]);
     expect(all?.markdown).toContain('1 fix from the review of 1 step.');

@@ -1,7 +1,7 @@
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { prReview } from '../../browser/state/review-fixtures.test-support.js';
-import { BuddyPrompts } from './buddy-prompts.js';
+import { BuddyPrompts, PrDigest } from './buddy-prompts.js';
 import { checkReadInside } from './checkout-read-guard.js';
 import { pipelineFixture } from './pipeline-fixture.test-support.js';
 import type { PipelineFixture } from './pipeline-fixture.test-support.js';
@@ -104,11 +104,11 @@ describe('BuddyPrompts.pipelineDigest', () => {
   it('goes in the greeting with a line on the pipeline asked for, and in a first message', async () => {
     const run = await new RunPipelines(fixture.runEngine).load('r');
     const prompts = new BuddyPrompts();
-    const greeting = prompts.greeting(prReview(), '', run);
+    const greeting = prompts.greeting(new PrDigest(prReview()), '', run);
     expect(greeting).toContain('## The pipeline: feature');
     expect(greeting).toContain('one line on the pipeline');
-    expect(prompts.greeting(prReview())).not.toContain('## The pipeline');
-    const message = { review: prReview(), text: 'hi', context: undefined, notes: [], fixes: [], done: false, ...run !== undefined ? { run } : {} };
+    expect(prompts.greeting(new PrDigest(prReview()))).not.toContain('## The pipeline');
+    const message = { digest: new PrDigest(prReview()), text: 'hi', context: undefined, notes: [], fixes: [], done: false, ...run !== undefined ? { run } : {} };
     expect(prompts.message({ ...message, first: true })).toContain('## The pipeline: feature');
     expect(prompts.message({ ...message, first: false })).not.toContain('## The pipeline');
   });

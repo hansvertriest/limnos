@@ -1,5 +1,5 @@
 /** @mechanic review-buddy */
-import type { BuddyContext, BuddyEntry, PrReview, ReviewFinding, ReviewFix, ReviewHunk, ReviewRepoFinding } from '../../contract/ui-api-contract.js';
+import type { BuddyContext, BuddyEntry, PrReview, ReviewFinding, ReviewFix, ReviewHunk, ReviewRepoFinding, StepProvenance } from '../../contract/ui-api-contract.js';
 import type { Pipeline, StepRun } from '@limnos/engine';
 import { where } from './fix-list.js';
 import type { RunPipeline } from './run-pipeline.js';
@@ -52,20 +52,26 @@ Words like "done", "that's it", "wrap up" or "finish" end the review. If a propo
 
 /** The wording of every buddy prompt: the only place it lives. */
 export class BuddyPrompts {
-  /** `comments`: the user's dyffle comments as text ('' for none). */
-  public greeting(review: PrReview, comments = '', run?: RunPipeline): string {
+  /** `comments`: the user's comments on the subject as text ('' for none). */
+  public greeting(digest: SubjectDigest, comments = '', run?: RunPipeline): string {
     return [
-      this.digest(review),
+      digest.subject(),
       '',
-      ...run !== undefined ? [this.pipelineDigest(run, review), ''] : [],
+      ...run !== undefined ? [digest.pipeline(run), ''] : [],
       ...comments !== '' ? ['## Their comments so far', comments, ''] : [],
       '## Now',
-      `The user just opened this review. Greet them in two or three sentences: what this PR does, which steps made it, and what needs a look (the findings), if anything.${run !== undefined ? ' Add one line on the pipeline it came from and its steps.' : ''} Then invite their questions. Don't propose fixes yet.`,
+      digest.greetingAsk(run !== undefined),
     ].join('\n');
   }
 
+  /** The greeting's ask of a PR's review. */
+  public prGreetingAsk(withRun: boolean): string {
+    return `The user just opened this review. Greet them in two or three sentences: what this PR does, which steps made it, and what needs a look (the findings), if anything.${withRun ? ' Add one line on the pipeline it came from and its steps.' : ''} Then invite their questions. Don't propose fixes yet.`;
+  }
+
   public message(input: {
-    readonly review: PrReview | undefined;
+    /** The subject's facts (the PR's or the step's); its digest goes in on a session's first turn. */
+    readonly digest: SubjectDigest | undefined;
     readonly first: boolean;
     readonly text: string;
     readonly context: BuddyContext | undefined;
@@ -81,11 +87,11 @@ export class BuddyPrompts {
   }): string {
     const lines: string[] = [];
     const comments = input.comments ?? '';
-    if (input.first && input.review !== undefined) {
-      lines.push(this.digest(input.review), '');
+    if (input.first && input.digest !== undefined) {
+      lines.push(input.digest.subject(), '');
     }
     if (input.first && input.run !== undefined) {
-      lines.push(this.pipelineDigest(input.run, input.review), '');
+      lines.push(input.digest !== undefined ? input.digest.pipeline(input.run) : this.pipelineDigest(input.run, undefined), '');
     }
     if (input.notes.length > 0) {
       lines.push('## Since your last answer', ...input.notes.map(note => `- ${note}`), '');
@@ -95,20 +101,20 @@ export class BuddyPrompts {
         ? ['## Their review comments (changed since you last read them)', comments, '']
         : ['## Their review comments', '- None now: they removed the ones you read before.', '']);
     }
-    lines.push('## The message is about', ...this.context(input.review, input.context, comments), '');
+    lines.push('## The message is about', ...input.digest?.about(input.context, comments) ?? this.context(undefined, input.context, comments), '');
     lines.push(...this.fixList(input.fixes, input.done), '');
     lines.push('## Their message', input.text.trim());
     return lines.join('\n');
   }
 
   /** What a fresh session gets when the old one can't be resumed. */
-  public recap(review: PrReview | undefined, entries: readonly BuddyEntry[], run?: RunPipeline): string {
+  public recap(digest: SubjectDigest | undefined, entries: readonly BuddyEntry[], run?: RunPipeline): string {
     const lines = ['Your earlier session of this review was lost. Here is what you need to carry on.', ''];
-    if (review !== undefined) {
-      lines.push(this.digest(review), '');
+    if (digest !== undefined) {
+      lines.push(digest.subject(), '');
     }
     if (run !== undefined) {
-      lines.push(this.pipelineDigest(run, review), '');
+      lines.push(digest !== undefined ? digest.pipeline(run) : this.pipelineDigest(run, undefined), '');
     }
     const recent = entries.slice(-MAX_RECAP_ENTRIES);
     if (recent.length > 0) {
@@ -252,7 +258,8 @@ export class BuddyPrompts {
     return lines.join('\n');
   }
 
-  private context(review: PrReview | undefined, context: BuddyContext | undefined, comments: string): string[] {
+  /** What a PR's message is about: one of their comments, a file, a symbol or a finding. */
+  public context(review: PrReview | undefined, context: BuddyContext | undefined, comments: string): string[] {
     if (context === undefined || (context.file === undefined && context.finding === undefined && context.comment === undefined)) {
       return ['- Nothing in particular: the PR as a whole.'];
     }
@@ -388,3 +395,158 @@ function oneLine(text: string, max: number): string {
 function short(sha: string): string {
   return sha.slice(0, 7);
 }
+
+/**
+ * The facts of one review subject as the prompts say them (Strategy: a PR's or a step's). The
+ * subject source builds it each turn; BuddyPrompts frames it the same way for every kind.
+ */
+export interface SubjectDigest {
+  /** The subject in brief: the PR's summary, steps, files and findings, or the step's prompt, context and outputs. */
+  subject(): string;
+  /** The run's pipeline as this subject sees it. */
+  pipeline(run: RunPipeline): string;
+  /** What the greeting asks of the agent. */
+  greetingAsk(withRun: boolean): string;
+  /** What a message is about, from its context and the user's comments. */
+  about(context: BuddyContext | undefined, comments: string): string[];
+  /** show_diff's answer for a file. */
+  diff(file: string): string;
+}
+
+/** A PR's facts: its review as dyffle indexed it. */
+export class PrDigest implements SubjectDigest {
+  constructor(private readonly review: PrReview, private readonly prompts = new BuddyPrompts()) {}
+
+  public subject(): string {
+    return this.prompts.digest(this.review);
+  }
+
+  public pipeline(run: RunPipeline): string {
+    return this.prompts.pipelineDigest(run, this.review);
+  }
+
+  public greetingAsk(withRun: boolean): string {
+    return this.prompts.prGreetingAsk(withRun);
+  }
+
+  public about(context: BuddyContext | undefined, comments: string): string[] {
+    return this.prompts.context(this.review, context, comments);
+  }
+
+  public diff(file: string): string {
+    return this.prompts.diff(this.review, file);
+  }
+}
+
+/** One output of a reviewed step, with its text when it exists. */
+export interface StepDigestOutput {
+  readonly name: string;
+  readonly type: StepProvenance['outputs'][number]['type'];
+  readonly text?: string;
+  readonly readers: StepProvenance['outputs'][number]['readers'];
+}
+
+/** The longest output text a step digest carries, per output, and the longest prompt. */
+const MAX_OUTPUT_CHARS = 20_000;
+const MAX_STEP_PROMPT_CHARS = 4_000;
+
+/** A step's facts: how its outputs were made (step-provenance), the outputs in full and who reads them. */
+export class StepDigest implements SubjectDigest {
+  constructor(
+    private readonly step: StepProvenance,
+    private readonly outputs: readonly StepDigestOutput[],
+    private readonly prompts = new BuddyPrompts(),
+  ) {}
+
+  public subject(): string {
+    const s = this.step;
+    const lines = [`## The step: ${s.label} (${s.kind}, ${s.status}), run ${s.runId}`];
+    const facts = [
+      ...s.model !== undefined ? [`model ${s.model}`] : [],
+      ...s.tools !== undefined ? [`tools ${s.tools.join(', ')}`] : [],
+      ...s.turns !== undefined ? [`${s.turns} turn(s)`] : [],
+      ...s.costUsd !== undefined ? [`$${s.costUsd.toFixed(2)}`] : [],
+      ...s.reusedFrom !== undefined ? [`reused from run ${s.reusedFrom}`] : [],
+    ];
+    if (facts.length > 0) {
+      lines.push(`- ${facts.join(', ')}`);
+    }
+    if (s.command !== undefined) {
+      lines.push(`- Command: ${s.command}`);
+    }
+    if (s.instructions !== undefined) {
+      lines.push(`- Instructions: ${s.instructions.path}`);
+    }
+    if (s.context.length > 0) {
+      lines.push('- Context:', ...s.context.map(file => `  - ${file.label}: ${file.path}`));
+    }
+    if (s.prompt !== undefined) {
+      lines.push('', '### The prompt as sent', clip(s.prompt, MAX_STEP_PROMPT_CHARS));
+    }
+    lines.push('', '### Its outputs');
+    if (this.outputs.length === 0) {
+      lines.push('- None.');
+    }
+    for (const output of this.outputs) {
+      const readers = output.readers.map(r => `${r.label} (${r.how}${r.prs.length > 0 ? `, made changes in ${r.prs.join(', ')}` : ''})`);
+      lines.push('', `#### ${output.name} (${output.type})${readers.length > 0 ? `, read by ${readers.join('; ')}` : ', read by no later step'}`);
+      lines.push(output.text === undefined ? '- Missing: the step did not write it.' : clip(output.text, MAX_OUTPUT_CHARS));
+    }
+    return lines.join('\n');
+  }
+
+  public pipeline(run: RunPipeline): string {
+    return this.prompts.pipelineDigest(run, undefined);
+  }
+
+  public greetingAsk(withRun: boolean): string {
+    return `The user just opened the review of this step's outputs. Greet them in two or three sentences: what the step was asked to do, what its outputs say, and which later steps read them.${withRun ? ' Add one line on where it sits in the pipeline.' : ''} Then invite their questions. Don't propose fixes yet.`;
+  }
+
+  public about(context: BuddyContext | undefined, comments: string): string[] {
+    if (context === undefined || (context.output === undefined && context.finding === undefined && context.comment === undefined)) {
+      return ['- Nothing in particular: the step as a whole.'];
+    }
+    const lines: string[] = [];
+    if (context.comment !== undefined) {
+      const line = commentLine(comments, context.comment);
+      lines.push(line !== undefined ? `- Their comment ${line}` : `- Their output comment [${context.comment}]: see their comments.`);
+    }
+    if (context.output !== undefined) {
+      lines.push(`- Output: ${context.output}${context.line !== undefined ? `, line ${context.line}` : ''}`);
+    }
+    if (context.finding !== undefined) {
+      lines.push(`- The finding they ask about: ${context.finding}`);
+    }
+    return lines;
+  }
+
+  public diff(file: string): string {
+    return `${file}: a step's review has no diff. Read the step's outputs instead: they are in your working directory.`;
+  }
+}
+
+function clip(text: string, max: number): string {
+  return text.length <= max ? text : `${text.slice(0, max)}\n… (${text.length - max} more characters)`;
+}
+
+/** The system prompt of a step's buddy: the same buddy, reviewing what one step produced. */
+export const STEP_BUDDY_SYSTEM_PROMPT = `You are the Review Buddy in Limnos. Limnos runs pipelines of agent steps; the user is now reviewing what one step of a run produced: its outputs (a plan, a slice list, a summary, …), before or instead of the code they led to. You answer their questions about those outputs, help them work out what is really wrong, and keep a list of the fixes you agree on.
+
+# Your tools
+- Read, Grep and Glob work read only on the step's output folder (your working directory), the run's pipeline snapshot, its inputs and every step's outputs.
+- step_transcript gives one step's transcript (trimmed to its end): what its agent did and said.
+- propose_fix, propose_pipeline_fix, log_fix and finish_review keep the fix list.
+
+# What you look at
+- The digest gives the step's prompt as sent, its instructions and context, its outputs in full and the later steps that read each output (and the PRs those made). Say how a problem in an output carried into those steps.
+- A fix of an output names the output and, when it helps, a line of it (propose_fix with \`output\` and \`line\`). When the cause is how the step is told to work, and the user agrees, propose a pipeline fix of its prompt, instructions or context instead.
+- A pipeline fix is checked against the snapshot and changes nothing now; once one is logged the rerun can only be a Reforge with the suggested pipeline.
+
+# How you answer
+- Each message says what it is about: the step as a whole, an output, a line of it or one of their comments. "This" means that.
+- Look rather than guess, be direct and keep it short: a few sentences of plain prose that reads well aloud.
+- The user answers a card with Log fix or No change. Call log_fix only when they agree in words. You never change files, and you never offer or start a rerun.
+
+# When the user is done
+Words like "done" or "that's it" end the review: ask once about a pending proposal, then call finish_review with one or two sentences of summary.`;

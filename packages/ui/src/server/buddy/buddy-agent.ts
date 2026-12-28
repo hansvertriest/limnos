@@ -70,7 +70,8 @@ const FIX_TOOLS = ['propose_fix', 'propose_pipeline_fix', 'log_fix', 'finish_rev
 const draftShape = {
   file: z.string().optional().describe('Path of the file in the repo, as in the PR'),
   symbol: z.string().optional().describe('The symbol, e.g. OrdersService.create'),
-  line: z.number().int().positive().optional().describe('1-based line on the head side'),
+  line: z.number().int().positive().optional().describe('1-based line on the head side (of a step output: of its text)'),
+  output: z.string().optional().describe('In a step\'s review: the name of the step output it points at (`plan`, `summary`)'),
   problem: z.string().describe('What is wrong, in one or two sentences'),
   fix: z.string().describe('What to change, concrete enough for an agent to act on'),
   priority: z.enum(['must', 'nice']).describe('must: fix before merging; nice: worth doing'),
