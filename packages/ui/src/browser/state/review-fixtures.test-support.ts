@@ -1,4 +1,4 @@
-import type { PrReview, PrSummary, ReviewFile, ReviewHunk, ReviewSymbol, RunReview } from '../../contract/ui-api-contract.js';
+import type { BuddyView, PrReview, PrSummary, ReviewFile, ReviewFix, ReviewHunk, ReviewSymbol, RunReview } from '../../contract/ui-api-contract.js';
 
 /** Test data: a backend PR made by two slices of a build step. */
 export function summary(overrides: { readonly [K in keyof PrSummary]?: PrSummary[K] | undefined } = {}): PrSummary {
@@ -61,4 +61,17 @@ export function prReview(overrides: Partial<PrReview> = {}): PrReview {
 
 export function runReview(prs: PrSummary[] = [summary()], overrides: Partial<RunReview> = {}): RunReview {
   return { runId: 'r', runStatus: 'succeeded', partial: false, prs, ...overrides };
+}
+
+/** Test data: an idle buddy of the backend PR with no entries. */
+export function buddyView(overrides: Partial<BuddyView> = {}): BuddyView {
+  return { runId: 'r', repo: 'backend', status: 'idle', entries: [], fixes: [], done: false, ...overrides };
+}
+
+export function reviewFix(id: string, overrides: Partial<ReviewFix> = {}): ReviewFix {
+  return {
+    id, repo: 'backend', file: 'src/orders/orders.service.ts', problem: 'Rounds twice', fix: 'Round once', priority: 'must',
+    steps: [{ path: 'build/01-a/implement', label: 'build:01/implement' }], createdAt: '2026-12-28T10:00:00Z', updatedAt: '2026-12-28T10:00:00Z',
+    ...overrides,
+  };
 }

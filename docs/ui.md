@@ -116,7 +116,40 @@ the top of its branches (see [Review (dyffle)](ui-http-api.md#review-dyffle)).
 **For the Review Buddy.** `review` in `services.ts` is the open `ReviewStore`. Its `context` signal
 is the selection resolved against the loaded PR (`ReviewContext`: run id, repo, `PrSummary`, file,
 symbol, pinned line, step labels); `pinLine` sets the line. The **ask buddy** buttons (on findings
-and the pinned line) and **Rerun with fixes** are disabled placeholders until the buddy lands.
+and the pinned line) open the buddy about that selection. **Rerun with fixes** stays disabled until
+step 5.
+
+### Review Buddy
+
+An agent that goes over the open PR with you, one per PR (run + repo). `buddy` in `services.ts` is
+the `BuddyStore`; the review screen opens it with the PR and it follows
+`GET …/review/:repo/buddy/events` (see [Review Buddy](ui-http-api.md#review-buddy)).
+
+- **Overlay.** A floating panel at the bottom right of the review, open when the review opens. The
+  header shows a status dot and word (**ready**, **thinking…**, **answering…**, **error**,
+  **offline**), **Stop** while a turn runs, and **▾** to collapse it to a **Buddy** pill (with the
+  fix count). Collapsing is kept across PRs, so switching tabs doesn't pop it open again.
+- **Chat tab.** The buddy greets with a summary of the PR (once per PR; the server decides). Replies
+  stream in as Markdown. The composer shows **About:** the selection a message goes with (symbol or
+  file, the pinned line, a finding asked about; **the whole PR** without one) and stores it with the
+  message, so each user bubble says what it was about. Enter sends, Shift+Enter breaks the line; a
+  message can't be sent while a turn runs.
+- **Fix cards.** When the buddy proposes a fix it shows a card: priority (`must` / `nice`), where
+  (file:line · symbol), the problem and the fix, with **Log fix** and **No change**. A logged card
+  says which fix number it became; a declined one says **No change**.
+- **Fixes tab.** The agreed fix list, numbered, each with the steps that made the code it points at,
+  **edit** (problem, fix, priority, file, symbol, line) and **remove**; under it **Decided, no
+  change** lists the declined proposals.
+- **Done.** Saying you're done makes the buddy close the review: a summary and the whole fix list in
+  the chat. `buddy.done` (the view's `done` flag) is the hook step 5's **Rerun with fixes** waits
+  for; a new message reopens the review.
+- **States.** Connecting (before the first snapshot), thinking (three dots), error (the reason, send
+  again to retry), offline (the server can't be reached; the stream reconnects), and a failed call
+  (send, decide, edit) shown as a dismissable line.
+- **Phone.** Under 640 px the overlay is a bottom sheet over 75 % of the height; the pill sits at the
+  bottom.
+- **Voice slot.** `BuddyState.voice` and the header's `data-voice` slot are where voice shows what
+  it does: `off` for now.
 
 ### Cancel
 
@@ -130,7 +163,7 @@ like a second Ctrl-C in the CLI.
 |---|---|
 | `api/` | `ui-api-client`: one method per route, SSE with reconnect, the `online` signal, `ApiFailure` (`byField`, `onFields`) |
 | `router/` | `ui-router`: hash codec and the `route` signal |
-| `state/` | `run-view-store` / `RunViewReducer` (snapshot + events → run view state), `review-store` / `ReviewReducer` / `ReviewMarks` (PR reviews, selection, viewed marks), `rerun-form`, `new-run-form` |
+| `state/` | `run-view-store` / `RunViewReducer` (snapshot + events → run view state), `review-store` / `ReviewReducer` / `ReviewMarks` (PR reviews, selection, viewed marks), `buddy-store` / `BuddyReducer` (the Review Buddy), `rerun-form`, `new-run-form` |
 | `presentation/` | `node-presentation`: display status, metal, marks and labels, preview actions included; `review-presentation`: change list groups, finding and checks wording, the summary strip and badge |
 | `ui/` | the screens and their parts (Preact components) |
 

@@ -1,0 +1,131 @@
+import { describe, expect, it } from 'vitest';
+import type { BuddyContext, BuddyFrame, BuddyView } from '../../contract/ui-api-contract';
+import { BuddyStore } from './buddy-store';
+import type { BuddyApi } from './buddy-store';
+import type { ReviewContext } from './review-reducer';
+import { buddyView, file } from './review-fixtures.test-support';
+
+/** A fake server: records calls, lets the test push frames and hold answers back. */
+class FakeBuddyApi implements BuddyApi {
+  public readonly starts: string[] = [];
+  public readonly sent: { text: string; context?: BuddyContext }[] = [];
+  public readonly streams = new Map<string, (frame: BuddyFrame) => void>();
+  public readonly unsubscribed: string[] = [];
+  public failSend: string | null = null;
+  public hold: ((view: BuddyView) => void) | null = null;
+
+  public streamBuddy(_runId: string, repo: string, onFrame: (frame: BuddyFrame) => void): () => void {
+    this.streams.set(repo, onFrame);
+    return () => this.unsubscribed.push(repo);
+  }
+
+  public startBuddy(_runId: string, repo: string): Promise<BuddyView> {
+    this.starts.push(repo);
+    if (this.hold !== null) {
+      return new Promise(resolve => {
+        this.hold = resolve;
+      });
+    }
+    return Promise.resolve(buddyView({ repo }));
+  }
+
+  public sendBuddy(_runId: string, repo: string, text: string, context?: BuddyContext): Promise<BuddyView> {
+    if (this.failSend !== null) {
+      return Promise.reject(new Error(this.failSend));
+    }
+    this.sent.push({ text, ...context !== undefined ? { context } : {} });
+    return Promise.resolve(buddyView({ repo, status: 'thinking' }));
+  }
+
+  public stopBuddy(): Promise<BuddyView> {
+    return Promise.resolve(buddyView());
+  }
+
+  public decideProposal(): Promise<BuddyView> {
+    return Promise.resolve(buddyView());
+  }
+
+  public updateFix(): Promise<BuddyView> {
+    return Promise.resolve(buddyView());
+  }
+
+  public removeFix(): Promise<BuddyView> {
+    return Promise.resolve(buddyView());
+  }
+}
+
+const review: ReviewContext = { runId: 'r', repo: 'backend', file: file('src/a.ts'), line: null, steps: [] };
+
+describe('buddy-store', () => {
+  it('follows the stream and asks the buddy to start when a PR opens', async () => {
+    const api = new FakeBuddyApi();
+    const store = new BuddyStore(api, () => review);
+    store.open('r', 'backend');
+    await Promise.resolve();
+    expect(api.starts).toEqual(['backend']);
+    api.streams.get('backend')?.({ type: 'snapshot', view: buddyView({ entries: [{ kind: 'buddy', id: 'e1', at: 't', text: 'Hi' }] }) });
+    expect(store.state.value?.connected).toBe(true);
+    expect(store.state.value?.view?.entries).toHaveLength(1);
+
+    store.open('r', 'backend');
+    expect(api.starts).toEqual(['backend']);
+  });
+
+  it('sends what was typed with the review selection and clears the composer', async () => {
+    const api = new FakeBuddyApi();
+    const store = new BuddyStore(api, () => review);
+    store.open('r', 'backend');
+    store.compose('  why this?  ');
+    store.ask('broken reference');
+    expect(await store.send()).toBe(true);
+    expect(api.sent).toEqual([{ text: 'why this?', context: { file: 'src/a.ts', finding: 'broken reference' } }]);
+    expect(store.state.value).toMatchObject({ compose: '', finding: null });
+    expect(store.state.value?.view?.status).toBe('thinking');
+  });
+
+  it('sends a given text (the voice transcript) and refuses an empty one', async () => {
+    const api = new FakeBuddyApi();
+    const store = new BuddyStore(api, () => null);
+    store.open('r', 'backend');
+    expect(await store.send('   ')).toBe(false);
+    expect(await store.send('spoken words')).toBe(true);
+    expect(api.sent).toEqual([{ text: 'spoken words' }]);
+  });
+
+  it('shows a failed send and keeps what was typed', async () => {
+    const api = new FakeBuddyApi();
+    api.failSend = 'buddy is busy';
+    const store = new BuddyStore(api, () => review);
+    store.open('r', 'backend');
+    store.compose('hello');
+    expect(await store.send()).toBe(false);
+    expect(store.state.value).toMatchObject({ failure: 'buddy is busy', compose: 'hello' });
+    store.dismissFailure();
+    expect(store.state.value?.failure).toBeNull();
+  });
+
+  it('drops a late answer for a PR that is no longer open', async () => {
+    const api = new FakeBuddyApi();
+    api.hold = () => undefined;
+    const store = new BuddyStore(api, () => review);
+    store.open('r', 'backend');
+    const answer = api.hold;
+    api.hold = null;
+    store.open('r', 'frontend');
+    expect(api.unsubscribed).toEqual(['backend']);
+    answer?.(buddyView({ repo: 'backend', status: 'streaming' }));
+    await Promise.resolve();
+    expect(store.state.value?.repo).toBe('frontend');
+    expect(store.state.value?.view?.repo).not.toBe('backend');
+    api.streams.get('backend')?.({ type: 'status', status: 'error' });
+    expect(store.state.value?.view?.status).not.toBe('error');
+  });
+
+  it('keeps the overlay collapsed across PRs once the user collapsed it', () => {
+    const store = new BuddyStore(new FakeBuddyApi(), () => null);
+    store.open('r', 'backend');
+    store.setOpen(false);
+    store.open('r', 'frontend');
+    expect(store.state.value?.open).toBe(false);
+  });
+});
