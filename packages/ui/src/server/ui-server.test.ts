@@ -8,7 +8,7 @@ import { createEngine } from '@limnos/engine';
 import type { EngineConfig } from '@limnos/engine';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { routes } from '../contract/ui-api-contract.js';
-import type { ApiError, NodeLog, PipelineEntry, RunListFrame, RunStreamFrame, RunView, StartedRun } from '../contract/ui-api-contract.js';
+import type { ApiError, NodeLog, PipelineEntry, PrReview, RunListFrame, RunReview, RunStreamFrame, RunView, StartedRun } from '../contract/ui-api-contract.js';
 import { GatedExecutor, SseReader, testProject } from '../testing/ui-test-kit.js';
 import type { TestProject } from '../testing/ui-test-kit.js';
 import { startUiServer } from './ui-server.js';
@@ -277,6 +277,22 @@ describe('the UI server', () => {
       }
     }
     reader.close();
+  });
+
+  it('answers the PR review of a run and of one repo, 404 for an unknown run or repo', async () => {
+    const runId = await startDemo();
+    await settle(runId);
+    const list = await call<RunReview>('GET', routes.review(runId));
+    expect(list.status).toBe(200);
+    expect(list.body).toMatchObject({ runId, runStatus: 'succeeded', partial: false });
+    expect(list.body.prs).toHaveLength(1);
+    expect(list.body.prs[0]).toMatchObject({ repo: 'a', base: 'main', commits: 0, files: 0, steps: [], checks: { status: 'unsupported' } });
+    const pr = await call<PrReview>('GET', routes.prReview(runId, 'a'));
+    expect(pr.status).toBe(200);
+    expect(pr.body).toMatchObject({ runId, steps: [], commits: [], files: [], findings: [] });
+    expect((await call<ApiError>('GET', routes.prReview(runId, 'nope'))).status).toBe(404);
+    expect((await call<ApiError>('GET', routes.review('no-such-run'))).status).toBe(404);
+    expect((await call<ApiError>('POST', routes.review(runId))).status).toBe(405);
   });
 
   it('cancels the runs it owns when it closes', async () => {

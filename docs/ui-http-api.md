@@ -2,7 +2,8 @@
 
 The local server that `limnos ui` starts (`packages/ui`) offers its browser app a small JSON API
 and Server-Sent Events. Every route makes one engine call (`@limnos/engine`); the server never
-reads `runs/` itself. The TypeScript shapes are in
+reads `runs/` itself. The review routes also read the run's repos with git and run dyffle on them
+(see [Review](#review-dyffle)). The TypeScript shapes are in
 [`packages/ui/src/contract/ui-api-contract.ts`](../packages/ui/src/contract/ui-api-contract.ts);
 where a route returns an engine type unchanged (`RunSummary`, `TranscriptEntry`, `RerunPreview`,
 `ExtraContextItem`, …) see the engine's exported types.
@@ -57,6 +58,8 @@ All under `/api`.
 | `GET /runs/:id/nodes/:path/transcript` | | `TranscriptEntry[]` |
 | `GET /runs/:id/nodes/:path/logs/stdout` (or `stderr`) | | `{ stream, text }`; `text` is `null` when the node wrote nothing there |
 | `GET /runs/:id/nodes/:path/context` | | `{ label, path, text }[]`: the files the engine wrote into the node's `context/` folder (text inputs, the current slice) |
+| `GET /runs/:id/review` | | `RunReview`: `{ runId, runStatus, partial, prs }`, one `PrSummary` per repo of the run (see [Review](#review-dyffle)) |
+| `GET /runs/:id/review/:repo` | | `PrReview`: the full review of one repo's PR; `404` for a repo the run doesn't have |
 | `POST /runs/:id/rerun/preview` | `RerunBody` | `200 RerunPreview` (from `planRerun`, nothing is created), or `422` |
 | `POST /runs/:id/rerun` | `RerunBody` | `201 { runId }`, or `422`. The server owns the run. |
 | `POST /runs/:id/cancel` | `{ force? }` (optional) | `202 { runId, cancelled: true, force }`, or `409` if this server doesn't own the run. `force: true` kills the current step at once, like a second Ctrl-C in the CLI |
@@ -83,6 +86,66 @@ Only `from` is required; `mode` is `reforge` (default) or `patch`. Send it as JS
 server deletes the staged copies when the call returns. The run records an uploaded file's
 `source` as `upload:<original name>` (the browser's file name, last segment only), not the staged
 path, which no longer exists once the call has returned.
+
+## Review (dyffle)
+
+A run's **PR** in a repo runs from the commit the run started at (`repos.<name>.baseSha`) to the
+top of the run's branches there (`headBranch` / `headSha`): the last slice branch in `refs.json`,
+else the run branch, because after a stack every repo stays on the top of its stack. A run that is
+still `running` is reviewed as far as it has committed, with `partial: true`; uncommitted work in
+its worktree is not part of it.
+
+**Which step made a change.** A node's `commits[repo]` is where that repo's branch stood after it,
+and the run's branches are linear, so each node owns the commits after the previous node's tip up
+to its own (a reused node owns its parent's commits, which the rerun restored). Commits past the
+last recorded tip belong to the node that is running, or to none (`step: null`). Lines are tied to
+those commits with `git blame` at the head (added lines) and `git blame --reverse` (removed
+lines), which gives every hunk and symbol its `steps` (storage paths, in run order).
+
+**Checks.** `checks.status` says how far dyffle is:
+
+| `status` | Meaning |
+|---|---|
+| `indexing` | dyffle runs in the background; `progress` is `{ phase: 'queued' \| 'base' \| 'change', done?, total? }` (files indexed). The plain diff is there already: ask again to get the checks |
+| `ready` | `counts` on the summary; `symbols` per file and `findings` in the review |
+| `failed` | dyffle could not analyse it (`message`); the plain diff stays |
+| `unsupported` | not a NestJS or Vue project (no `@nestjs/core`, `@nestjs/common`, `vue` or `nuxt` in the root `package.json` at the head); a plain diff only |
+
+The first request for a PR starts its analysis; analyses run one at a time, in a worker thread so
+the server stays responsive. Each commit is indexed in a detached temporary worktree of the source
+repo (removed afterwards, borrowing a `node_modules` from the run's worktree or the source repo
+for types), so the run's own worktree is never read.
+
+**Cache.** dyffle's indexes are kept in `<project>/.limnos/review-cache/`: `base-<sha>.json` is the
+base index of a commit (built once per base commit, shared by every run that starts there) and
+`change-<base>-<head>.json` the analysed PR. Both are keyed by commits, so they never go stale;
+deleting the folder only costs a rebuild.
+
+**Shapes** (all in the contract):
+
+- `PrSummary`: `repo`, `base`, `baseSha`, `headBranch`, `headSha`, `partial`, `commits`, `files`,
+  `additions`, `deletions`, `steps` (the nodes that committed in this repo), `checks`, and once
+  ready `counts`: `{ symbols: { added, modified, removed }, brokenReferences, signatureChanges`
+  (with callers outside the run)`, moduleDependencies` (new module deps plus new module and file
+  cycles)`, affectedRoutes, untested, needsLook }`, where `needsLook` = broken references +
+  signature changes with outside callers + new cycles.
+- `PrReview`: `{ runId, runStatus, summary, steps, commits, files, findings }`.
+  - `steps`: `ReviewStep { path, label, kind, status, sliceTitle?, commits }` for each node that
+    committed, in run order.
+  - `commits`: `ReviewCommit { sha, subject, step }`, oldest first.
+  - `files`: `ReviewFile { path, oldPath?, status, binary, additions, deletions, steps, hunks,
+    symbols, sections? }`, sorted by path. `hunks` is the whole file's diff; each `ReviewHunk` has
+    `lines` (`{ t: '+' | '-' | ' ', text, o?, n? }`) and `steps`. `sections` are a `.vue` file's
+    changed `<template>` / `<style>` blocks.
+  - `symbols`: `ReviewSymbol { id, name, kind, parent?, module, status, range, route?, hunks,
+    steps, findings }`: dyffle's changed nodes (`added` / `modified` / `removed`; a class and its
+    changed members are both listed, the members with `parent`). `findings` are
+    `broken-reference` (callers the run didn't change still use it), `signature` (`before`,
+    `after`, `callersOutside`, `callersInRun`), `route` (an entry point it reaches, e.g.
+    `GET /orders/:amount`, with the chain `via`), `tests` (`testFiles` that reach it) and
+    `untested`; each has a `severity` (`warn`, `ok`, `info`).
+  - `findings`: repo-level ones: `module-dependency` (`from`, `to`, `via`), `module-cycle`
+    (`modules`), `file-cycle` (`files`), new in this PR.
 
 ## Event streams (SSE)
 

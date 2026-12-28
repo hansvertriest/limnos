@@ -2,10 +2,10 @@
  * @mechanic ui-http-api
  * @responsibility Translate HTTP/JSON requests into engine-api calls and engine results into the wire contract.
  * @hides A thin router (a route table over Node `http`). Hides the URL scheme, JSON (de)serialisation, multipart rerun bodies, step-paths in URLs in their storage form via step-path-codec, mapping validation-error[] to 422 and unknown runs or nodes to 404, staging uploaded extra-context files inside the project root before calling rerun or planRerun (deleted once the engine has copied them), and the localhost guard: requests whose Host or Origin is not the server's own are refused, so no web page can start a paid run.
- * @interface handle(request, response, url) → whether it was an API route. Routes (all JSON, under `/api`): GET pipelines; POST validate {path}; POST runs {run request} → {runId}; GET runs?pipeline&limit; GET runs/:id → run view; GET runs/:id/pipeline; GET runs/:id/extra-context; GET runs/:id/nodes/:path/(output/:name | transcript | logs/:stream | context); POST runs/:id/rerun/preview and POST runs/:id/rerun (JSON, or multipart: request + files) → preview | {runId}; POST runs/:id/cancel {force?} (force kills the current step at once, like a second Ctrl-C).
- * @dependsOn engine-api, step-path-codec, live-run-registry, ui-api-contract, validation-error, run-request, rerun-preview-result
+ * @interface handle(request, response, url) → whether it was an API route. Routes (all JSON, under `/api`): GET pipelines; POST validate {path}; POST runs {run request} → {runId}; GET runs?pipeline&limit; GET runs/:id → run view; GET runs/:id/pipeline; GET runs/:id/extra-context; GET runs/:id/review → the run's PRs; GET runs/:id/review/:repo → one PR's review; GET runs/:id/nodes/:path/(output/:name | transcript | logs/:stream | context); POST runs/:id/rerun/preview and POST runs/:id/rerun (JSON, or multipart: request + files) → preview | {runId}; POST runs/:id/cancel {force?} (force kills the current step at once, like a second Ctrl-C).
+ * @dependsOn engine-api, step-path-codec, live-run-registry, pr-review, ui-api-contract, validation-error, run-request, rerun-preview-result
  * @rejected Letting the server read `runs/` files directly for what engine-api lacks: it would be a second reader of the run-store layout (r20).
- * @invariant Holds no state and makes no decisions: one engine call (or registry call) per route.
+ * @invariant Holds no state and makes no decisions: one engine call (or registry or review call) per route.
  */
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { stepPathCodec } from '@limnos/engine';
@@ -21,6 +21,7 @@ import type {
   StartedRun,
 } from '../contract/ui-api-contract.js';
 import type { LiveRunRegistry } from './live-run-registry.js';
+import type { ReviewService } from './review/review-service.js';
 import type { RunViewReader } from './run-view-reader.js';
 import type { StagedUploads, Upload, UploadStager } from './upload-stager.js';
 
@@ -59,6 +60,7 @@ export class UiHttpApi {
     private readonly registry: LiveRunRegistry,
     private readonly views: RunViewReader,
     private readonly uploads: UploadStager,
+    private readonly reviews: ReviewService,
   ) {
     const run = `^${API_PREFIX}/runs/${SEGMENT}`;
     const node = `${run}/nodes/${SEGMENT}`;
@@ -73,6 +75,8 @@ export class UiHttpApi {
       { method: 'POST', pattern: new RegExp(`${run}/cancel$`), handle: r => this.cancel(r) },
       { method: 'POST', pattern: new RegExp(`${run}/rerun/preview$`), handle: r => this.rerun(r, 'preview') },
       { method: 'POST', pattern: new RegExp(`${run}/rerun$`), handle: r => this.rerun(r, 'start') },
+      { method: 'GET', pattern: new RegExp(`${run}/review$`), handle: r => this.review(r) },
+      { method: 'GET', pattern: new RegExp(`${run}/review/${SEGMENT}$`), handle: r => this.prReview(r) },
       { method: 'GET', pattern: new RegExp(`${node}/output/${SEGMENT}$`), handle: r => this.output(r) },
       { method: 'GET', pattern: new RegExp(`${node}/transcript$`), handle: r => this.transcript(r) },
       { method: 'GET', pattern: new RegExp(`${node}/logs/(stdout|stderr)$`), handle: r => this.logs(r) },
@@ -200,6 +204,18 @@ export class UiHttpApi {
       // The engine has copied the files into the run (or the scratch preview) by now.
       await staged.dispose();
     }
+  }
+
+  // ---- review -------------------------------------------------------------------------------
+
+  private async review({ params }: RouteRequest): Promise<Reply> {
+    const [runId = ''] = params;
+    return found(await this.reviews.list(runId), `run ${runId}`);
+  }
+
+  private async prReview({ params }: RouteRequest): Promise<Reply> {
+    const [runId = '', repo = ''] = params;
+    return found(await this.reviews.review(runId, repo), `repo ${repo} in run ${runId}`);
   }
 
   // ---- nodes --------------------------------------------------------------------------------

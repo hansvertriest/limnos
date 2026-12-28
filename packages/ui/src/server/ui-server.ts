@@ -10,12 +10,18 @@ import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
 import type { IncomingMessage, Server, ServerResponse } from 'node:http';
 import { hostname, networkInterfaces } from 'node:os';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createEngine } from '@limnos/engine';
 import type { EngineConfig } from '@limnos/engine';
 import { LiveRunRegistry } from './live-run-registry.js';
 import { RunEventStream } from './run-event-stream.js';
 import { RunViewReader } from './run-view-reader.js';
+import { AnalysisJobs } from './review/analysis-jobs.js';
+import { defaultChangeAnalyzer } from './review/change-analyzer.js';
+import type { ChangeAnalyzer } from './review/change-analyzer.js';
+import { REVIEW_CACHE_DIR, ReviewCache } from './review/review-cache.js';
+import { ReviewService } from './review/review-service.js';
 import { LocalhostGuard, sendJson, UiHttpApi } from './ui-http-api.js';
 import { StaticFiles } from './static-files.js';
 import { UploadStager } from './upload-stager.js';
@@ -39,6 +45,8 @@ export interface UiServerOptions {
   readonly staticDir?: string;
   readonly pollMs?: number;
   readonly heartbeatMs?: number;
+  /** How PR reviews run dyffle; defaults to a worker thread (inline when running from source). */
+  readonly reviewAnalyzer?: ChangeAnalyzer;
 }
 
 export interface UiServer {
@@ -54,7 +62,9 @@ export async function startUiServer(options: UiServerOptions): Promise<UiServer>
   const engine = createEngine(options.config);
   const registry = new LiveRunRegistry();
   const views = new RunViewReader(engine, registry);
-  const api = new UiHttpApi(engine, registry, views, new UploadStager(options.config.projectRoot));
+  const cache = new ReviewCache(join(options.config.projectRoot, REVIEW_CACHE_DIR));
+  const reviews = new ReviewService(engine, new AnalysisJobs(options.reviewAnalyzer ?? defaultChangeAnalyzer(), cache));
+  const api = new UiHttpApi(engine, registry, views, new UploadStager(options.config.projectRoot), reviews);
   const streams = new RunEventStream(engine, registry, views, { pollMs: options.pollMs ?? 2000, heartbeatMs: options.heartbeatMs ?? 15000 });
   const files = new StaticFiles(options.staticDir ?? fileURLToPath(new URL('../../static', import.meta.url)));
 
