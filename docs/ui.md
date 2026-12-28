@@ -142,10 +142,13 @@ no write or shell tools. `buddy` in `services.ts` is the `BuddyStore`; the revie
 - **Fixes tab.** The agreed fix list, numbered, each with the steps that made the code it points at,
   **edit** (problem, fix, priority, file, symbol, line) and **remove**; under it **Decided, no
   change** lists the declined proposals.
-- **Done.** Saying you're done makes the buddy close the review: a summary and the whole fix list in
-  the chat. `buddy.done` (the view's `done` flag) is what **Rerun with fixes** waits for; a new
-  message reopens the review. While the review isn't done the Fixes tab has **Finish review**,
-  which sends the buddy "I'm done" (it settles a pending card first).
+- **Done.** While the review isn't done the Fixes tab has **Finish review**: it finishes the review on
+  the server (`POST …/buddy/finish`), without the model, so it works even when the agent is failing.
+  A running turn is stopped, pending cards are declined, and the chat shows a summary and the whole
+  fix list. Saying you're done makes the buddy do the same with its `finish_review` tool.
+  `buddy.done` (the view's `done` flag) is what **Rerun with fixes** waits for; a new message
+  reopens the review. Finishing again keeps one done entry: the earlier one becomes a short note, so
+  the fix list is shown once.
 - **States.** Connecting (before the first snapshot), thinking (three dots), error (the reason, send
   again to retry), offline (the server can't be reached; the stream reconnects), and a failed call
   (send, decide, edit) shown as a dismissable line.

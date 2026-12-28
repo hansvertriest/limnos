@@ -177,6 +177,11 @@ export class UiApiClient {
     return this.json('POST', routes.buddyStop(runId, repo));
   }
 
+  /** Finish review: declines pending cards and marks the review done, without the model. */
+  public finishBuddy(runId: string, repo: string): Promise<BuddyView> {
+    return this.json('POST', routes.buddyFinish(runId, repo));
+  }
+
   /** Log fix or No change on a fix card. */
   public decideProposal(runId: string, repo: string, proposal: string, decision: 'log' | 'decline'): Promise<BuddyView> {
     return this.json('POST', routes.buddyProposal(runId, repo, proposal), { decision });

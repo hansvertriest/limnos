@@ -195,13 +195,23 @@ export class BuddySession {
     this.fixesChanged();
   }
 
-  /** Ends the review: pending proposals are dropped, and the done entry closes the conversation. */
-  public finish(summary: string): void {
+  /**
+   * Ends the review: pending proposals are declined, and the done entry closes the conversation. A
+   * review finished again (after a new message reopened it) keeps one done entry: the earlier ones
+   * become a one-line note, so the fix list is shown once. `by`: the Finish review button or the
+   * agent's finish_review tool.
+   */
+  public finish(summary: string, by: 'user' | 'buddy'): void {
     this.closeDraft();
     for (const entry of this.entries) {
       if (entry.kind === 'proposal' && entry.state === 'pending') {
         this.replace({ ...entry, state: 'declined' });
+      } else if (entry.kind === 'done') {
+        this.replace({ kind: 'note', id: entry.id, at: entry.at, text: `Finished the review earlier: ${entry.summary}` });
       }
+    }
+    if (by === 'user') {
+      this.notes.push(`The user pressed Finish review: the review is finished with ${this.list.fixes.length} fix(es); pending proposals were declined.`);
     }
     this.doneAt = this.now();
     this.push({ kind: 'done', id: this.entryId(), at: this.doneAt, summary: summary.trim() });

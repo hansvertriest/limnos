@@ -360,6 +360,11 @@ describe('the UI server', () => {
     expect((await call<ApiError>('GET', routes.buddyFixesMd(runId, 'nope'))).status).toBe(404);
     expect((await call<BuddyView>('DELETE', routes.buddyFix(runId, 'a', 'f1'))).body.fixes).toEqual([]);
     expect((await call<ApiError>('DELETE', routes.buddyFix(runId, 'a', 'f1'))).status).toBe(404);
+    const finished = await call<BuddyView>('POST', routes.buddyFinish(runId, 'a'));
+    expect(finished.status).toBe(200);
+    expect(finished.body).toMatchObject({ done: true });
+    expect(finished.body.entries.at(-1)).toMatchObject({ kind: 'done', summary: 'Review finished: no fixes.' });
+    expect((await call<ApiError>('POST', routes.buddyFinish(runId, 'nope'))).status).toBe(404);
     expect((await call<ApiError>('POST', routes.buddyMessages(runId, 'a'), { text: '  ' })).status).toBe(400);
     expect((await call<ApiError>('GET', routes.buddy(runId, 'nope'))).status).toBe(404);
     expect((await SseReader.open(`${base}${routes.buddyEvents('no-such-run', 'a')}`)).status).toBe(404);

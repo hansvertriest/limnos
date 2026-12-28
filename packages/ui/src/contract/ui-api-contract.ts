@@ -69,6 +69,7 @@ export const routes = {
   buddyStart: (runId: string, repo: string) => `${routes.buddy(runId, repo)}/start`,
   buddyMessages: (runId: string, repo: string) => `${routes.buddy(runId, repo)}/messages`,
   buddyStop: (runId: string, repo: string) => `${routes.buddy(runId, repo)}/stop`,
+  buddyFinish: (runId: string, repo: string) => `${routes.buddy(runId, repo)}/finish`,
   buddyProposal: (runId: string, repo: string, id: string) => `${routes.buddy(runId, repo)}/proposals/${encodeURIComponent(id)}`,
   buddyFix: (runId: string, repo: string, id: string) => `${routes.buddy(runId, repo)}/fixes/${encodeURIComponent(id)}`,
   buddyFixesMd: (runId: string, repo: string) => `${routes.buddy(runId, repo)}/fixes.md`,

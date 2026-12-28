@@ -110,6 +110,16 @@ export class BuddyPrompts {
   }
 
   /** One file's diff, hunk by hunk with the steps that made it. */
+  /** The done entry's summary when the user finishes the review with the button. */
+  public finishSummary(fixes: readonly ReviewFix[]): string {
+    if (fixes.length === 0) {
+      return 'Review finished: no fixes.';
+    }
+    const must = fixes.filter(f => f.priority === 'must').length;
+    const count = fixes.length === 1 ? '1 fix' : `${fixes.length} fixes`;
+    return `Review finished with ${count}${must > 0 ? ` (${must} must)` : ''}.`;
+  }
+
   public diff(review: PrReview | undefined, path: string): string {
     const file = review?.files.find(f => f.path === path || f.oldPath === path);
     if (review === undefined || file === undefined) {

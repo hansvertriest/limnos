@@ -41,6 +41,10 @@ class FakeBuddyApi implements BuddyApi {
     return Promise.resolve(buddyView());
   }
 
+  public finishBuddy(): Promise<BuddyView> {
+    return Promise.resolve(buddyView({ done: true }));
+  }
+
   public decideProposal(): Promise<BuddyView> {
     return Promise.resolve(buddyView());
   }
@@ -57,6 +61,16 @@ class FakeBuddyApi implements BuddyApi {
 const review: ReviewContext = { runId: 'r', repo: 'backend', file: file('src/a.ts'), line: null, steps: [] };
 
 describe('buddy-store', () => {
+  it('finishes the review on the server, without a message to the buddy', async () => {
+    const api = new FakeBuddyApi();
+    const store = new BuddyStore(api, () => review);
+    store.open('r', 'backend');
+    await Promise.resolve();
+    expect(await store.finish()).toBe(true);
+    expect(store.done.value).toBe(true);
+    expect(api.sent).toEqual([]);
+  });
+
   it('follows the stream and asks the buddy to start when a PR opens', async () => {
     const api = new FakeBuddyApi();
     const store = new BuddyStore(api, () => review);

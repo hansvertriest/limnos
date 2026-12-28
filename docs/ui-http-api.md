@@ -64,6 +64,7 @@ All under `/api`.
 | `POST /runs/:id/review/:repo/buddy/start` | | `200 BuddyView`; starts the greeting turn when the conversation is empty and no turn runs, else does nothing |
 | `POST /runs/:id/review/:repo/buddy/messages` | `{ text, context?, voice? }` | `202 BuddyView` with the user's entry (`voice: true` when it was said, not typed); the reply streams on the buddy stream. `409` while a turn runs, `400` for empty text |
 | `POST /runs/:id/review/:repo/buddy/stop` | | `200 BuddyView` once the running turn (if any) has stopped |
+| `POST /runs/:id/review/:repo/buddy/finish` | | `200 BuddyView` with `done: true`: Finish review, without the model. A running turn is stopped first, pending cards are declined, and a `done` entry (its summary says how many fixes) shows the whole fix list; an earlier `done` entry becomes a one-line note. The buddy's `finish_review` tool does the same. Already done: nothing changes |
 | `POST /runs/:id/review/:repo/buddy/proposals/:pid` | `{ decision: 'log' \| 'decline' }` | `200 BuddyView`: Log fix or No change on a card; `409` when it is no longer pending |
 | `PATCH /runs/:id/review/:repo/buddy/fixes/:fid` | `FixPatch` | `200 BuddyView`; `400` when the result isn't a valid fix |
 | `DELETE /runs/:id/review/:repo/buddy/fixes/:fid` | | `200 BuddyView`; `404` for an unknown fix |

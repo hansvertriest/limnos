@@ -1,8 +1,8 @@
 /**
  * @mechanic review-buddy
  * @responsibility Run the Review Buddy of one PR (run + repo): its conversation and agreed fix list, one agent turn at a time, with every change streamed to whoever listens.
- * @hides A Facade over buddy sessions, the agent, the read-only code checkouts and the log store. Hides loading a session once and keeping it, the greeting turn, building each prompt (the PR digest on a session's first turn, then the user's selection, the fix list and what the user decided in the UI since the last turn), the fix tools (propose, log, finish, show a file's diff) and their rules, the read-only checkout of the PR head, one turn at a time per PR, stopping a turn, saving after every change, and the buddy's wording (BuddyPrompts).
- * @interface view, start, send, stop, decide, updateFix, removeFix, fixesMarkdown, subscribe (run id, repo, …) → buddy view | a result, or undefined for an unknown run or repo; idle(run, repo) waits for the running turn; close().
+ * @hides A Facade over buddy sessions, the agent, the read-only code checkouts and the log store. Hides loading a session once and keeping it, the greeting turn, building each prompt (the PR digest on a session's first turn, then the user's selection, the fix list and what the user decided in the UI since the last turn), the fix tools (propose, log, finish, show a file's diff) and their rules, finishing a review the same way from the button and from the agent, the read-only checkout of the PR head, one turn at a time per PR, stopping a turn, saving after every change, and the buddy's wording (BuddyPrompts).
+ * @interface view, start, send, stop, decide, finish, updateFix, removeFix, fixesMarkdown, subscribe (run id, repo, …) → buddy view | a result, or undefined for an unknown run or repo; idle(run, repo) waits for the running turn; close().
  * @dependsOn ui-api-contract, buddy-agent, buddy-log-store, review-fix-list
  * @rejected The buddy offering or starting a rerun: a rerun costs money and is the user's call in the UI, after the review.
  * @invariant Only agreed fixes are in the list: a proposal becomes a fix by the user's Log fix, or by log_fix after the user agreed in words.
@@ -103,6 +103,26 @@ export class ReviewBuddy {
     });
   }
 
+  /**
+   * Finish review, the button: the same as the agent's finish_review, but without the model. A running
+   * turn is stopped first, pending cards are declined, and the done entry shows the whole fix list.
+   * Finishing a review that is already done changes nothing.
+   */
+  public async finish(runId: string, repo: string): Promise<ChangeResult | undefined> {
+    const session = await this.session(runId, repo);
+    if (session === undefined) {
+      return undefined;
+    }
+    if (session.busy) {
+      session.turn?.abort();
+      await this.running.get(key(runId, repo));
+    }
+    if (!session.done) {
+      this.finishSession(session, this.prompts.finishSummary(session.fixes), 'user');
+    }
+    return { kind: 'ok', view: session.view() };
+  }
+
   public async updateFix(runId: string, repo: string, fix: string, patch: FixPatch): Promise<ChangeResult | undefined> {
     return this.change(runId, repo, async session => {
       session.updateFix(fix, patch, await this.locator(runId, repo));
@@ -184,6 +204,11 @@ export class ReviewBuddy {
       throw error;
     }
     return { kind: 'ok', view: session.view() };
+  }
+
+  /** The one way a review is finished, by the button or by the agent's finish_review tool. */
+  private finishSession(session: BuddySession, summary: string, by: 'user' | 'buddy'): void {
+    session.finish(summary.trim() !== '' ? summary : this.prompts.finishSummary(session.fixes), by);
   }
 
   private async locator(runId: string, repo: string): Promise<FixLocator> {
@@ -271,7 +296,7 @@ export class ReviewBuddy {
         return `Logged as fix #${session.fixes.findIndex(f => f.id === fix.id) + 1}.`;
       }),
       finishReview: summary => guarded(() => {
-        session.finish(summary);
+        this.finishSession(session, summary, 'buddy');
         return `The review is finished with ${session.fixes.length} fix(es). The UI shows the fix list under your summary: don't repeat it.`;
       }),
       showDiff: file => Promise.resolve(this.prompts.diff(review, file)),

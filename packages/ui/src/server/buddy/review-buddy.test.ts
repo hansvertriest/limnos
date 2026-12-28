@@ -168,6 +168,48 @@ describe('ReviewBuddy', () => {
     expect(agent.turns[2]?.prompt).toContain('you finished the review before; this message reopens it');
   });
 
+  it('Finish review finishes without the model: it stops a running turn, declines pending cards and shows the list once', async () => {
+    let release: () => void = () => undefined;
+    const hanging: BuddyScript = (_turn, _sink, _tools, signal) => new Promise(resolve => {
+      release = () => resolve({ ok: false, error: 'stopped' });
+      signal.addEventListener('abort', () => release(), { once: true });
+    });
+    const { buddy, agent } = setup(proposing, hanging);
+    await buddy.send('r', 'backend', 'Anything?', undefined);
+    await buddy.idle('r', 'backend');
+    await buddy.decide('r', 'backend', 'p1', 'log');
+    await buddy.send('r', 'backend', 'and this?', undefined);
+    const finished = await buddy.finish('r', 'backend');
+    expect(finished).toMatchObject({ kind: 'ok', view: { done: true, status: 'idle' } });
+    let view = await buddy.view('r', 'backend');
+    expect(view?.entries.at(-1)).toMatchObject({ kind: 'done', summary: 'Review finished with 1 fix (1 must).' });
+    expect(await buddy.finish('r', 'backend')).toMatchObject({ kind: 'ok' });
+    expect((await buddy.view('r', 'backend'))?.entries.filter(e => e.kind === 'done')).toHaveLength(1);
+    // Reopen and finish again: still one done entry, the earlier one is a short note.
+    await buddy.send('r', 'backend', 'one more', undefined);
+    await buddy.idle('r', 'backend');
+    await buddy.finish('r', 'backend');
+    view = await buddy.view('r', 'backend');
+    expect(view?.entries.filter(e => e.kind === 'done')).toHaveLength(1);
+    expect(view?.entries.some(e => e.kind === 'note' && e.text.startsWith('Finished the review earlier'))).toBe(true);
+    expect(agent.turns.at(-1)?.prompt).toBeDefined();
+  });
+
+  it('Finish review declines a pending card, and the agent hears that the user finished', async () => {
+    const { buddy, agent } = setup(proposing, says('ok'));
+    await buddy.send('r', 'backend', 'Anything?', undefined);
+    await buddy.idle('r', 'backend');
+    await buddy.finish('r', 'backend');
+    const view = await buddy.view('r', 'backend');
+    expect(view).toMatchObject({ done: true, fixes: [] });
+    expect(view?.entries.find(e => e.kind === 'proposal')).toMatchObject({ state: 'declined' });
+    expect(view?.entries.at(-1)).toMatchObject({ kind: 'done', summary: 'Review finished: no fixes.' });
+    expect(await buddy.finish('x', 'backend')).toBeUndefined();
+    await buddy.send('r', 'backend', 'wait', undefined);
+    await buddy.idle('r', 'backend');
+    expect(agent.turns[1]?.prompt).toContain('The user pressed Finish review');
+  });
+
   it('edits and removes fixes, finding the steps again when the location moves, and tells the agent', async () => {
     const { buddy, agent } = setup(proposing);
     await buddy.send('r', 'backend', 'Anything?', undefined);

@@ -2,7 +2,7 @@
  * @mechanic buddy-view-store
  * @responsibility Hold one PR's Review Buddy in the browser: follow its stream, start it when the review opens, send messages with the review's selection, answer fix cards, edit and remove fixes, and expose whether the review is done.
  * @hides A reducer behind a small reactive store (Preact signals). Hides the buddy stream (snapshot, entries, reply deltas, status, fixes), asking the server to greet once per PR, building the context of a message from review-store's selection and the finding asked about, the overlay's open/collapsed state and tab, and turning failed calls into one message the overlay shows.
- * @interface open(runId, repo), close(); send(), stop(), decide(proposal, decision), updateFix(id, patch), removeFix(id); setOpen, setTab, compose(text), ask(finding?); the `state`, `done` and `fixes` signals.
+ * @interface open(runId, repo), close(); send(), stop(), finish(), decide(proposal, decision), updateFix(id, patch), removeFix(id); setOpen, setTab, compose(text), ask(finding?); the `state`, `done` and `fixes` signals.
  * @dependsOn ui-api-client, ui-api-contract, buddy-view-state, review-store
  * @rejected Reply text in component state: the review head (fix count, done) and the voice conversation read the same conversation.
  */
@@ -15,7 +15,7 @@ import type { BuddyAction } from './buddy-reducer';
 import type { BuddyState } from './buddy-state';
 import type { ReviewContext } from './review-reducer';
 
-export type BuddyApi = Pick<UiApiClient, 'startBuddy' | 'sendBuddy' | 'stopBuddy' | 'decideProposal' | 'updateFix' | 'removeFix' | 'streamBuddy'>;
+export type BuddyApi = Pick<UiApiClient, 'startBuddy' | 'sendBuddy' | 'stopBuddy' | 'finishBuddy' | 'decideProposal' | 'updateFix' | 'removeFix' | 'streamBuddy'>;
 
 /** The Review Buddy of the open PR, folded by {@link BuddyReducer}. */
 export class BuddyStore {
@@ -103,6 +103,12 @@ export class BuddyStore {
     if (state !== null) {
       await this.call(state.runId, state.repo, () => this.api.stopBuddy(state.runId, state.repo));
     }
+  }
+
+  /** Finish review: done at once, on the server, whatever the model does. */
+  public async finish(): Promise<boolean> {
+    const state = this.current.value;
+    return state !== null && this.call(state.runId, state.repo, () => this.api.finishBuddy(state.runId, state.repo));
   }
 
   public async decide(proposal: string, decision: 'log' | 'decline'): Promise<void> {

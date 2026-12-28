@@ -105,7 +105,7 @@ function Entry({ entry, state }: { readonly entry: BuddyEntry; readonly state: B
       return (
         <div class="bddone">
           <div class="bdm b"><Markdown text={entry.summary} /></div>
-          <FixTable fixes={state.view?.fixes ?? []} />
+          {state.view?.entries.findLast(e => e.kind === 'done')?.id === entry.id && <FixTable fixes={state.view.fixes} />}
         </div>
       );
   }
@@ -316,7 +316,7 @@ function Fixes({ state }: { readonly state: BuddyState }) {
       {state.view !== null && !state.view.done && (
         <div class="bdn bdfin">
           <span>Rerun with these fixes opens once the review is finished.</span>
-          <button class="sec" disabled={state.view.status !== 'idle' && state.view.status !== 'error'} onClick={() => void finishReview()}>Finish review</button>
+          <button class="sec" onClick={() => void finishReview()}>Finish review</button>
         </div>
       )}
       {fixes.length === 0 && <div class="kd">No fixes yet. They appear here as you agree on them with the buddy.</div>}
@@ -331,10 +331,11 @@ function Fixes({ state }: { readonly state: BuddyState }) {
   );
 }
 
-/** Asks the buddy to wrap up: it settles a pending card, then shows the whole fix list. */
+/** Finishes the review on the server (pending cards are declined), then shows the whole fix list in the chat. */
 async function finishReview(): Promise<void> {
-  buddy.setTab('chat');
-  await buddy.send('I\'m done with the review. Please finish it.');
+  if (await buddy.finish()) {
+    buddy.setTab('chat');
+  }
 }
 
 function FixRow({ fix, number }: { readonly fix: ReviewFix; readonly number: number }) {
