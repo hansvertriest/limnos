@@ -1,7 +1,7 @@
 /**
  * @mechanic review-viewer
  * @responsibility Serve dyffle's own pages for one PR (the diff view and the classic map) in a sandboxed frame, with what they read of a live dyffle server: the PR's index, its files' text, its review and a stream of changes.
- * @hides The `/review-viewer/<token>/<run-id>/<pr-id>/` folder (outside `/api`, because the sandboxed page has no origin and the API's guard refuses that): the secret token in the path and the Host check against DNS rebinding, the page's sandbox CSP whose `connect-src` is that folder only, reading the pages from the installed dyffle without their web fonts, dyffle's live-server endpoints (`indexes.json`, `index.json`, `views.json`, `source.json`, `review.json`, `events`) for a PR as one dyffle under the key `live`, CORS for the page's opaque origin, gzip for the index, and following the PR (a new head or the checks becoming ready) by polling, so an open page reloads itself.
+ * @hides The `/review-viewer/<token>/<run-id>/<pr-id>/` folder (outside `/api`, because the sandboxed page has no origin and the API's guard refuses that): the secret token in the path and the Host check against DNS rebinding, the page's sandbox CSP whose `connect-src` is that folder only, reading the pages from the installed dyffle without their web fonts, dyffle's live-server endpoints (`indexes.json`, `index.json`, `views.json`, `source.json`, `review.json`, `events`) for a PR as one dyffle under the key `live` (its comments stored under the PR's stable key), CORS for the page's opaque origin, gzip for the index, and following the PR (a new head or the checks becoming ready) by polling, so an open page reloads itself.
  * @interface handle(request, response, url) → whether it was a viewer route; paths(run, pr) → the diff view's and the classic map's paths, for the browser to frame; closeAll().
  * @dependsOn pr-review, review-comments
  * @rejected dyffle's LiveSession (`dyffle watch`) per PR: it watches a working tree and rebuilds on every save; a PR is two fixed commits, which the review service already indexes and caches. A page of limnos's own that re-implements the diff view: dyffle's page is the review UI, and gets dyffle's updates for free.
@@ -109,8 +109,14 @@ export class ReviewViewer {
 
   private async route(request: IncomingMessage, response: ServerResponse, url: URL, runId: string, pr: string, name: string): Promise<void> {
     const method = request.method ?? 'GET';
+    // The comments are kept under the PR's stable key, so they stay with it when its id changes.
+    const key = (await this.reviews.pr(runId, pr))?.key;
+    if (key === undefined) {
+      send(response, 404, 'text/plain; charset=utf-8', `No PR ${pr} in run ${runId}`);
+      return;
+    }
     if (method === 'PUT' && name === 'review.json') {
-      await this.saveReview(request, response, url, runId, pr);
+      await this.saveReview(request, response, url, runId, pr, key);
       return;
     }
     if (method !== 'GET') {
@@ -118,7 +124,7 @@ export class ReviewViewer {
       return;
     }
     if (name === 'events') {
-      await this.events(request, response, runId, pr);
+      await this.events(request, response, runId, pr, key);
       return;
     }
     const index = await this.reviews.viewerIndex(runId, pr);
@@ -149,7 +155,7 @@ export class ReviewViewer {
             index: 0,
             title: index.title,
             stats: index.stats,
-            comments: this.comments.comments(runId, pr).comments.length,
+            comments: this.comments.comments(runId, key).comments.length,
             sha: index.headSha,
           }],
         }));
@@ -169,7 +175,7 @@ export class ReviewViewer {
           send(response, 404, 'text/plain; charset=utf-8', 'Not found');
           return;
         }
-        json(request, response, this.comments.read(runId, pr));
+        json(request, response, this.comments.read(runId, key));
         return;
       default:
         send(response, 404, 'text/plain; charset=utf-8', 'Not found');
@@ -183,7 +189,7 @@ export class ReviewViewer {
     send(response, 200, 'text/html; charset=utf-8', this.html(which));
   }
 
-  private async saveReview(request: IncomingMessage, response: ServerResponse, url: URL, runId: string, pr: string): Promise<void> {
+  private async saveReview(request: IncomingMessage, response: ServerResponse, url: URL, runId: string, pr: string, key: string): Promise<void> {
     if (url.searchParams.get('key') !== PR_REVIEW_KEY) {
       send(response, 404, 'text/plain; charset=utf-8', 'Not found');
       return;
@@ -195,7 +201,7 @@ export class ReviewViewer {
       return;
     }
     try {
-      this.comments.save(runId, pr, body, { title: index.title, headCommit: index.headSha }, url.searchParams.get('client') ?? undefined);
+      this.comments.save(runId, key, body, { title: index.title, headCommit: index.headSha }, url.searchParams.get('client') ?? undefined);
     } catch (error) {
       send(response, 400, 'text/plain; charset=utf-8', error instanceof Error ? error.message : String(error));
       return;
@@ -208,7 +214,7 @@ export class ReviewViewer {
    * dyffle's live stream for one PR: `status` while its checks index, `views` when the page should
    * reload (a new head, the checks ready), `review` when another page saved, and pings.
    */
-  private async events(request: IncomingMessage, response: ServerResponse, runId: string, pr: string): Promise<void> {
+  private async events(request: IncomingMessage, response: ServerResponse, runId: string, pr: string, key: string): Promise<void> {
     const first = await this.reviews.viewerIndex(runId, pr);
     if (first === undefined) {
       send(response, 404, 'text/plain; charset=utf-8', 'Not found');
@@ -247,7 +253,7 @@ export class ReviewViewer {
     }, this.pollMs);
     const heartbeat = setInterval(() => response.write(': ping\n\n'), this.heartbeatMs);
     const unsubscribe = this.comments.subscribe(saved => {
-      if (saved.runId === runId && saved.pr === pr) {
+      if (saved.runId === runId && saved.pr === key) {
         write('review', { key: saved.key, client: saved.client, comments: saved.comments });
       }
     });

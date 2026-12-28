@@ -315,8 +315,22 @@ steps:
       ['model.txt', ['build/01-model/implement']],
       ['prepare.txt', ['prepare']],
     ]);
-    // The repo as a whole is no PR of a stacked run.
-    expect(await reviews.review(run.id, 'a')).toBeUndefined();
+    // A repo's first PR keeps the key `a` it had before its first slice branch, and `a` still finds it.
+    expect((await reviews.prs(run.id))?.map(pr => [pr.id, pr.key])).toEqual([['a:1', 'a'], ['a:2', 'a:2']]);
+    expect((await reviews.pr(run.id, 'a'))?.id).toBe('a:1');
+    expect((await reviews.review(run.id, 'a'))?.summary.id).toBe('a:1');
+  });
+
+  it('keys a repo\'s PR `a` before its first slice branch exists, as it keys slice 1\'s PR after', async () => {
+    await seedRepo(project, { 'app.txt': 'one\n' });
+    await setUp(new ScriptedExecutor({ prepare: { a: { 'prepare.txt': 'p\n' } } }));
+    await writeFile(join(project.root, 'pipelines/stack-review.yaml'), STACK);
+    const started = await engine.startRun({ pipeline: 'pipelines/stack-review.yaml', repos: { a: 'a' }, to: 'prepare' });
+    if (!started.ok) {
+      throw new Error(JSON.stringify(started.errors));
+    }
+    const run = await started.handle.done;
+    expect((await reviews.prs(run.id))?.map(pr => [pr.id, pr.key, pr.slice])).toEqual([['a', 'a', undefined]]);
   });
 });
 

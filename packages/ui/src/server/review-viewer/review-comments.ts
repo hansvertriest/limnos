@@ -1,8 +1,8 @@
 /**
  * @mechanic review-comments
  * @responsibility Keep the user's dyffle review of each PR (line comments, the overall comment and the viewed files), as dyffle's pages save it, and give it to the Review Buddy as text.
- * @hides The `<project>/.limnos/reviews/<run-id>/<pr-id>/dyffle/live.json` layout (dyffle's ReviewStore, one review per PR under the key `live`), checking what a page sends with dyffle's own reader, stamping the PR's head and title, telling listeners which page saved, and the wording of the comments for the buddy.
- * @interface read(run, pr) → the review JSON (an empty one when there is none); save(run, pr, json, facts, client?) → the stored review; comments(run, pr) → the review; promptText(run, pr) → the comments as text for the buddy ('' for none); subscribe(listener) → stop.
+ * @hides The `<project>/.limnos/reviews/<run-id>/<pr-key>/dyffle/live.json` layout (the PR's stable key, see pr-review) (dyffle's ReviewStore, one review per PR under the key `live`), checking what a page sends with dyffle's own reader, stamping the PR's head and title, telling listeners which page saved, and the wording of the comments for the buddy.
+ * @interface `pr` is the PR's key. read(run, pr) → the review JSON (an empty one when there is none); save(run, pr, json, facts, client?) → the stored review; comments(run, pr) → the review; promptText(run, pr) → the comments as text for the buddy ('' for none); subscribe(listener) → stop.
  * @dependsOn buddy-log-store
  * @rejected The browser keeping comments (dyffle's default under `serve`): the buddy reads them on the server, and every device sees the same review.
  */

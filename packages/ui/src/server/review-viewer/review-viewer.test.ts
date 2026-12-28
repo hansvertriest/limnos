@@ -153,9 +153,19 @@ describe('the review viewer', () => {
     expect((await fetch(`${at('a:2', 'review.json')}?key=commit-x`)).status).toBe(404);
   });
 
+  it('keeps the first PR\'s comments under the repo\'s key, which it had before its slice branch existed', async () => {
+    const review = { body: '', comments: [{ id: 'c1', path: 'model.txt', line: 1, side: 'RIGHT', body: 'Name?', created: 1 }], viewed: {} };
+    expect((await fetch(`${at('a:1', 'review.json')}?key=live`, { method: 'PUT', body: JSON.stringify(review) })).status).toBe(204);
+    expect(existsSync(join(project.root, REVIEWS_DIR, runId, 'a', 'dyffle', 'live.json'))).toBe(true);
+    expect(comments.promptText(runId, 'a')).toContain('[c1] model.txt line 1: Name?');
+    // `a` (its id before the slices) still finds PR 1 and its comments.
+    expect((await (await fetch(`${at('a', 'review.json')}?key=live`)).json() as { comments: unknown[] }).comments).toHaveLength(1);
+    expect(await (await fetch(at('a', 'indexes.json'))).json()).toEqual(['a · 1. Data model']);
+  });
+
   it('answers 404 without the token, for a foreign Host and for an unknown PR', async () => {
     expect((await fetch(`http://127.0.0.1:${port}/review-viewer/nope/${runId}/a%3A2/diff`)).status).toBe(404);
-    expect((await fetch(at('a', 'diff'))).status).toBe(404);
+    expect((await fetch(at('b', 'diff'))).status).toBe(404);
     expect((await fetch(`http://127.0.0.1:${port}/review-viewer/t0ken/no-run/a/diff`)).status).toBe(404);
     const status = await new Promise<number>((resolve, reject) => {
       const request = httpRequest({ host: '127.0.0.1', port, path: viewer.paths(runId, 'a:2').diff, headers: { host: 'evil.example' } }, response => {

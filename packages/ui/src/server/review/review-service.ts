@@ -1,7 +1,7 @@
 /**
  * @mechanic pr-review
  * @responsibility Turn a run's repos into reviewable PRs, one per slice of a stack (slice n's branch against slice n−1's head, the first against the run's base) or one per repo without slices, each change tied to the node that made it, with dyffle's symbols and checks when the project supports them.
- * @hides Choosing each PR's base and head from the run's refs (slice branches in key order, else the run branch), the PR ids (`<repo>`, `<repo>:<slice index>`), reading git (log, diff, blame), attributing commits and lines to nodes, the background dyffle analysis and its on-disk cache, keeping built reviews in memory by run, repo, head, run and node state and checks status, and the plain-diff fallback for unsupported projects or a failed analysis.
+ * @hides Choosing each PR's base and head from the run's refs (slice branches in key order, else the run branch), the PR ids (`<repo>`, `<repo>:<slice index>`) and the stable key each PR's review is stored under (a repo's first PR is `<repo>` before and after its first slice branch exists, and that id keeps finding it), reading git (log, diff, blame), attributing commits and lines to nodes, the background dyffle analysis and its on-disk cache, keeping built reviews in memory by run, repo, head, run and node state and checks status, and the plain-diff fallback for unsupported projects or a failed analysis.
  * @interface list(run id) → run review (a summary per PR) | undefined; prs(run id) / pr(run id, PR id) → the resolved PRs; review(run id, PR id) → PR review | undefined. Both answer at once: checks still indexing are reported as such, with the plain diff.
  * @dependsOn engine-api, ui-api-contract
  * @rejected Reading `runs/` for the branch state: the engine's getRun and getRefs give it (r20). Running dyffle on the run's worktree: a running step changes it; temp worktrees at the commits are stable.
@@ -32,6 +32,12 @@ const KEEP_REVIEWS = 8;
 export interface Pr {
   /** `<repo>` for a repo without slice branches, `<repo>:<slice index>` for a slice's PR. */
   readonly id: string;
+  /**
+   * What the PR's review (buddy log, comments) is stored under: stable for the whole run, while its
+   * id is not (a repo is PR `<repo>` until its first slice branch exists, then `<repo>:<n>`). A
+   * repo's first PR is `<repo>`, a later slice's PR its id.
+   */
+  readonly key: string;
   readonly run: Run;
   readonly nodes: readonly StepRun[];
   readonly binding: RepoBinding;
@@ -109,9 +115,13 @@ export class ReviewService {
     return Object.values(details.run.repos).flatMap(binding => this.prsOf(details.run, details.steps, binding, refs?.[binding.name]));
   }
 
-  /** One PR of a run by its id; undefined for an unknown run or PR. */
+  /**
+   * One PR of a run by its id, or by its key: `<repo>` stays the repo's first PR once its slice
+   * branches exist, so a page or buddy opened before then follows it. Undefined for an unknown run or PR.
+   */
   public async pr(runId: string, prId: string): Promise<Pr | undefined> {
-    return (await this.prs(runId))?.find(pr => pr.id === prId);
+    const prs = await this.prs(runId);
+    return prs?.find(pr => pr.id === prId) ?? prs?.find(pr => pr.key === prId);
   }
 
   public async review(runId: string, prId: string): Promise<PrReview | undefined> {
@@ -258,7 +268,7 @@ export class ReviewService {
     const keys = Object.keys(refs?.slices ?? {}).sort();
     if (refs === undefined || keys.length === 0) {
       const head = refs !== undefined ? { branch: refs.branch, sha: refs.sha } : { branch: binding.branch, sha: binding.baseSha };
-      return [{ ...common, id: binding.name, baseBranch: binding.base, baseSha: binding.baseSha, headBranch: head.branch, headSha: head.sha }];
+      return [{ ...common, id: binding.name, key: binding.name, baseBranch: binding.base, baseSha: binding.baseSha, headBranch: head.branch, headSha: head.sha }];
     }
     let base = { branch: binding.base, sha: binding.baseSha };
     const prs: Pr[] = [];
@@ -269,7 +279,8 @@ export class ReviewService {
         continue;
       }
       const index = Number(parsed[1]);
-      prs.push({ ...common, id: `${binding.name}:${index}`, baseBranch: base.branch, baseSha: base.sha, headBranch: head.branch, headSha: head.sha, slice: { key, index, id: parsed[2] ?? '' } });
+      const id = `${binding.name}:${index}`;
+      prs.push({ ...common, id, key: prs.length === 0 ? binding.name : id, baseBranch: base.branch, baseSha: base.sha, headBranch: head.branch, headSha: head.sha, slice: { key, index, id: parsed[2] ?? '' } });
       base = head;
     }
     return prs;
