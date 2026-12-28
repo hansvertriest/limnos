@@ -31,7 +31,7 @@ export class ReviewReducer {
       case 'list':
         return resolved({ ...state, list: action.review, listError: null });
       case 'list-failed':
-        return { ...state, listError: { message: action.message, missing: action.missing } };
+        return resolved({ ...state, listError: { message: action.message, missing: action.missing } });
       case 'steps':
         return resolved({ ...state, steps: action.steps, stepsError: null });
       case 'steps-failed':
@@ -92,10 +92,10 @@ function sameShown(a: ReviewShown | null, b: ReviewShown | null): boolean {
  * The subject a wanted one stands for in the lists: that PR (a bare `<repo>` finds the repo's first
  * PR) or that step output (a step without an output name, or with an unknown one, its first output);
  * else, once the PR list is in, the first PR with changes, else the first step output, else the first
- * PR. A wanted subject whose list isn't in yet stays as it is; a resolved one is kept unless `fresh`.
+ * PR (a PR list that failed counts as none). A wanted subject whose list isn't in yet stays as it is; a resolved one is kept unless `fresh`.
  */
-export function resolveShown(state: Pick<ReviewState, 'list' | 'steps' | 'stepsError'>, wanted: ReviewShown | null, fresh = true): ReviewShown | null {
-  const prs = state.list?.prs;
+export function resolveShown(state: Pick<ReviewState, 'list' | 'listError' | 'steps' | 'stepsError'>, wanted: ReviewShown | null, fresh = true): ReviewShown | null {
+  const prs = prsOf(state);
   if (wanted?.kind === 'pr') {
     if (prs === undefined) {
       return wanted;
@@ -121,9 +121,14 @@ export function resolveShown(state: Pick<ReviewState, 'list' | 'steps' | 'stepsE
   return fallback(state);
 }
 
+/** The PRs to resolve against: undefined until the list is in, none when it failed to load (the Steps group stays usable). */
+function prsOf(state: Pick<ReviewState, 'list' | 'listError'>): readonly PrSummary[] | undefined {
+  return state.list?.prs ?? (state.listError === null ? undefined : []);
+}
+
 /** The default subject: the first PR with changes, else the first step output, else the first PR; null until the PR list (and, without a PR with changes, the step list or its failure) is in. */
-function fallback(state: Pick<ReviewState, 'list' | 'steps' | 'stepsError'>): ReviewShown | null {
-  const prs = state.list?.prs;
+function fallback(state: Pick<ReviewState, 'list' | 'listError' | 'steps' | 'stepsError'>): ReviewShown | null {
+  const prs = prsOf(state);
   if (prs === undefined) {
     return null;
   }

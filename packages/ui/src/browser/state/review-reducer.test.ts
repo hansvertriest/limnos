@@ -57,6 +57,17 @@ describe('review-store reducer', () => {
     expect(fold(listed, { type: 'steps-failed', message: 'boom' }).shown).toEqual(pr('backend'));
   });
 
+  it('keeps the Steps group usable when the PR list fails: the first step output, or the one the URL names, and a later list keeps it', () => {
+    const failed: ReviewAction = { type: 'list-failed', message: 'boom', missing: false };
+    expect(fold(reducer.initial('r'), failed).shown).toBeNull();
+    const shown = fold(reducer.initial('r'), failed, { type: 'steps', steps });
+    expect(shown.shown).toEqual(step('scope', 'scope.md'));
+    expect(fold(reducer.initial('r'), { type: 'steps', steps }, failed).shown).toEqual(step('scope', 'scope.md'));
+    expect(fold(reducer.initial('r', step('build/02-b/implement')), failed, { type: 'steps', steps }).shown).toEqual(step('build/02-b/implement', 'summary'));
+    expect(neighbours(shown).next).toEqual(step('scope', 'summary'));
+    expect(fold(shown, { type: 'list', review: stacked }).shown).toEqual(step('scope', 'scope.md'));
+  });
+
   it('keeps the output shown through a reload of the steps, and lists the nodes in run order', () => {
     const state = fold(reducer.initial('r', step('build/01-a/implement', 'summary')), ...both);
     expect(fold(state, { type: 'steps', steps: stepList() }).shown).toEqual(step('build/01-a/implement', 'summary'));

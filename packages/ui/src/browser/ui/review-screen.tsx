@@ -74,15 +74,17 @@ export function ReviewScreen({ runId, subject, output, view }: {
   if (state.listError?.missing === true) {
     return <Empty title="No such run">There is no run <code>{runId}</code> in <code>runs/</code>. <a class="lnk" href={router.href({ screen: 'runs' })}>Back to runs</a></Empty>;
   }
-  if (state.list === null) {
+  const prCount = state.list?.prs.length ?? 0;
+  if (prCount === 0 && state.steps === null && state.stepsError === null) {
+    return <><ReviewHead runId={runId} state={state} /><div class="rvx"><div class="rvk"><Skeleton lines={6} full /></div><div class="rvm"><Skeleton lines={6} full /></div></div></>;
+  }
+  // Without the PR list, the Steps group is still worth showing; with neither, the whole review failed.
+  if (state.list === null && (state.steps?.entries.length ?? 0) === 0) {
     return online
       ? <div class="ban"><i class="g F" /><span>Couldn't load the review of <code>{runId}</code>: {state.listError?.message}</span><span class="sp" /><button class="sec" onClick={() => review.reload()}>Retry</button></div>
       : <OfflineBanner onRetry={() => review.reload()} />;
   }
-  if (state.list.prs.length === 0 && state.steps === null && state.stepsError === null) {
-    return <><ReviewHead runId={runId} state={state} /><div class="rvx"><div class="rvk"><Skeleton lines={6} full /></div><div class="rvm"><Skeleton lines={6} full /></div></div></>;
-  }
-  if (state.list.prs.length === 0 && (state.steps?.entries.length ?? 0) === 0) {
+  if (prCount === 0 && (state.steps?.entries.length ?? 0) === 0) {
     return <><ReviewHead runId={runId} state={state} /><Empty title="Nothing to review">This run has no repos and no step outputs yet.</Empty></>;
   }
   return (
@@ -219,15 +221,13 @@ function isShown(state: ReviewState, shown: ReviewShown): boolean {
 
 /**
  * The picker: the Steps group (run order, stack slices nested, outputs viewed of present), then the
- * PRs per repo in stack order, and prev / next over both. On a phone, a select with a `Steps` optgroup.
+ * PRs per repo in stack order (or, when the PR list failed, its error and Retry in their place),
+ * and prev / next over both. On a phone, a select with a `Steps` optgroup.
  */
 function Picker({ state, view }: { readonly state: ReviewState; readonly view: View | undefined }) {
   const list = state.list;
-  if (list === null) {
-    return null;
-  }
   const { prev, next } = neighbours(state);
-  const groups = prGroups(list);
+  const groups = list === null ? [] : prGroups(list);
   const step = (target: ReviewShown | undefined, label: string, rel: string) => target !== undefined
     ? <a class="sec" rel={rel} href={router.href(to(state.runId, target, view))} title={shownName(state, target)}>{label}</a>
     : <span class="sec" aria-disabled="true">{label}</span>;
@@ -235,14 +235,14 @@ function Picker({ state, view }: { readonly state: ReviewState; readonly view: V
   // The phone's select: every subject, by its place in this list.
   const options: ReviewShown[] = [
     ...rows.flatMap(row => row.type === 'output' ? [{ kind: 'step' as const, path: row.path, output: row.output }] : []),
-    ...list.prs.map(pr => prShown(pr.id)),
+    ...(list?.prs ?? []).map(pr => prShown(pr.id)),
   ];
   const selected = options.findIndex(option => isShown(state, option));
   const stepOptions = options.filter(option => option.kind === 'step');
   return (
     <nav class="rvk" aria-label="Steps and PRs">
       <div class="rvkn">
-        <span class="kd">{plural(list.prs.length, 'PR')}</span>
+        <span class="kd">{list === null ? 'PRs' : plural(list.prs.length, 'PR')}</span>
         <span class="sp" />
         {step(prev, '‹ prev', 'prev')}
         {step(next, 'next ›', 'next')}
@@ -261,6 +261,15 @@ function Picker({ state, view }: { readonly state: ReviewState; readonly view: V
       </select>
       <div class="rvkl">
         <StepsGroup state={state} view={view} />
+        {list === null && state.listError !== null && (
+          <div data-group="prs">
+            <div class="rvkg stg" title={state.listError.message}>PRs <span class="cnt">didn't load</span></div>
+            <div class="rvki prerr" role="alert">
+              <span class="nm">Couldn't load the PRs: {state.listError.message}</span>
+              <button type="button" class="sec" onClick={() => review.reload()}>Retry</button>
+            </div>
+          </div>
+        )}
         {groups.map(group => (
           <div key={group.repo}>
             <div class="rvkg">{group.repo}</div>
