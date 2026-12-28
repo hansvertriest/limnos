@@ -1,10 +1,24 @@
 import { describe, expect, it } from 'vitest';
 import {
-  changeGroups, checksView, findingView, noChangesReason, repoFindingView, reviewBadge, reviewSummary, summaryParts, symbolMark, symbolOrder,
+  changeGroups, changeListCounts, checksView, findingView, noChangesReason, plural, prCounts, prIntro, repoFindingView, reviewBadge, reviewSummary,
+  summaryParts, symbolMark, symbolOrder,
 } from './review-presentation';
 import { prReview, runReview, summary, symbol } from '../state/review-fixtures.test-support';
 
 describe('review-presentation', () => {
+  it('words counts in the right number', () => {
+    expect(plural(1, 'file')).toBe('1 file');
+    expect(plural(0, 'file')).toBe('0 files');
+    expect(plural(2, 'fix', 'fixes')).toBe('2 fixes');
+    expect(prCounts(summary({ files: 1, additions: 3, deletions: 1, counts: undefined }))).toBe('1 file +3 −1');
+    expect(prCounts(summary({ files: 0 }))).toBe('no changes');
+    expect(changeListCounts(1, 0)).toBe('1 file · 0 viewed');
+    const one = prReview();
+    const single = { ...one, summary: { ...one.summary, commits: 1 }, steps: one.steps.slice(0, 1), files: one.files.slice(0, 1) };
+    expect(prIntro(single)).toBe('1 commit by 1 step, 1 file.');
+    expect(prIntro({ ...one, summary: { ...one.summary, commits: 3 } })).toMatch(/^3 commits by \d+ steps?, \d+ files?\.$/);
+  });
+
   it('groups by file with symbols in line order', () => {
     const [group] = changeGroups(prReview(), 'file');
     expect(group?.files.map(f => f.file.path)).toEqual(['src/orders/orders.service.ts', 'README.md']);

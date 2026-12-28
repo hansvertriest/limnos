@@ -2,7 +2,7 @@
  * @mechanic review-presentation
  * @responsibility Decide how a run's PR review is shown: the change list's groups, finding and check wording, the summary strip, the runs list badge.
  * @hides Grouping a PR's files and symbols by file, by the step that made them or by dyffle module; which findings make a symbol need a look; the words and tone of every finding and checks state; the fingerprint a viewed mark is tied to.
- * @interface Pure functions over ui-api-contract review shapes: changeGroups, findingView, repoFindingView, checksView, reviewSummary, reviewBadge, fileFingerprint, plural, …
+ * @interface Pure functions over ui-api-contract review shapes: changeGroups, findingView, repoFindingView, checksView, reviewSummary, reviewBadge, fileFingerprint, plural, prCounts, changeListCounts, prIntro, …
  * @dependsOn ui-api-contract
  * @rejected Deciding this inside the review components: the summary strip, the runs list and the review screen word the same counts, and only pure functions are tested without a browser.
  */
@@ -264,6 +264,28 @@ export function reviewSummary(review: RunReview): ReviewSummary {
     indexing: changed.some(pr => pr.checks.status === 'indexing'),
     partial: review.partial,
   };
+}
+
+/** A PR tab's counts: `no changes`, `1 file +3 −1`, or with checks `2 symbols · 1 ⚠`. */
+export function prCounts(pr: PrSummary): string {
+  if (pr.files === 0) {
+    return 'no changes';
+  }
+  if (pr.counts === undefined) {
+    return `${plural(pr.files, 'file')} +${pr.additions} −${pr.deletions}`;
+  }
+  const symbols = pr.counts.symbols.added + pr.counts.symbols.modified + pr.counts.symbols.removed;
+  return `${plural(symbols, 'symbol')}${pr.counts.needsLook > 0 ? ` · ${pr.counts.needsLook} ⚠` : ''}`;
+}
+
+/** The change list's head: `1 file · 0 viewed`. */
+export function changeListCounts(files: number, viewed: number): string {
+  return `${plural(files, 'file')} · ${viewed} viewed`;
+}
+
+/** The PR pane's first line: `1 commit by 1 step, 2 files.` */
+export function prIntro(pr: PrReview): string {
+  return `${plural(pr.summary.commits, 'commit')} by ${plural(pr.steps.length, 'step')}, ${plural(pr.files.length, 'file')}.`;
 }
 
 /** The strip's sentence parts, e.g. `8 changed symbols in backend and frontend`, `2 need a look`. */

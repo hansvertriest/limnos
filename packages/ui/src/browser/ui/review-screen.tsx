@@ -3,7 +3,7 @@ import type { PrReview, PrSummary, ReviewFile, ReviewHunk, ReviewSymbol } from '
 import { displayNode, displayRun, shortSha } from '../presentation/node-presentation';
 import {
   GROUPINGS, changeGroups, checksView, findingView, noChangesReason, repoFindingView, statusLetter, stepLabel, symbolMark, symbolOrder,
-  plural, symbolWhere,
+  changeListCounts, plural, prCounts, prIntro, symbolWhere,
 } from '../presentation/review-presentation';
 import type { ChangeGroup, FindingView } from '../presentation/review-presentation';
 import type { Route } from '../router/ui-router';
@@ -194,17 +194,6 @@ function PrTabs({ state }: { readonly state: ReviewState }) {
   );
 }
 
-function prCounts(pr: PrSummary): string {
-  if (pr.files === 0) {
-    return 'no changes';
-  }
-  if (pr.counts === undefined) {
-    return `${pr.files} files +${pr.additions} −${pr.deletions}`;
-  }
-  const symbols = pr.counts.symbols.added + pr.counts.symbols.modified + pr.counts.symbols.removed;
-  return `${symbols} symbols${pr.counts.needsLook > 0 ? ` · ${pr.counts.needsLook} ⚠` : ''}`;
-}
-
 function PrBody({ state }: { readonly state: ReviewState }) {
   const repo = state.selection.repo;
   const summary = state.list?.prs.find(pr => pr.repo === repo);
@@ -285,7 +274,7 @@ function ChangeList({ state, pr, groups }: { readonly state: ReviewState; readon
           ))}
         </div>
       </div>
-      <div class="rvc fnt">{pr.files.length} files · {viewed} viewed · +{pr.summary.additions} −{pr.summary.deletions} · {pr.summary.base} ← <span class="mono">{pr.summary.headBranch}</span></div>
+      <div class="rvc fnt">{changeListCounts(pr.files.length, viewed)} · +{pr.summary.additions} −{pr.summary.deletions} · {pr.summary.base} ← <span class="mono">{pr.summary.headBranch}</span></div>
       {groups.map(group => (
         <div key={group.key}>
           {group.title !== '' && (
@@ -358,7 +347,7 @@ function Overview({ state, pr }: { readonly state: ReviewState; readonly pr: PrR
     <div class="dc">
       <div class="dpath">{pr.summary.repo}: {pr.summary.base} ← {pr.summary.headBranch}</div>
       <p class="mut" style={{ fontSize: '12px' }}>
-        {pr.summary.commits} commits by {pr.steps.length} steps, {pr.files.length} files. Pick a file or symbol on the left; a file's dot goes away once you mark it viewed.
+        {prIntro(pr)} Pick a file or symbol on the left; a file's dot goes away once you mark it viewed.
       </p>
       <div class="tsh" style={{ padding: '8px 0' }}><span>Commits</span><span>made by</span></div>
       {pr.commits.map(commit => (
