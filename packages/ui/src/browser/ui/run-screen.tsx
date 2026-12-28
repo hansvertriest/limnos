@@ -61,7 +61,7 @@ export function RunScreen({ runId, node, tab }: { readonly runId: string; readon
   return (
     <>
       {!online && <OfflineBanner onRetry={() => runView.reload()} />}
-      <div class={online ? 'rvw' : 'off-dim'} style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
+      <div class={online ? 'rvw' : 'off-dim'} style={{ flex: 'none' }}>
         <RunHeader state={state} />
         <Timeline state={state} />
         <div class="rv"><Detail state={state} /></div>
