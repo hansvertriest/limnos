@@ -1,14 +1,14 @@
 /**
  * @mechanic review-buddy
- * @responsibility Run the Review Buddy of one PR (run + PR id): its conversation and agreed fix list, one agent turn at a time, with every change streamed to whoever listens.
- * @hides A Facade over buddy sessions, the agent, the read-only code checkouts, the run's pipeline and the log store. Hides loading a session once and keeping it, the greeting turn, building each prompt (the PR digest and the run's pipeline digest on a session's first turn, then what the message is about (a dyffle comment it names), the user's dyffle comments whenever they changed, the fix list and what the user decided in the UI since the last turn), the fix tools (propose, log, finish, show a file's diff, a step's transcript) and their rules, what the agent may read besides the checkout (the run's pipeline snapshot, inputs and outputs), finishing a review the same way from the button and from the agent, the read-only checkout of the PR head (at a stable path, so a session resumes after a restart), keeping each PR's session and log under its stable key while following its id (a repo's first PR is `<repo>` until its slice branch exists, then `<repo>:<n>`), one turn at a time per PR, stopping a turn, saving after every change, and the buddy's wording (BuddyPrompts).
- * @interface view, start, send, stop, decide, finish, updateFix, removeFix, fixesMarkdown, runFixes (every started subject's list of a run: a section per step in run order, then per PR), subscribe (run id, PR id, …) → buddy view | a result, or undefined for an unknown run or PR; commentsSaved(run, key) after dyffle's page saved the PR's comments; idle(run, pr) waits for the running turn; close().
- * @dependsOn ui-api-contract, buddy-agent, buddy-log-store, review-fix-list, buddy-pipeline-context, subject-sources
+ * @responsibility Run the Review Buddy of one review subject (run + a PR or a step): its conversation and agreed fix list, one agent turn at a time, with every change streamed to whoever listens.
+ * @hides A Facade over buddy sessions, the agent, the subject sources, the run's pipeline and the log store. Hides loading a session once and keeping it, the greeting turn, building each prompt (the subject's digest from its source's facts and the run's pipeline digest on a session's first turn, then what the message is about, the subject's comments whenever they changed, the fix list and what the user decided in the UI since the last turn), the fix tools (propose, log, finish, show a file's diff, a step's transcript, read an output) and their rules, finishing a review the same way from the button and from the agent, keeping each subject's session and log under its subject key while following a PR's id (a repo's first PR is `<repo>` until its slice branch exists, then `<repo>:<n>`), one turn at a time per subject, stopping a turn, saving after every change, and the buddy's wording (BuddyPrompts, with a PR digest and a step digest).
+ * @interface view, start, send, stop, decide, finish, updateFix, removeFix, fixesMarkdown, subscribe (run id, review subject, …) → buddy view | a result, or undefined for an unknown run or subject; runFixes(run) → every started subject's list of the run, a section per subject; commentsChanged(run, subject) after a subject's comments were saved; idle(run, subject) waits for the running turn; close().
+ * @dependsOn ui-api-contract, buddy-agent, buddy-log-store, review-fix-list, buddy-pipeline-context, subject-sources, review-subject
  * @rejected The buddy offering or starting a rerun: a rerun costs money and is the user's call in the UI, after the review.
  * @invariant Only agreed fixes are in the list: a proposal becomes a fix by the user's Log fix, or by log_fix after the user agreed in words.
  */
-import { subjectKey } from '../../contract/ui-api-contract.js';
-import type { BuddyContext, BuddyView, FixDraft, FixPatch, FixesMarkdown, ReviewFix, RunFixes, RunFixesStep, SubjectRef, SuggestedPipeline } from '../../contract/ui-api-contract.js';
+import { parseSubjectKey, subjectKey } from '../../contract/ui-api-contract.js';
+import type { BuddyContext, BuddyView, FixDraft, FixPatch, FixesMarkdown, ReviewFix, RunFixes, RunFixesStep, SuggestedPipeline } from '../../contract/ui-api-contract.js';
 import type { BuddyAgent, BuddyToolset } from './buddy-agent.js';
 import type { BuddyLogStore } from './buddy-log-store.js';
 import { BuddyPrompts } from './buddy-prompts.js';
@@ -20,9 +20,9 @@ import { FixListMarkdown, FixRejected } from './fix-list.js';
 import type { FixStepLocator } from './fix-list.js';
 import type { RunPipeline } from './run-pipeline.js';
 import { SubjectSources } from './subject-sources.js';
-import type { BuddyPrSource, SubjectSource } from './subject-sources.js';
+import type { BuddyPrSource, BuddyStepSource, SubjectSource } from './subject-sources.js';
 
-export type { BuddyComments, BuddyPipelineFixes, BuddyPipelines, BuddyPr, BuddyPrSource } from './subject-sources.js';
+export type { BuddyComments, BuddyPipelineFixes, BuddyPipelines, BuddyPr, BuddyPrSource, BuddyStepSource } from './subject-sources.js';
 
 export type SendResult =
   | { readonly kind: 'accepted'; readonly view: BuddyView }
@@ -45,15 +45,20 @@ export class ReviewBuddy {
   private readonly subjects: SubjectSources;
   private closed = false;
 
-  /** `source`: the PRs and the run's pipeline; `checkouts`: where a PR's buddy reads its head. */
+  /**
+   * `source`: the PRs and the run's pipeline; `checkouts`: where a PR's buddy reads its head;
+   * `steps`: a step's review data, without which a step has no buddy. Every method takes a subject
+   * by its key (review-subject): a PR's id or key as before, `~steps/<path>` for a step.
+   */
   constructor(
     private readonly source: BuddyPrSource,
     private readonly agent: BuddyAgent,
     private readonly store: BuddyLogStore,
     checkouts: CodeCheckouts,
     private readonly clock: () => Date = () => new Date(),
+    steps?: BuddyStepSource,
   ) {
-    this.subjects = new SubjectSources({ pr: source, checkouts });
+    this.subjects = new SubjectSources({ pr: source, checkouts, ...steps !== undefined ? { steps } : {} });
   }
 
   public async view(runId: string, subject: string): Promise<BuddyView | undefined> {
@@ -325,7 +330,7 @@ export class ReviewBuddy {
   }
 
   private sourceOf(runId: string, subject: string): Promise<SubjectSource | undefined> {
-    const ref = subjectOf(subject);
+    const ref = parseSubjectKey(subject);
     return ref === undefined ? Promise.resolve(undefined) : this.subjects.sourceFor(runId, ref);
   }
 
@@ -506,11 +511,6 @@ function checkedDraft(draft: FixDraft): FixDraft {
     throw new FixRejected('a proposal needs both the problem and the fix');
   }
   return draft;
-}
-
-/** A PR by its id or key (commit 1: PR subjects only). */
-function subjectOf(subject: string): SubjectRef | undefined {
-  return subject === '' ? undefined : { kind: 'pr', pr: subject };
 }
 
 function sessionKey(runId: string, key: string): string {

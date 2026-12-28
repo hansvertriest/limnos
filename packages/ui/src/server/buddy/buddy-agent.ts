@@ -1,11 +1,11 @@
 /**
  * @mechanic buddy-agent
  * @responsibility Run one turn of the Review Buddy as an Agent SDK session: read-only code tools, the fix tools, and the reply streamed as text deltas.
- * @hides An Adapter over the SDK's `query()`. Hides the session options (the system prompt as given, no machine settings, only Read, Grep and Glob, kept inside the checkout and the run's read-only pipeline, inputs and outputs by a PreToolUse hook that resolves symlinks, plus the in-process `review` MCP server, nobody to approve so everything else is denied, partial messages on), mapping stream events to text deltas and tool calls, resuming the session by id and falling back to a fresh session with a recap when it can't be resumed, aborting, and the zod schemas of the fix tools.
- * @interface run(turn, sink, signal) → { ok, sessionId?, error? }; the turn carries the prompts, the checkout to work in, the session to resume and the toolset that handles the fix tools.
+ * @hides An Adapter over the SDK's `query()`. Hides the session options (the system prompt as given, no machine settings, only Read, Grep and Glob, kept inside the turn's working folder and read roots by a PreToolUse hook that resolves symlinks, plus the in-process `review` MCP server, nobody to approve so everything else is denied, partial messages on), mapping stream events to text deltas and tool calls, resuming the session by id and falling back to a fresh session with a recap when it can't be resumed, aborting, and the zod schemas of the fix tools.
+ * @interface run(turn, sink, signal) → { ok, sessionId?, error? }; the turn carries the prompts, the working folder and read roots its subject source gave, the session to resume and the toolset that handles the fix tools.
  * @dependsOn ui-api-contract
  * @rejected A long-lived streaming-input session per review: it dies with the server, while resume-by-id survives a restart and a turn is one request.
- * @invariant The buddy never writes: its only built-in tools are Read, Grep and Glob, they never read outside the PR checkout and the run's pipeline snapshot, inputs and outputs, and the fix tools change the fix list, never code.
+ * @invariant The buddy never writes: its only built-in tools are Read, Grep and Glob, they never read outside the turn's working folder and read roots (a PR's checkout, or a step's output folder, plus the run's pipeline snapshot, inputs and outputs), and the fix tools change the fix list, never code, outputs or the pipeline.
  */
 import { createSdkMcpServer, query as sdkQuery, tool } from '@anthropic-ai/claude-agent-sdk';
 import type { HookCallback, Options, SDKMessage } from '@anthropic-ai/claude-agent-sdk';
@@ -26,13 +26,13 @@ export interface BuddyToolset {
 export interface BuddyTurn {
   readonly systemPrompt: string;
   readonly prompt: string;
-  /** The read-only checkout of the PR head the agent works in. */
+  /** The folder the agent works in, read only, as the subject source gave it: a PR's head checkout, a step's output folder. */
   readonly cwd: string;
-  /** What else it may read, read-only: the run's pipeline snapshot, its input copies and its nodes' output folders (folders or files, absolute). */
+  /** What else it may read, read only, as the subject source gave it: the run's pipeline snapshot, its input copies and its nodes' output folders, and for a step its context files and the run's repos (folders or files, absolute). */
   readonly readRoots?: readonly string[];
   /** The session to resume; none on the first turn. */
   readonly sessionId?: string;
-  /** Put before the prompt when `sessionId` can't be resumed: the PR and the conversation so far. */
+  /** Put before the prompt when `sessionId` can't be resumed: the subject and the conversation so far. */
   readonly recap: string;
   readonly tools: BuddyToolset;
 }
