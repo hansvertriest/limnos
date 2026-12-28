@@ -2,13 +2,18 @@
  * @mechanic review-presentation
  * @responsibility Decide how a run's PR review is shown: the change list's groups, finding and check wording, the summary strip, the runs list badge.
  * @hides Grouping a PR's files and symbols by file, by the step that made them or by dyffle module; which findings make a symbol need a look; the words and tone of every finding and checks state; the fingerprint a viewed mark is tied to.
- * @interface Pure functions over ui-api-contract review shapes: changeGroups, findingView, repoFindingView, checksView, reviewSummary, reviewBadge, fileFingerprint, …
+ * @interface Pure functions over ui-api-contract review shapes: changeGroups, findingView, repoFindingView, checksView, reviewSummary, reviewBadge, fileFingerprint, plural, …
  * @dependsOn ui-api-contract
  * @rejected Deciding this inside the review components: the summary strip, the runs list and the review screen word the same counts, and only pure functions are tested without a browser.
  */
 import type {
   PrReview, PrSummary, ReviewChecks, ReviewFile, ReviewFinding, ReviewRepoFinding, ReviewSymbol, ReviewSymbolRef, RunReview,
 } from '../../contract/ui-api-contract';
+
+/** `1 fix`, `2 fixes`, `0 files`: a count with its noun in the right number (`many` defaults to `one` + s). */
+export function plural(count: number, one: string, many = `${one}s`): string {
+  return `${count} ${count === 1 ? one : many}`;
+}
 
 /** How the change list is grouped: by file (the default), by the step that made a change, or by dyffle module (the map). */
 export type Grouping = 'file' | 'step' | 'map';
@@ -344,8 +349,4 @@ export function noChangesReason(summary: PrSummary): string {
   return summary.commits === 0
     ? `This run changed no code in ${summary.repo}: no step committed to it (a step with git: commit: none, or one that changed nothing).`
     : `The run's ${plural(summary.commits, 'commit')} in ${summary.repo} add up to no change against ${summary.base}.`;
-}
-
-function plural(count: number, word: string): string {
-  return `${count} ${word}${count === 1 ? '' : 's'}`;
 }

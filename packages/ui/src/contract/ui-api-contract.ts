@@ -73,6 +73,8 @@ export const routes = {
   buddyProposal: (runId: string, repo: string, id: string) => `${routes.buddy(runId, repo)}/proposals/${encodeURIComponent(id)}`,
   buddyFix: (runId: string, repo: string, id: string) => `${routes.buddy(runId, repo)}/fixes/${encodeURIComponent(id)}`,
   buddyFixesMd: (runId: string, repo: string) => `${routes.buddy(runId, repo)}/fixes.md`,
+  /** Every PR's fix list of a run, for Rerun with fixes. */
+  runFixes: (runId: string) => `${routes.run(runId)}/fixes`,
   speech: () => `${API_PREFIX}/speech`,
   speechTranscribe: () => `${API_PREFIX}/speech/transcribe`,
   speechSpeak: () => `${API_PREFIX}/speech/speak`,
@@ -504,6 +506,25 @@ export interface BuddyView {
 export interface FixesMarkdown {
   readonly markdown: string;
   readonly file?: string;
+}
+
+/** One PR's part of {@link RunFixes}. */
+export interface RunFixesRepo {
+  readonly repo: string;
+  readonly fixes: readonly ReviewFix[];
+  /** The review of this PR is finished. */
+  readonly done: boolean;
+  /** The buddy of this PR has a conversation at all. */
+  readonly started: boolean;
+}
+
+/**
+ * `GET runs/:id/fixes`: the fix lists of every PR of a run, as one markdown with a section per repo
+ * (what Rerun with fixes gets as extra context), the path of that file, and each repo's list.
+ */
+export interface RunFixes extends FixesMarkdown {
+  readonly runId: string;
+  readonly repos: readonly RunFixesRepo[];
 }
 
 /** `POST …/buddy/messages`. */

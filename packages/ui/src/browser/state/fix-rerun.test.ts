@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { FixesMarkdown, NodeView, RerunBody, RerunPreview, StartedRun } from '../../contract/ui-api-contract';
+import type { NodeView, RunFixes, RerunBody, RerunPreview, StartedRun } from '../../contract/ui-api-contract';
 import { FixNoteHandoff, FixRerun, defaultPoint, pointChoices, rerunGate } from './fix-rerun';
 import type { FixRerunGateway } from './fix-rerun';
 import { PREVIEW_DELAY_MS, initialDraft, rerunCommandLine } from './rerun-form';
@@ -22,7 +22,15 @@ const NODES = [
 
 const step = (path: string) => ({ path, label: path });
 
-const MARKDOWN: FixesMarkdown = { markdown: '# Fixes: backend (run r1)\n\n## Must fix\n', file: '/p/.limnos/reviews/r1/backend/fixes.md' };
+const MARKDOWN: RunFixes = {
+  runId: 'r1',
+  markdown: '# Fixes: run r1\n\n## Repo backend\n',
+  file: '/p/.limnos/reviews/r1/run-fixes.md',
+  repos: [
+    { repo: 'backend', fixes: [reviewFix('f1', { steps: [step('build/02-api/implement')] })], done: true, started: true },
+    { repo: 'frontend', fixes: [reviewFix('f1', { steps: [step('build/01-entity/implement')] })], done: false, started: true },
+  ],
+};
 
 class FakeGateway implements FixRerunGateway {
   public readonly asked: RerunBody[] = [];
@@ -41,7 +49,7 @@ class FakeGateway implements FixRerunGateway {
     return Promise.resolve({ runId: 'r2' });
   }
 
-  public getFixesMarkdown(): Promise<FixesMarkdown> {
+  public getRunFixes(): Promise<RunFixes> {
     return Promise.resolve(MARKDOWN);
   }
 }
@@ -115,6 +123,19 @@ describe('fix-rerun panel', () => {
     expect(gateway.launched).toEqual([{ from: 'build:01', mode: 'patch', snapshot: true, contextTexts: [MARKDOWN.markdown.trim()] }]);
   });
 
+  it('takes every PR\'s fixes: the point is the earliest step of all of them, and it says which reviews are unfinished', async () => {
+    const panel = new FixRerun(new FakeGateway(), 'r1', 'backend', 'build:02', undefined, all => defaultPoint(NODES, all, 'succeeded'));
+    await panel.load();
+    expect(panel.allFixes).toHaveLength(2);
+    expect(panel.suggested).toBe('build:01');
+    expect(panel.point.value).toBe('build:01');
+    expect(panel.unfinished.map(r => r.repo)).toEqual(['frontend']);
+    const picked = new FixRerun(new FakeGateway(), 'r1', 'backend', 'build:02', undefined, all => defaultPoint(NODES, all, 'succeeded'));
+    picked.setPoint('report');
+    await picked.load();
+    expect(picked.point.value).toBe('report');
+  });
+
   it('carries a point and note chosen before the mode, and follows later changes', async () => {
     const gateway = new FakeGateway();
     const panel = new FixRerun(gateway, 'r1', 'backend', 'build:01');
@@ -133,9 +154,9 @@ describe('fix-rerun panel', () => {
   it('shows the command line with the fixes.md file while unedited, the text once edited', async () => {
     const panel = new FixRerun(new FakeGateway(), 'r1', 'backend', 'build:01');
     await panel.load();
-    expect(panel.commandLine).toBe('r1 --from build:01 [--patch] --snapshot --context-file /p/.limnos/reviews/r1/backend/fixes.md');
+    expect(panel.commandLine).toBe('r1 --from build:01 [--patch] --snapshot --context-file /p/.limnos/reviews/r1/run-fixes.md');
     panel.chooseMode('patch');
-    expect(panel.commandLine).toBe('r1 --from build:01 --patch --snapshot --context-file /p/.limnos/reviews/r1/backend/fixes.md');
+    expect(panel.commandLine).toBe('r1 --from build:01 --patch --snapshot --context-file /p/.limnos/reviews/r1/run-fixes.md');
     panel.setNote('Round once');
     expect(panel.commandLine).toBe('r1 --from build:01 --patch --snapshot --context-text "Round once"');
     panel.dispose();
@@ -154,7 +175,7 @@ describe('fix-rerun panel', () => {
 
   it('keeps Launch off when the fix list could not be loaded', async () => {
     const gateway = new FakeGateway();
-    gateway.getFixesMarkdown = () => Promise.reject(new Error('gone'));
+    gateway.getRunFixes = () => Promise.reject(new Error('gone'));
     const panel = new FixRerun(gateway, 'r1', 'backend', 'build:01');
     await panel.load();
     expect(panel.fixes.value).toEqual({ kind: 'error', message: 'gone' });

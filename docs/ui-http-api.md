@@ -69,6 +69,7 @@ All under `/api`.
 | `PATCH /runs/:id/review/:repo/buddy/fixes/:fid` | `FixPatch` | `200 BuddyView`; `400` when the result isn't a valid fix |
 | `DELETE /runs/:id/review/:repo/buddy/fixes/:fid` | | `200 BuddyView`; `404` for an unknown fix |
 | `GET /runs/:id/review/:repo/buddy/fixes.md` | | `200 FixesMarkdown` `{ markdown, file? }`: the fix list as `fixes.md` renders it, and that file's absolute path. The Rerun with fixes panel puts it in as extra context. |
+| `GET /runs/:id/fixes` | | `200 RunFixes` `{ runId, markdown, file?, repos }`: every PR's fix list of the run in one markdown, a `## Repo <name>` section per repo with fixes and a line naming the reviews not finished yet; `file` is `.limnos/reviews/<run>/run-fixes.md`, written on each call; `repos` is each repo's `{ repo, fixes, done, started }`. What Rerun with fixes carries |
 | `GET /speech` | | `SpeechStatus`: `{ transcribe, speak }`, each true when its service is configured and answers (see [Speech](#speech)) |
 | `POST /speech/transcribe` | the recording (`content-type: audio/wav`, `audio/webm`, `audio/ogg`, `audio/mpeg` or `audio/mp4`) | `200 { text }` (`''` when nothing was heard); `415` another type, `400` empty, `413` over 25 MB, `503` no Whisper, `502` Whisper failed |
 | `POST /speech/speak` | `{ text }` (at most 4000 characters) | `200` the audio bytes (`content-type` from the TTS server, usually `audio/mpeg`); `400` bad or empty text, `503` no TTS, `502` it failed |

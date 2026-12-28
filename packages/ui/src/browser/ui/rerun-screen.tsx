@@ -127,8 +127,8 @@ function Form({ runId, from, mode, fixes, view, pipeline }: RerunProps & { reado
 }
 
 /**
- * Opened from a review's Rerun with fixes: the note starts as that PR's fix list, the one edited in
- * the panel when it was, else the review's `fixes.md`.
+ * Opened from a review's Rerun with fixes: the note starts as the run's fix list (every PR's), the
+ * one edited in the panel when it was, else the server's `run-fixes.md`.
  */
 function useFixListNote(form: RerunForm, runId: string, repo: string | undefined): void {
   useEffect(() => {
@@ -141,7 +141,7 @@ function useFixListNote(form: RerunForm, runId: string, repo: string | undefined
       return;
     }
     let live = true;
-    api.getFixesMarkdown(runId, repo).then(fixes => {
+    api.getRunFixes(runId).then(fixes => {
       if (live && form.draft.value.note === '') {
         form.set('note', fixes.markdown);
       }

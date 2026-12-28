@@ -187,29 +187,30 @@ load and when the window comes back.
 
 ### Rerun with fixes
 
-The review's way back into the pipeline: a rerun of the whole run with the PR's fix list as extra
+The review's way back into the pipeline: a rerun of the whole run with every PR's fix list as extra
 context. The buddy never offers or starts one; it is offered only after the whole fix list has been
 shown. `state/fix-rerun.ts` holds the rules; the panel is `ui/fix-rerun-panel.tsx`.
 
 - **The button** (review head, **Rerun with N fixes**), by `rerunGate`: disabled while the run is
   still running (or its status isn't known yet); before the review is done it opens the buddy's
   **Fixes** tab with **Finish review** instead of the rerun; done with no fixes it is disabled; done
-  with at least one fix it opens the panel.
-- **From.** The default point is the earliest node, in run order, that made code a fix points at
-  (`fix.steps`), as the point it reruns from (`build/02-api/implement` → `build:02`); when the run
+  with at least one fix (counted over every PR of the run) it opens the panel.
+- **From.** The default point is the earliest node, in run order, that made code a fix of any PR
+  points at (`fix.steps`), as the point it reruns from (`build/02-api/implement` → `build:02`); when the run
   failed its failed node counts too. A picker offers every step and slice; a changed point says
   which point was suggested.
 - **Mode.** Reforge and Patch side by side, each with one line, and **neither preselected**: nothing
   previews and Launch stays off until one is picked.
-- **Extra context.** The review's `fixes.md` (`GET …/buddy/fixes.md`), editable. A review is one
-  PR; when the run has other repos the panel says the rerun is of the whole run.
+- **Extra context.** Every PR's fix list in one markdown, a section per repo (`GET /runs/:id/fixes`,
+  the file `run-fixes.md`), editable. With more than one repo the panel says how many fixes each PR
+  brings, and it warns about the PRs whose review isn't finished (their fixes so far are in).
 - **Preview and command line.** Once a mode is picked the panel is a front for the Reforge / Patch
   form's `RerunForm`: the same `planRerun` preview (r17), validation and launch, and the same
-  preview component. The command line uses `--context-file <path of fixes.md>` while the note is
+  preview component. The command line uses `--context-file <path of run-fixes.md>` while the note is
   unedited, the text once edited.
 - **The full form.** **Open the full Reforge / Patch form** goes to
-  `#/run/<id>/rerun?from=&mode=&fixes=<repo>`, which starts its note as the fix list (the edited one,
-  handed over in memory by `fixNotes`, else `fixes.md`).
+  `#/run/<id>/rerun?from=&mode=&fixes=<repo>`, which starts its note as the run's fix list (the edited one,
+  handed over in memory by `fixNotes`, else `run-fixes.md`).
 - **Launch** starts the rerun and opens the new run.
 
 ### Cancel

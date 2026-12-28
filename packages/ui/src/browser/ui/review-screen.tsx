@@ -3,7 +3,7 @@ import type { PrReview, PrSummary, ReviewFile, ReviewHunk, ReviewSymbol } from '
 import { displayNode, displayRun, shortSha } from '../presentation/node-presentation';
 import {
   GROUPINGS, changeGroups, checksView, findingView, noChangesReason, repoFindingView, statusLetter, stepLabel, symbolMark, symbolOrder,
-  symbolWhere,
+  plural, symbolWhere,
 } from '../presentation/review-presentation';
 import type { ChangeGroup, FindingView } from '../presentation/review-presentation';
 import type { Route } from '../router/ui-router';
@@ -121,7 +121,25 @@ function RerunWithFixes({ runId }: { readonly runId: string }) {
   const fixes = buddy.fixes.value;
   const done = buddy.done.value;
   const repo = buddy.state.value?.repo;
-  const gate = rerunGate({ status: runView.state.value?.run.status, done, fixes: fixes.length });
+  // The rerun carries every PR's fixes: once this review is done, count them all.
+  const [runCount, setRunCount] = useState<number | null>(null);
+  useEffect(() => {
+    setRunCount(null);
+    if (!done) {
+      return;
+    }
+    let live = true;
+    api.getRunFixes(runId).then(all => {
+      if (live) {
+        setRunCount(all.repos.reduce((sum, r) => sum + r.fixes.length, 0));
+      }
+    }, () => undefined);
+    return () => {
+      live = false;
+    };
+  }, [runId, repo, done, fixes.length]);
+  const count = runCount ?? fixes.length;
+  const gate = rerunGate({ status: runView.state.value?.run.status, done, fixes: count });
   const close = useCallback(() => setOpen(false), []);
   useEffect(() => {
     if (gate !== 'ready') {
@@ -131,7 +149,7 @@ function RerunWithFixes({ runId }: { readonly runId: string }) {
   const title = {
     running: 'The run is still running: rerun once it has ended.',
     unfinished: 'Finish the review first: this shows the whole fix list.',
-    empty: 'The review is done without fixes: nothing to rerun with.',
+    empty: 'No PR of this run has fixes: nothing to rerun with.',
     ready: 'Reforge or Patch with the fix list as extra context.',
   }[gate];
   const press = (): void => {
@@ -150,9 +168,9 @@ function RerunWithFixes({ runId }: { readonly runId: string }) {
         title={title}
         onClick={press}
       >
-        Rerun with {fixes.length === 0 ? 'fixes' : `${fixes.length} ${fixes.length === 1 ? 'fix' : 'fixes'}`}{gate === 'ready' ? ' ▸' : ''}
+        Rerun with {count === 0 ? 'fixes' : plural(count, 'fix', 'fixes')}{gate === 'ready' ? ' ▸' : ''}
       </button>
-      {open && repo !== undefined && <FixRerunPanel runId={runId} repo={repo} fixes={fixes} onClose={close} />}
+      {open && repo !== undefined && <FixRerunPanel runId={runId} repo={repo} onClose={close} />}
     </>
   );
 }

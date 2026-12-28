@@ -1,21 +1,20 @@
 import { useEffect, useMemo } from 'preact/hooks';
 import type { RerunMode } from '../../contract/ui-api-contract';
-import { api, fixNotes, review, router, runView } from '../services';
+import { plural } from '../presentation/review-presentation';
+import { api, buddy, fixNotes, router, runView } from '../services';
 import { FixRerun, MODE_HINTS, defaultPoint, pointChoices } from '../state/fix-rerun';
-import type { ReviewFix } from '../../contract/ui-api-contract';
 import { FieldError } from './new-run-screen';
 import { Hammer, Ticked } from './glyph';
 import { Preview } from './rerun-screen';
 
 /**
  * Rerun with fixes: after the review, a rerun of the whole run from the earliest step a fix points
- * at, with the PR's fix list as extra context. Reforge and Patch are an equal choice; nothing
+ * at, with every PR's fix list as extra context (a section per repo). Reforge and Patch are an equal choice; nothing
  * previews or launches until one is picked.
  */
-export function FixRerunPanel({ runId, repo, fixes, onClose }: {
+export function FixRerunPanel({ runId, repo, onClose }: {
   readonly runId: string;
   readonly repo: string;
-  readonly fixes: readonly ReviewFix[];
   readonly onClose: () => void;
 }) {
   const view = runView.state.value;
@@ -23,7 +22,7 @@ export function FixRerunPanel({ runId, repo, fixes, onClose }: {
   const status = view?.run.status;
   const choices = pointChoices(nodes);
   const panel = useMemo(
-    () => new FixRerun(api, runId, repo, defaultPoint(nodes, fixes, status) ?? choices[0]?.point ?? ''),
+    () => new FixRerun(api, runId, repo, defaultPoint(nodes, buddy.fixes.value, status) ?? choices[0]?.point ?? '', undefined, all => defaultPoint(runView.state.value?.nodes ?? [], all, runView.state.value?.run.status)),
     [runId, repo],
   );
   useEffect(() => {
@@ -48,9 +47,12 @@ export function FixRerunPanel({ runId, repo, fixes, onClose }: {
   const shown = preview?.kind === 'ready' ? preview.preview : preview?.kind === 'loading' ? preview.last : undefined;
   const errors = form?.errors.value;
   const load = panel.fixes.value;
-  const suggested = defaultPoint(nodes, fixes, status);
-  const otherRepos = (review.state.value?.list?.prs ?? []).map(pr => pr.repo).filter(name => name !== repo);
-  const count = `${fixes.length} ${fixes.length === 1 ? 'fix' : 'fixes'}`;
+  const suggested = panel.suggested;
+  const fixes = panel.allFixes;
+  const repos = load.kind === 'ready' ? load.fixes.repos : [];
+  const withFixes = repos.filter(r => r.fixes.length > 0);
+  const unfinished = panel.unfinished;
+  const count = load.kind === 'ready' ? plural(fixes.length, 'fix', 'fixes') : 'fixes';
 
   const launch = async (): Promise<void> => {
     const newRun = await panel.launch();
@@ -80,9 +82,18 @@ export function FixRerunPanel({ runId, repo, fixes, onClose }: {
           <button class="sec" onClick={onClose}>✕</button>
         </div>
         <div class="frb">
-          {otherRepos.length > 0 && (
-            <div class="strip rvsum">
-              <span>These are the fixes of <b>{repo}</b>. The rerun is of the whole run, so the steps from the point also run again for {otherRepos.join(', ')}.</span>
+          {repos.length > 1 && (
+            <div class="strip rvsum" data-fix-repos>
+              <span>
+                The rerun is of the whole run, so it carries the fixes of every PR:{' '}
+                {withFixes.length === 0 ? 'none yet' : withFixes.map((r, i) => <span key={r.repo}>{i > 0 ? ', ' : ''}<b>{r.repo}</b> {plural(r.fixes.length, 'fix', 'fixes')}</span>)}.
+              </span>
+            </div>
+          )}
+          {unfinished.length > 0 && (
+            <div class="strip w" data-unfinished>
+              <span>⚠</span>
+              <span>Not finished: the review of {unfinished.map((r, i) => <span key={r.repo}>{i > 0 ? ', ' : ''}<b>{r.repo}</b></span>)}. Its fixes so far are in; finish it first to add the rest.</span>
             </div>
           )}
           <div class="fld">
@@ -93,9 +104,9 @@ export function FixRerunPanel({ runId, repo, fixes, onClose }: {
               </select>
               <div class="fnt" style={{ fontSize: '11.5px', marginTop: '4px' }}>
                 {suggested === undefined
-                  ? 'No fix knows the step that made its code: pick the point.'
+                  ? load.kind === 'loading' ? 'Loading the fix lists…' : 'No fix knows the step that made its code: pick the point.'
                   : point === suggested
-                    ? status === 'failed' ? 'The earliest of the failed step and the steps the fixes point at.' : 'The earliest step a fix points at.'
+                    ? status === 'failed' ? 'The earliest of the failed step and the steps the fixes point at, across all PRs.' : 'The earliest step a fix points at, across all PRs.'
                     : `Changed by you. The suggested point is ${suggested}; fixes in steps before the point are not made again.`}
               </div>
               {errors !== undefined && <FieldError errors={errors} field="from" />}
@@ -112,7 +123,7 @@ export function FixRerunPanel({ runId, repo, fixes, onClose }: {
             </div>
           </div>
           <div class="fld">
-            <div class="l">Extra context<small>the fix list · editable</small></div>
+            <div class="l">Extra context<small>every PR's fix list · editable</small></div>
             <div>
               {load.kind === 'error' && <div class="strip e"><span>✗</span><span>Couldn't load the fix list: {load.message}</span><span class="sp" /><button class="sec" onClick={() => void panel.load()}>Retry</button></div>}
               <textarea
@@ -123,7 +134,7 @@ export function FixRerunPanel({ runId, repo, fixes, onClose }: {
                 onInput={e => panel.setNote((e.target as HTMLTextAreaElement).value)}
               />
               <div class="fnt" style={{ fontSize: '11px', marginTop: '4px' }}>
-                {panel.noteEdited ? 'Edited: the rerun gets this text.' : <>The review's <span class="mono">fixes.md</span>, as the rerun's extra context.</>}
+                {panel.noteEdited ? 'Edited: the rerun gets this text.' : <>The run's <span class="mono">run-fixes.md</span> (a section per repo), as the rerun's extra context.</>}
               </div>
               {errors !== undefined && <FieldError errors={errors} field="extraContext" />}
             </div>

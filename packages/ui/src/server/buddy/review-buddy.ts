@@ -2,12 +2,12 @@
  * @mechanic review-buddy
  * @responsibility Run the Review Buddy of one PR (run + repo): its conversation and agreed fix list, one agent turn at a time, with every change streamed to whoever listens.
  * @hides A Facade over buddy sessions, the agent, the read-only code checkouts and the log store. Hides loading a session once and keeping it, the greeting turn, building each prompt (the PR digest on a session's first turn, then the user's selection, the fix list and what the user decided in the UI since the last turn), the fix tools (propose, log, finish, show a file's diff) and their rules, finishing a review the same way from the button and from the agent, the read-only checkout of the PR head, one turn at a time per PR, stopping a turn, saving after every change, and the buddy's wording (BuddyPrompts).
- * @interface view, start, send, stop, decide, finish, updateFix, removeFix, fixesMarkdown, subscribe (run id, repo, …) → buddy view | a result, or undefined for an unknown run or repo; idle(run, repo) waits for the running turn; close().
+ * @interface view, start, send, stop, decide, finish, updateFix, removeFix, fixesMarkdown, runFixes (every PR's list of a run), subscribe (run id, repo, …) → buddy view | a result, or undefined for an unknown run or repo; idle(run, repo) waits for the running turn; close().
  * @dependsOn ui-api-contract, buddy-agent, buddy-log-store, review-fix-list
  * @rejected The buddy offering or starting a rerun: a rerun costs money and is the user's call in the UI, after the review.
  * @invariant Only agreed fixes are in the list: a proposal becomes a fix by the user's Log fix, or by log_fix after the user agreed in words.
  */
-import type { BuddyContext, BuddyView, FixDraft, FixPatch, FixesMarkdown, PrReview, ReviewFix } from '../../contract/ui-api-contract.js';
+import type { BuddyContext, BuddyView, FixDraft, FixPatch, FixesMarkdown, PrReview, ReviewFix, RunFixes } from '../../contract/ui-api-contract.js';
 import type { BuddyAgent, BuddyToolset } from './buddy-agent.js';
 import type { BuddyLogStore } from './buddy-log-store.js';
 import { BUDDY_SYSTEM_PROMPT, BuddyPrompts } from './buddy-prompts.js';
@@ -21,6 +21,8 @@ export interface BuddyPrSource {
   review(runId: string, repo: string): Promise<PrReview | undefined>;
   /** The source repo of a run's repo; undefined for an unknown run or repo. */
   repoDir(runId: string, repo: string): Promise<string | undefined>;
+  /** The repos of a run, in its order; undefined for an unknown run. */
+  repos(runId: string): Promise<readonly string[] | undefined>;
 }
 
 export type SendResult =
@@ -145,6 +147,24 @@ export class ReviewBuddy {
     const view = session.view();
     const file = this.store.fixesFile?.(runId, repo);
     return { markdown: this.markdown.render({ runId, repo, fixes: view.fixes, done: view.done }), ...file !== undefined ? { file } : {} };
+  }
+
+  /** Every PR's fix list of a run, in one markdown (written to `run-fixes.md`): what Rerun with fixes gets. */
+  public async runFixes(runId: string): Promise<RunFixes | undefined> {
+    const names = await this.source.repos(runId);
+    if (names === undefined) {
+      return undefined;
+    }
+    const repos = [];
+    for (const repo of names) {
+      const session = await this.session(runId, repo);
+      if (session !== undefined) {
+        repos.push({ repo, fixes: session.fixes, done: session.done, started: session.hasStarted });
+      }
+    }
+    const markdown = this.markdown.renderRun({ runId, repos });
+    const file = await this.store.saveRunFixes?.(runId, markdown);
+    return { runId, markdown, repos, ...file !== undefined ? { file } : {} };
   }
 
   /** Follows a PR's buddy; undefined for an unknown run or repo. */

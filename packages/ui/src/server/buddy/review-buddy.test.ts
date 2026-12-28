@@ -26,8 +26,9 @@ class Checkouts implements CodeCheckouts {
 
 function source(review: PrReview = prReview()): BuddyPrSource {
   return {
-    review: (runId, repo) => Promise.resolve(runId === 'r' && repo === 'backend' ? review : undefined),
-    repoDir: (runId, repo) => Promise.resolve(runId === 'r' && repo === 'backend' ? '/src/backend' : undefined),
+    review: (runId, repo) => Promise.resolve(runId === 'r' && (repo === 'backend' || repo === 'frontend') ? review : undefined),
+    repoDir: (runId, repo) => Promise.resolve(runId === 'r' && (repo === 'backend' || repo === 'frontend') ? `/src/${repo}` : undefined),
+    repos: runId => Promise.resolve(runId === 'r' ? ['backend', 'frontend'] : undefined),
   };
 }
 
@@ -208,6 +209,25 @@ describe('ReviewBuddy', () => {
     await buddy.send('r', 'backend', 'wait', undefined);
     await buddy.idle('r', 'backend');
     expect(agent.turns[1]?.prompt).toContain('The user pressed Finish review');
+  });
+
+  it('gathers every PR\'s fix list of the run, a section per repo, and says which reviews are not finished', async () => {
+    const { buddy } = setup(proposing, proposing);
+    await buddy.send('r', 'backend', 'Anything?', undefined);
+    await buddy.idle('r', 'backend');
+    await buddy.decide('r', 'backend', 'p1', 'log');
+    await buddy.finish('r', 'backend');
+    await buddy.send('r', 'frontend', 'Anything?', undefined);
+    await buddy.idle('r', 'frontend');
+    await buddy.decide('r', 'frontend', 'p1', 'log');
+    const all = await buddy.runFixes('r');
+    expect(all?.repos.map(r => [r.repo, r.fixes.length, r.done, r.started])).toEqual([['backend', 1, true, true], ['frontend', 1, false, true]]);
+    expect(all?.markdown).toContain('# Fixes: run r');
+    expect(all?.markdown).toContain('2 fixes from the review of 2 repos.');
+    expect(all?.markdown).toContain('Not finished yet: the review of frontend.');
+    expect(all?.markdown).toContain('## Repo backend\n\n### Must fix\n\n#### 1. `src/orders/orders.service.ts` · `OrdersService.create`');
+    expect(all?.markdown).toContain('## Repo frontend');
+    expect(await buddy.runFixes('nope')).toBeUndefined();
   });
 
   it('edits and removes fixes, finding the steps again when the location moves, and tells the agent', async () => {

@@ -2,7 +2,7 @@
  * @mechanic review-fix-list
  * @responsibility Own a PR's fix list: add, edit and remove fixes, tie each fix to the steps that made its code, and render the list as `fixes.md`.
  * @hides Fix ids (`f1`, `f2`, … never reused), trimming and checking a draft, finding the steps from the PR review (the symbol's steps, else the hunk around the line, else the file's), clearing location fields, and the markdown wording and order (musts first, then nice to haves, numbered as in the list).
- * @interface FixList.add(draft) / update(id, patch) / remove(id) → the new list; FixListMarkdown.render(list) → markdown.
+ * @interface FixList.add(draft) / update(id, patch) / remove(id) → the new list; FixListMarkdown.render(list) → markdown; renderRun(the run's lists) → one markdown, a section per repo.
  * @dependsOn ui-api-contract
  * @rejected The agent naming the step itself: the review data already says which node made each line, and an agent can misread it.
  */
@@ -105,15 +105,42 @@ export class FixListMarkdown {
       lines.push('No fixes were logged.', '');
       return lines.join('\n');
     }
-    const numbered = input.fixes.map((fix, index) => ({ fix, number: index + 1 }));
+    lines.push(...this.groups(input.fixes, '##'));
+    return lines.join('\n');
+  }
+
+  /** Every PR's list of a run in one file, a section per repo with fixes; says which reviews aren't finished. */
+  public renderRun(input: { readonly runId: string; readonly repos: readonly { readonly repo: string; readonly fixes: readonly ReviewFix[]; readonly done: boolean }[] }): string {
+    const withFixes = input.repos.filter(r => r.fixes.length > 0);
+    const total = withFixes.reduce((sum, r) => sum + r.fixes.length, 0);
+    const lines = [`# Fixes: run ${input.runId}`, ''];
+    if (total === 0) {
+      lines.push('No fixes were logged.', '');
+      return lines.join('\n');
+    }
+    lines.push(`${count(total, 'fix', 'fixes')} from the review of ${count(withFixes.length, 'repo', 'repos')}. Make each fix in the code of its repo.`, '');
+    const unfinished = input.repos.filter(r => !r.done).map(r => r.repo);
+    if (unfinished.length > 0) {
+      lines.push(`Not finished yet: the review of ${unfinished.join(', ')}.`, '');
+    }
+    for (const { repo, fixes } of withFixes) {
+      lines.push(`## Repo ${repo}`, '', ...this.groups(fixes, '###'));
+    }
+    return lines.join('\n');
+  }
+
+  /** Musts first, then nice to haves, numbered as in the list. */
+  private groups(fixes: readonly ReviewFix[], heading: string): string[] {
+    const lines: string[] = [];
+    const numbered = fixes.map((fix, index) => ({ fix, number: index + 1 }));
     for (const [priority, title] of [['must', 'Must fix'], ['nice', 'Nice to have']] as const) {
       const group = numbered.filter(item => item.fix.priority === priority);
       if (group.length === 0) {
         continue;
       }
-      lines.push(`## ${title}`, '');
+      lines.push(`${heading} ${title}`, '');
       for (const { fix, number } of group) {
-        lines.push(`### ${number}. ${where(fix)}`, '');
+        lines.push(`${heading}# ${number}. ${where(fix)}`, '');
         lines.push(`- Problem: ${oneLine(fix.problem)}`);
         lines.push(`- Fix: ${oneLine(fix.fix)}`);
         if (fix.steps.length > 0) {
@@ -122,8 +149,12 @@ export class FixListMarkdown {
         lines.push('');
       }
     }
-    return lines.join('\n');
+    return lines;
   }
+}
+
+function count(n: number, one: string, many: string): string {
+  return `${n} ${n === 1 ? one : many}`;
 }
 
 /** `file:line` · `symbol`, or as much of it as is known. */

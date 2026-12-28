@@ -1,8 +1,8 @@
 /**
  * @mechanic fix-rerun
  * @responsibility Own the Rerun with fixes panel of a PR review: say when it may open, pick the default point from the fixes, take the fix list as editable extra context, require an explicit mode, and launch through the rerun form.
- * @hides A controller over one rerun-form. Hides the gate (the run has ended, the review is done, at least one fix), the default point (the earliest node any fix points at, or a failed node when the run failed, in run order, as the point it reruns from), the point choices, loading the review's `fixes.md` into the note, holding the point and note until a mode is chosen (no preview before that), the command line (`--context-file <fixes.md>` while the note is unedited) and handing an edited note to the full form.
- * @interface rerunGate({status, done, fixes}) → gate; defaultPoint(nodes, fixes, status); pointChoices(nodes); new FixRerun(gateway, runId, repo, point) → load(), setPoint, setNote, chooseMode, launch() → new run id; its `point`, `mode`, `note`, `fixes`, `form`, `canLaunch` and `commandLine`; FixNoteHandoff.
+ * @hides A controller over one rerun-form. Hides the gate (the run has ended, the review is done, at least one fix), the default point (the earliest node any fix points at, or a failed node when the run failed, in run order, as the point it reruns from), the point choices, loading every PR's fix list of the run (`run-fixes.md`, a section per repo) into the note, the PRs whose review isn't finished, holding the point and note until a mode is chosen (no preview before that), the command line (`--context-file <run-fixes.md>` while the note is unedited) and handing an edited note to the full form.
+ * @interface rerunGate({status, done, fixes}) → gate; defaultPoint(nodes, fixes, status); pointChoices(nodes); new FixRerun(gateway, runId, repo, point, debouncer?, suggest?) → load(), setPoint, setNote, chooseMode, launch() → new run id; its `point`, `mode`, `note`, `fixes`, `allFixes`, `unfinished`, `suggested`, `form`, `canLaunch` and `commandLine`; FixNoteHandoff.
  * @dependsOn rerun-form, ui-api-client, ui-api-contract
  * @rejected A second rerun path for fixes: the panel is a front for rerun-form, so preview, launch and validation stay one implementation.
  * @rejected A preselected mode: Reforge and Patch are an equal choice the user makes each time.
@@ -10,7 +10,7 @@
  */
 import { computed, signal } from '@preact/signals';
 import type { ReadonlySignal, Signal } from '@preact/signals';
-import type { FixesMarkdown, NodeView, ReviewFix, RerunMode, RunStatus } from '../../contract/ui-api-contract';
+import type { NodeView, ReviewFix, RerunMode, RunFixes, RunFixesRepo, RunStatus } from '../../contract/ui-api-contract';
 import { RerunForm, initialDraft, pointOf, rerunCommandLine } from './rerun-form';
 import type { Debouncer, RerunGateway } from './rerun-form';
 
@@ -69,15 +69,15 @@ export const MODE_HINTS: Readonly<Record<RerunMode, string>> = {
   patch: 'Each step from the point changes its earlier result: it starts from the code it made and applies the fixes.',
 };
 
-/** The server calls the panel makes: the rerun form's, and the fix list as markdown. */
+/** The server calls the panel makes: the rerun form's, and every PR's fix list of the run. */
 export interface FixRerunGateway extends RerunGateway {
-  getFixesMarkdown(runId: string, repo: string): Promise<FixesMarkdown>;
+  getRunFixes(runId: string): Promise<RunFixes>;
 }
 
 /** What the panel knows of the fix list's markdown. */
 export type FixesLoad =
   | { readonly kind: 'loading' }
-  | { readonly kind: 'ready'; readonly fixes: FixesMarkdown }
+  | { readonly kind: 'ready'; readonly fixes: RunFixes }
   | { readonly kind: 'error'; readonly message: string };
 
 /**
@@ -107,6 +107,7 @@ export class FixRerun {
   private readonly noteState = signal('');
   private readonly fixesState = signal<FixesLoad>({ kind: 'loading' });
   private readonly formState = signal<RerunForm | null>(null);
+  private pointPicked = false;
   private readonly canLaunchState = computed(() => {
     const form = this.formState.value;
     return form !== null && this.fixesState.value.kind === 'ready' && form.canLaunch;
@@ -118,6 +119,8 @@ export class FixRerun {
     public readonly repo: string,
     point: string,
     private readonly debouncer?: Debouncer,
+    /** The default point for a set of fixes (see {@link defaultPoint}); applied to all PRs' fixes once they load. */
+    private readonly suggest?: (fixes: readonly ReviewFix[]) => string | undefined,
   ) {
     this.pointState = signal(point);
   }
@@ -137,6 +140,23 @@ export class FixRerun {
 
   public get fixes(): ReadonlySignal<FixesLoad> {
     return this.fixesState;
+  }
+
+  /** Every PR's logged fixes, once loaded. */
+  public get allFixes(): readonly ReviewFix[] {
+    const load = this.fixesState.value;
+    return load.kind === 'ready' ? load.fixes.repos.flatMap(r => r.fixes) : [];
+  }
+
+  /** The PRs whose review isn't finished, once loaded: their list may still grow. */
+  public get unfinished(): readonly RunFixesRepo[] {
+    const load = this.fixesState.value;
+    return load.kind === 'ready' ? load.fixes.repos.filter(r => !r.done) : [];
+  }
+
+  /** The point suggested for all PRs' fixes; undefined before they load or when no fix knows its step. */
+  public get suggested(): string | undefined {
+    return this.suggest?.(this.allFixes);
   }
 
   /** The rerun form, once a mode is chosen: its preview, errors and launching state. */
@@ -164,19 +184,28 @@ export class FixRerun {
     return form === null ? line.replace(` --from ${draft.from}`, ` --from ${draft.from} [--patch]`) : line;
   }
 
-  /** Loads the review's `fixes.md` as the note. */
+  /** Loads every PR's fix list as the note, and moves the point to the earliest step of all of them (unless picked). */
   public async load(): Promise<void> {
     this.fixesState.value = { kind: 'loading' };
     try {
-      const fixes = await this.gateway.getFixesMarkdown(this.runId, this.repo);
+      const fixes = await this.gateway.getRunFixes(this.runId);
       this.fixesState.value = { kind: 'ready', fixes };
       this.setNote(fixes.markdown);
+      const suggested = this.suggested;
+      if (!this.pointPicked && suggested !== undefined) {
+        this.move(suggested);
+      }
     } catch (error) {
       this.fixesState.value = { kind: 'error', message: error instanceof Error ? error.message : String(error) };
     }
   }
 
   public setPoint(point: string): void {
+    this.pointPicked = true;
+    this.move(point);
+  }
+
+  private move(point: string): void {
     this.pointState.value = point;
     this.formState.value?.set('from', point);
   }

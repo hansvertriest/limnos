@@ -9,37 +9,7 @@
 import { signal } from '@preact/signals';
 import type { ReadonlySignal } from '@preact/signals';
 import { RERUN_FILES_FIELD, RERUN_REQUEST_FIELD, routes } from '../../contract/ui-api-contract';
-import type {
-  ApiError,
-  BuddyContext,
-  BuddyFrame,
-  BuddyView,
-  CancelBody,
-  CancelResult,
-  ExtraContextItem,
-  FixPatch,
-  FixesMarkdown,
-  LogStream,
-  NodeContextEntry,
-  NodeLog,
-  NodeOutput,
-  PipelineEntry,
-  PrReview,
-  RerunBody,
-  RerunPreview,
-  RunListFrame,
-  RunPipeline,
-  RunReview,
-  RunStreamFrame,
-  RunSummary,
-  RunView,
-  SpeechStatus,
-  StartRunBody,
-  StartedRun,
-  TranscriptionResult,
-  TranscriptEntry,
-  ValidationError,
-} from '../../contract/ui-api-contract';
+import type { ApiError, BuddyContext, BuddyFrame, BuddyView, CancelBody, CancelResult, ExtraContextItem, FixesMarkdown, FixPatch, LogStream, NodeContextEntry, NodeLog, NodeOutput, PipelineEntry, PrReview, RerunBody, RerunPreview, RunFixes, RunListFrame, RunPipeline, RunReview, RunStreamFrame, RunSummary, RunView, SpeechStatus, StartedRun, StartRunBody, TranscriptEntry, TranscriptionResult, ValidationError } from '../../contract/ui-api-contract';
 
 /** A call the server answered with a non-2xx status, or that never reached it (`status` 0). */
 export class ApiFailure extends Error {
@@ -198,6 +168,11 @@ export class UiApiClient {
   /** The fix list as the markdown a rerun gets as extra context, and the path of its `fixes.md`. */
   public getFixesMarkdown(runId: string, repo: string): Promise<FixesMarkdown> {
     return this.json('GET', routes.buddyFixesMd(runId, repo));
+  }
+
+  /** Every PR's fix list of a run, as one markdown: what Rerun with fixes gets. */
+  public getRunFixes(runId: string): Promise<RunFixes> {
+    return this.json('GET', routes.runFixes(runId));
   }
 
   /** Follows a PR's buddy: a snapshot, then every change; a reconnect starts with a fresh snapshot. */
