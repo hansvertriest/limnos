@@ -169,8 +169,8 @@ export class UiApiClient {
   }
 
   /** Sends a message; the reply arrives on {@link streamBuddy}. */
-  public sendBuddy(runId: string, repo: string, text: string, context?: BuddyContext): Promise<BuddyView> {
-    return this.json('POST', routes.buddyMessages(runId, repo), { text, ...context !== undefined ? { context } : {} });
+  public sendBuddy(runId: string, repo: string, text: string, context?: BuddyContext, voice = false): Promise<BuddyView> {
+    return this.json('POST', routes.buddyMessages(runId, repo), { text, ...context !== undefined ? { context } : {}, ...voice ? { voice: true } : {} });
   }
 
   public stopBuddy(runId: string, repo: string): Promise<BuddyView> {

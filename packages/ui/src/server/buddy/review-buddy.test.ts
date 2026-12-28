@@ -92,6 +92,10 @@ describe('ReviewBuddy', () => {
     expect(turn?.recap).toContain('- You: Hi.');
     expect((await buddy.view('r', 'backend'))?.entries.map(e => e.kind)).toEqual(['buddy', 'user', 'buddy']);
     expect(await buddy.send('r', 'backend', '  ', undefined)).toEqual({ kind: 'empty' });
+    expect((await buddy.view('r', 'backend'))?.entries.find(e => e.kind === 'user')).not.toHaveProperty('voice');
+    await buddy.send('r', 'backend', 'said out loud', undefined, true);
+    expect((await buddy.view('r', 'backend'))?.entries.filter(e => e.kind === 'user').at(-1)).toMatchObject({ text: 'said out loud', voice: true });
+    await buddy.idle('r', 'backend');
   });
 
   it('shows a proposal as a card between the text around it; Log fix makes it a fix with its step, and the agent hears it', async () => {

@@ -96,8 +96,8 @@ export class BuddySession {
     this.notes.unshift(...notes);
   }
 
-  public addUser(text: string, context: BuddyContext | undefined): BuddyEntry {
-    const entry: BuddyEntry = { kind: 'user', id: this.entryId(), at: this.now(), text, ...context !== undefined ? { context } : {} };
+  public addUser(text: string, context: BuddyContext | undefined, voice = false): BuddyEntry {
+    const entry: BuddyEntry = { kind: 'user', id: this.entryId(), at: this.now(), text, ...context !== undefined ? { context } : {}, ...voice ? { voice: true } : {} };
     this.push(entry);
     if (this.done) {
       this.doneAt = undefined;

@@ -90,6 +90,7 @@ function Entry({ entry, state }: { readonly entry: BuddyEntry; readonly state: B
     case 'user':
       return (
         <div class="bdm u">
+          {entry.voice === true && <span class="bdv" title="Said by voice">🎙 </span>}
           {entry.text}
           {aboutText(entry.context) !== null && <div class="kd bdab">about {aboutText(entry.context)}</div>}
         </div>

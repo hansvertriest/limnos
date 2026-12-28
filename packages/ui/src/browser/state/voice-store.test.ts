@@ -1,0 +1,244 @@
+import { signal } from '@preact/signals';
+import { describe, expect, it } from 'vitest';
+import type { BuddyEntry, BuddyView, SpeechStatus } from '../../contract/ui-api-contract';
+import type { Utterance } from '../voice/reply-narration';
+import type { Capture, ListenerEvents, ListenerState } from '../voice/voice-listener';
+import type { BuddyState } from './buddy-state';
+import { buddyView } from './review-fixtures.test-support';
+import { LOGGED, VoiceStore } from './voice-store';
+import type { ConversationListener, ConversationPlayback, ModePreference, VoiceBuddy } from './voice-store';
+import type { VoiceMode } from './voice-state';
+
+function buddyState(view: Partial<BuddyView> = {}, repo = 'backend'): BuddyState {
+  return { runId: 'r', repo, view: buddyView({ repo, ...view }), connected: true, open: true, tab: 'chat', compose: '', finding: null, failure: null };
+}
+
+const proposal = (state: 'pending' | 'logged'): BuddyEntry => ({
+  kind: 'proposal', id: 'p1', at: '2026-12-28T10:00:00Z', state, draft: { problem: 'Rounds twice', fix: 'Round once', priority: 'must' },
+});
+
+class FakeBuddy implements VoiceBuddy {
+  public readonly state = signal<BuddyState | null>(buddyState());
+  public readonly sent: { text: string; voice: boolean }[] = [];
+  public readonly decided: { proposal: string; decision: 'log' | 'decline' }[] = [];
+
+  public send(text: string, options: { readonly voice: true }): Promise<boolean> {
+    this.sent.push({ text, voice: options.voice });
+    return Promise.resolve(true);
+  }
+
+  public decide(proposalId: string, decision: 'log' | 'decline'): Promise<void> {
+    this.decided.push({ proposal: proposalId, decision });
+    const current = this.state.value;
+    if (current?.view !== null && current !== null) {
+      const entries = current.view.entries.map(e => (e.kind === 'proposal' && e.id === proposalId ? { ...e, state: decision === 'log' ? 'logged' as const : 'declined' as const } : e));
+      this.state.value = { ...current, view: { ...current.view, entries } };
+    }
+    return Promise.resolve();
+  }
+}
+
+class FakeListener implements ConversationListener {
+  public readonly state = signal<ListenerState>('off');
+  public readonly level = signal(0);
+  public readonly calls: string[] = [];
+  public capture: Capture | undefined;
+
+  constructor(public readonly events: ListenerEvents) {}
+
+  public start(capture: Capture): Promise<void> {
+    this.calls.push(`start:${capture}`);
+    this.capture = capture;
+    this.state.value = 'idle';
+    return Promise.resolve();
+  }
+
+  public stop(): void {
+    this.calls.push('stop');
+    this.state.value = 'off';
+  }
+
+  public setCapture(capture: Capture): void {
+    this.capture = capture;
+  }
+
+  public pause(): void {
+    this.calls.push('pause');
+  }
+
+  public resume(): void {
+    this.calls.push('resume');
+  }
+
+  public begin(): void {
+    this.calls.push('begin');
+    this.state.value = 'hearing';
+  }
+
+  public end(cancel = false): void {
+    this.calls.push(cancel ? 'cancel' : 'end');
+    this.state.value = 'idle';
+  }
+}
+
+class FakePlayback implements ConversationPlayback {
+  public readonly current = signal<Utterance | null>(null);
+  public readonly playing = signal(false);
+  public readonly said: Utterance[] = [];
+  public stops = 0;
+
+  public enqueue(utterances: readonly Utterance[]): void {
+    this.said.push(...utterances);
+  }
+
+  public stop(): void {
+    this.stops += 1;
+  }
+
+  public unlock(): void {
+    // Nothing to unlock in a test.
+  }
+}
+
+function setup(speech: SpeechStatus = { transcribe: true, speak: true }, mode: VoiceMode = 'push-to-talk') {
+  const buddy = new FakeBuddy();
+  const playback = new FakePlayback();
+  let listener: FakeListener | undefined;
+  const preference: ModePreference = { read: () => mode, write: () => undefined };
+  const voice = new VoiceStore({
+    buddy,
+    api: { speechStatus: () => Promise.resolve(speech) },
+    listener: events => {
+      listener = new FakeListener(events);
+      return listener;
+    },
+    playback,
+    preference,
+  });
+  if (listener === undefined) {
+    throw new Error('no listener');
+  }
+  return { voice, buddy, playback, listener };
+}
+
+const flush = () => new Promise(resolve => setTimeout(resolve, 0));
+
+async function on(world: ReturnType<typeof setup>): Promise<void> {
+  await world.voice.check();
+  await world.voice.start();
+  expect(world.voice.state.value.session).toBe('on');
+}
+
+describe('voice-store push to talk', () => {
+  it('a hold before the session is on opens the mic, records, and the release sends the words via buddy.send', async () => {
+    const world = setup();
+    await world.voice.check();
+    world.voice.press();
+    await flush();
+    expect(world.voice.state.value.session).toBe('on');
+    expect(world.listener.calls).toEqual(['start:held', 'begin']);
+    expect(world.voice.phase.value).toBe('hearing');
+    world.voice.release();
+    expect(world.listener.calls.at(-1)).toBe('end');
+    world.listener.events.utterance('Is this safe?');
+    await flush();
+    expect(world.buddy.sent).toEqual([{ text: 'Is this safe?', voice: true }]);
+  });
+
+  it('does nothing without speech to text', async () => {
+    const world = setup({ transcribe: false, speak: false });
+    await world.voice.check();
+    world.voice.press();
+    await flush();
+    expect(world.listener.calls).toEqual([]);
+    expect(world.voice.phase.value).toBe('unavailable');
+  });
+
+  it('holds back the sentences that arrive while held, and reads them on release', async () => {
+    const world = setup();
+    await on(world);
+    world.voice.press();
+    world.buddy.state.value = buddyState({ entries: [{ kind: 'buddy', id: 'e1', at: 'x', text: 'First point. Second point.' }] });
+    expect(world.playback.said).toEqual([]);
+    world.voice.release();
+    expect(world.playback.said.map(u => u.text)).toEqual(['First point.', 'Second point.']);
+  });
+
+  it('a press stops the reading', async () => {
+    const world = setup();
+    await on(world);
+    const before = world.playback.stops;
+    world.voice.press();
+    expect(world.playback.stops).toBe(before + 1);
+  });
+});
+
+describe('voice-store fix cards', () => {
+  it('"log it" answers the pending card with decide, and says Logged', async () => {
+    const world = setup();
+    world.buddy.state.value = buddyState({ entries: [proposal('pending')] });
+    await on(world);
+    world.listener.events.utterance('Yes, log it.');
+    await flush();
+    expect(world.buddy.decided).toEqual([{ proposal: 'p1', decision: 'log' }]);
+    expect(world.buddy.sent).toEqual([]);
+    expect(world.playback.said).toEqual([{ entryId: 'p1', text: LOGGED }]);
+  });
+
+  it('"no change" declines it, silently; words without a card go to the buddy', async () => {
+    const world = setup();
+    world.buddy.state.value = buddyState({ entries: [proposal('pending')] });
+    await on(world);
+    world.listener.events.utterance('no change');
+    await flush();
+    expect(world.buddy.decided).toEqual([{ proposal: 'p1', decision: 'decline' }]);
+    expect(world.playback.said).toEqual([]);
+    world.listener.events.utterance('log it');
+    await flush();
+    expect(world.buddy.sent).toEqual([{ text: 'log it', voice: true }]);
+  });
+
+  it('does not say Logged when replies are text only', async () => {
+    const world = setup({ transcribe: true, speak: false });
+    world.buddy.state.value = buddyState({ entries: [proposal('pending')] });
+    await on(world);
+    world.listener.events.utterance('log it');
+    await flush();
+    expect(world.buddy.decided).toHaveLength(1);
+    expect(world.playback.said).toEqual([]);
+  });
+});
+
+describe('voice-store session', () => {
+  it('a PR change stops the session', async () => {
+    const world = setup();
+    await on(world);
+    world.buddy.state.value = buddyState({}, 'frontend');
+    expect(world.voice.state.value.session).toBe('off');
+    expect(world.listener.calls.at(-1)).toBe('stop');
+  });
+
+  it('closing the review (no buddy) stops it too', async () => {
+    const world = setup();
+    await on(world);
+    world.buddy.state.value = null;
+    expect(world.voice.state.value.session).toBe('off');
+  });
+
+  it('a refused mic blocks the session and silences the reading', async () => {
+    const world = setup();
+    await on(world);
+    world.listener.events.blocked('Microphone blocked');
+    expect(world.voice.state.value.session).toBe('blocked');
+    expect(world.voice.phase.value).toBe('blocked');
+  });
+
+  it('hands-free does not listen while a reply is read', async () => {
+    const world = setup({ transcribe: true, speak: true }, 'hands-free');
+    await on(world);
+    expect(world.listener.calls[0]).toBe('start:voice');
+    world.playback.playing.value = true;
+    world.playback.playing.value = false;
+    expect(world.listener.calls.slice(-2)).toEqual(['pause', 'resume']);
+  });
+});

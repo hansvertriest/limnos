@@ -8,7 +8,7 @@ import { buddyView, file } from './review-fixtures.test-support';
 /** A fake server: records calls, lets the test push frames and hold answers back. */
 class FakeBuddyApi implements BuddyApi {
   public readonly starts: string[] = [];
-  public readonly sent: { text: string; context?: BuddyContext }[] = [];
+  public readonly sent: { text: string; context?: BuddyContext; voice?: boolean }[] = [];
   public readonly streams = new Map<string, (frame: BuddyFrame) => void>();
   public readonly unsubscribed: string[] = [];
   public failSend: string | null = null;
@@ -29,11 +29,11 @@ class FakeBuddyApi implements BuddyApi {
     return Promise.resolve(buddyView({ repo }));
   }
 
-  public sendBuddy(_runId: string, repo: string, text: string, context?: BuddyContext): Promise<BuddyView> {
+  public sendBuddy(_runId: string, repo: string, text: string, context?: BuddyContext, voice = false): Promise<BuddyView> {
     if (this.failSend !== null) {
       return Promise.reject(new Error(this.failSend));
     }
-    this.sent.push({ text, ...context !== undefined ? { context } : {} });
+    this.sent.push({ text, ...context !== undefined ? { context } : {}, ...voice ? { voice } : {} });
     return Promise.resolve(buddyView({ repo, status: 'thinking' }));
   }
 
@@ -88,8 +88,9 @@ describe('buddy-store', () => {
     const store = new BuddyStore(api, () => null);
     store.open('r', 'backend');
     expect(await store.send('   ')).toBe(false);
-    expect(await store.send('spoken words')).toBe(true);
-    expect(api.sent).toEqual([{ text: 'spoken words' }]);
+    expect(await store.send('typed words')).toBe(true);
+    expect(await store.send('spoken words', { voice: true })).toBe(true);
+    expect(api.sent).toEqual([{ text: 'typed words' }, { text: 'spoken words', voice: true }]);
   });
 
   it('shows a failed send and keeps what was typed', async () => {

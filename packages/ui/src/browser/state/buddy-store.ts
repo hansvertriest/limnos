@@ -83,15 +83,15 @@ export class BuddyStore {
     this.dispatch({ type: 'ask', finding });
   }
 
-  /** Sends what was typed (or `text`) with the review's selection. The voice conversation sends its transcript here. */
-  public async send(text?: string): Promise<boolean> {
+  /** Sends what was typed (or `text`) with the review's selection. The voice conversation sends its transcript here, with `voice`. */
+  public async send(text?: string, options: { readonly voice?: boolean } = {}): Promise<boolean> {
     const state = this.current.value;
     const message = (text ?? state?.compose ?? '').trim();
     if (state === null || message === '') {
       return false;
     }
     const context = buddyContext(this.review(), state);
-    const sent = await this.call(state.runId, state.repo, () => this.api.sendBuddy(state.runId, state.repo, message, context));
+    const sent = await this.call(state.runId, state.repo, () => this.api.sendBuddy(state.runId, state.repo, message, context, options.voice === true));
     if (sent) {
       this.dispatchFor(state.runId, state.repo, { type: 'sent' });
     }

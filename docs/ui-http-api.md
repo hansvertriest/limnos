@@ -62,7 +62,7 @@ All under `/api`.
 | `GET /runs/:id/review/:repo` | | `PrReview`: the full review of one repo's PR; `404` for a repo the run doesn't have |
 | `GET /runs/:id/review/:repo/buddy` | | `BuddyView`: the PR's Review Buddy conversation and fix list (see [Review Buddy](#review-buddy)) |
 | `POST /runs/:id/review/:repo/buddy/start` | | `200 BuddyView`; starts the greeting turn when the conversation is empty and no turn runs, else does nothing |
-| `POST /runs/:id/review/:repo/buddy/messages` | `{ text, context? }` | `202 BuddyView` with the user's entry; the reply streams on the buddy stream. `409` while a turn runs, `400` for empty text |
+| `POST /runs/:id/review/:repo/buddy/messages` | `{ text, context?, voice? }` | `202 BuddyView` with the user's entry (`voice: true` when it was said, not typed); the reply streams on the buddy stream. `409` while a turn runs, `400` for empty text |
 | `POST /runs/:id/review/:repo/buddy/stop` | | `200 BuddyView` once the running turn (if any) has stopped |
 | `POST /runs/:id/review/:repo/buddy/proposals/:pid` | `{ decision: 'log' \| 'decline' }` | `200 BuddyView`: Log fix or No change on a card; `409` when it is no longer pending |
 | `PATCH /runs/:id/review/:repo/buddy/fixes/:fid` | `FixPatch` | `200 BuddyView`; `400` when the result isn't a valid fix |

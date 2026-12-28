@@ -149,8 +149,36 @@ the `BuddyStore`; the review screen opens it with the PR and it follows
   (send, decide, edit) shown as a dismissable line.
 - **Phone.** Under 640 px the overlay is a bottom sheet over 75 % of the height; the pill sits at the
   bottom.
-- **Voice slot.** `BuddyState.voice` and the header's `data-voice` slot are where voice shows what
-  it does: `off` for now.
+- **Voice.** The header's word follows the voice phase while a voice session is on (its
+  `data-voice` attribute carries the phase); see [Voice](#voice). A message that came in by voice
+  carries `voice: true` and its bubble starts with 🎙.
+
+### Voice
+
+Talk to the Review Buddy instead of typing. `voice` in `services.ts` is the `VoiceStore`
+(`state/voice-store.ts`, mechanic `voice-conversation`); its parts are in `voice/`. The server's
+speech services are optional and set with `limnos ui --whisper-url` (speech to text, a whisper.cpp
+`whisper-server`; or `LIMNOS_WHISPER_URL`) and `--tts-url` (reading aloud, an OpenAI-compatible
+`/v1/audio/speech`; or `LIMNOS_TTS_URL`). The browser asks `GET /api/speech` what is on offer, on
+load and when the window comes back.
+
+- **Modes.** **Push to talk** (the default): hold Space (never while typing in a field) or hold the
+  mic button; the mic records only while held, and letting go sends what was said. **Hands-free**:
+  **Start listening** opens the mic and each pause ends an utterance. The choice is remembered in
+  `localStorage`. The first hold opens the mic itself, so there is no separate "start" step.
+- **What is sent.** An utterance is transcribed (`POST /api/speech/transcribe`) and sent as a
+  message with the review's selection, marked `voice: true` (the 🎙 bubble). When a fix card is
+  pending, "log it" / "yes, log it" logs it and "no change" / "skip" declines it instead; a logged
+  card is confirmed with a short spoken "Logged."
+- **Reading aloud.** With a TTS server the buddy's prose (never code), new fix cards ("Proposed a
+  fix: … Log it, or no change?") and the closing summary are read sentence by sentence, each sentence
+  once (`voice/reply-narration.ts`), and the sentence being read is highlighted. **Stop**, or pressing
+  to talk, silences it at once; sentences that arrive while you hold are read when you let go.
+  Hands-free doesn't listen while it reads (the mic would hear the reply).
+- **Phases** (`voicePhase`): `unavailable` (no speech to text), `off`, `starting`, `blocked` (the mic
+  was refused), `ready` (push to talk) or `listening` (hands-free), `hearing`, `transcribing`,
+  `thinking`, `speaking`. `voiceHint` says why the mic can't be used, or that replies are text only.
+- **Session.** Switching PR, or leaving the review, ends the voice session.
 
 ### Rerun with fixes
 
@@ -191,8 +219,9 @@ like a second Ctrl-C in the CLI.
 |---|---|
 | `api/` | `ui-api-client`: one method per route, SSE with reconnect, the `online` signal, `ApiFailure` (`byField`, `onFields`) |
 | `router/` | `ui-router`: hash codec and the `route` signal |
-| `state/` | `run-view-store` / `RunViewReducer` (snapshot + events → run view state), `review-store` / `ReviewReducer` / `ReviewMarks` (PR reviews, selection, viewed marks), `buddy-store` / `BuddyReducer` (the Review Buddy), `rerun-form`, `fix-rerun` (Rerun with fixes), `new-run-form` |
+| `state/` | `run-view-store` / `RunViewReducer` (snapshot + events → run view state), `review-store` / `ReviewReducer` / `ReviewMarks` (PR reviews, selection, viewed marks), `buddy-store` / `BuddyReducer` (the Review Buddy), `rerun-form`, `fix-rerun` (Rerun with fixes), `voice-store` / `VoiceReducer` (the buddy's voice conversation), `new-run-form` |
 | `presentation/` | `node-presentation`: display status, metal, marks and labels, preview actions included; `review-presentation`: change list groups, finding and checks wording, the summary strip and badge |
+| `voice/` | `voice-listener` (mic → utterances, held or by voice activity, with `speech-gate` and `wav`), `speech-playback` (the TTS queue), `reply-narration` (what is still to be said, and "log it" / "no change"), `talk-control` (Space and the hold button as one press and release) |
 | `ui/` | the screens and their parts (Preact components) |
 
 ## Rules the browser code keeps

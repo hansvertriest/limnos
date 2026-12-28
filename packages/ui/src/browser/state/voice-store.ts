@@ -1,6 +1,6 @@
 /**
  * @mechanic voice-conversation
- * @responsibility Run the Review Buddy's voice conversation for the open PR in either mode, push to talk (the default) or hands-free: send what the user says as a message with the review's selection, answer a fix card when the user says "log it" or "no change", read the buddy's replies and fix cards aloud, and let the user stop the reading.
+ * @responsibility Run the Review Buddy's voice conversation for the open PR in either mode, push to talk (the default) or hands-free: send what the user says as a message with the review's selection, answer a fix card when the user says "log it" or "no change" (and say "Logged" back), read the buddy's replies and fix cards aloud, and let the user stop the reading.
  * @hides The voice session's state machine (push to talk: ready → hearing while held → transcribing → thinking → speaking → ready; hands-free: listening ⇄ hearing → transcribing → thinking → speaking → listening), opening the mic and unlocking audio within the user's tap, a hold that starts the session, pressing to talk stopping the reading, holding back new reading while held, not listening hands-free while a reply is read, asking the server what speech it offers, ending the session when the PR changes, what Stop drops (what is queued and the rest of what is on screen, never the buddy's turn), and the mode preference in localStorage.
  * @interface `check()`, `start()`, `stop()`, `press()`, `release()`, `stopTalking()`, `setMode(mode)`, `dismissFailure()`, `dispose()`; the `state` (voice-state) and `phase` signals.
  * @dependsOn voice-state, voice-listener, speech-playback, reply-narration, buddy-view-store, ui-api-client, ui-api-contract
@@ -22,7 +22,7 @@ import type { VoiceMode, VoicePhase, VoiceState } from './voice-state';
 /** The part of the buddy store voice uses. */
 export interface VoiceBuddy {
   readonly state: ReadonlySignal<BuddyState | null>;
-  send(text: string): Promise<boolean>;
+  send(text: string, options: { readonly voice: true }): Promise<boolean>;
   decide(proposal: string, decision: 'log' | 'decline'): Promise<void>;
 }
 
@@ -268,11 +268,14 @@ export class VoiceStore {
     const decision = proposal !== undefined ? voiceDecision(text) : null;
     if (proposal !== undefined && decision !== null) {
       await this.deps.buddy.decide(proposal.id, decision);
+      if (decision === 'log' && this.current.peek().speech?.speak === true && wasLogged(this.deps.buddy.state.peek(), proposal.id)) {
+        this.say([{ entryId: proposal.id, text: LOGGED }]);
+      }
       return;
     }
     this.dispatch({ type: 'sending', on: true });
     try {
-      await this.deps.buddy.send(text);
+      await this.deps.buddy.send(text, { voice: true });
     } finally {
       this.dispatch({ type: 'sending', on: false });
     }
@@ -289,6 +292,13 @@ export class VoiceStore {
       this.current.value = next;
     }
   }
+}
+
+/** What is said when a fix card was logged by voice. */
+export const LOGGED = 'Logged.';
+
+function wasLogged(buddy: BuddyState | null, proposal: string): boolean {
+  return buddy?.view?.entries.some(entry => entry.kind === 'proposal' && entry.id === proposal && entry.state === 'logged') === true;
 }
 
 function prKey(buddy: BuddyState): string {

@@ -67,7 +67,7 @@ export class ReviewBuddy {
     return session.view();
   }
 
-  public async send(runId: string, repo: string, text: string, context: BuddyContext | undefined): Promise<SendResult | undefined> {
+  public async send(runId: string, repo: string, text: string, context: BuddyContext | undefined, voice = false): Promise<SendResult | undefined> {
     const session = await this.session(runId, repo);
     if (session === undefined) {
       return undefined;
@@ -79,7 +79,7 @@ export class ReviewBuddy {
       return { kind: 'busy' };
     }
     const reopened = session.done;
-    session.addUser(text.trim(), context);
+    session.addUser(text.trim(), context, voice);
     this.begin(session, { kind: 'message', text, context, reopened });
     return { kind: 'accepted', view: session.view() };
   }

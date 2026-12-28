@@ -464,7 +464,8 @@ export interface BuddyContext {
  * `done` closes the review, and the browser shows the whole fix list under it.
  */
 export type BuddyEntry =
-  | { readonly kind: 'user'; readonly id: string; readonly at: string; readonly text: string; readonly context?: BuddyContext }
+  /** `voice`: the user said it (transcribed), rather than typed it. */
+  | { readonly kind: 'user'; readonly id: string; readonly at: string; readonly text: string; readonly context?: BuddyContext; readonly voice?: true }
   | { readonly kind: 'buddy'; readonly id: string; readonly at: string; readonly text: string }
   | {
     readonly kind: 'proposal';
@@ -508,6 +509,8 @@ export interface FixesMarkdown {
 export interface BuddyMessageBody {
   readonly text: string;
   readonly context?: BuddyContext;
+  /** The user said it: the entry is marked as spoken. */
+  readonly voice?: boolean;
 }
 
 /** `POST …/buddy/start`: greets with a summary of the PR, once. */
