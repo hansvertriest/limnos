@@ -1,6 +1,6 @@
 /**
  * @entity buddy-view-state
- * @holds The browser's state of one PR's Review Buddy: the run and repo, the buddy view as the server streams it (entries, fixes, status, done), whether the stream is connected, the overlay (open or collapsed, chat or fixes tab), the message being typed, the finding the user asked about, the last send error, and the voice slot for step 4.
+ * @holds The browser's state of one PR's Review Buddy: the run and repo, the buddy view as the server streams it (entries, fixes, status, done), whether the stream is connected, the overlay (open or collapsed, chat or fixes tab), the message being typed, the finding the user asked about, and the last send error. Voice is its own state (voice-state).
  * @invariant Changed only by buddy-view-store's reducer.
  * @dependsOn ui-api-contract
  */
@@ -8,9 +8,6 @@ import type { BuddyView } from '../../contract/ui-api-contract';
 
 /** What the buddy is doing, as the overlay shows it. `offline`: the stream is down. */
 export type BuddyPhase = 'idle' | 'thinking' | 'streaming' | 'error' | 'offline';
-
-/** Voice, for step 4: `off` until then; `listening` and `speaking` take the slot in the header. */
-export type BuddyVoice = 'off' | 'listening' | 'speaking';
 
 export interface BuddyState {
   readonly runId: string;
@@ -27,5 +24,4 @@ export interface BuddyState {
   readonly finding: string | null;
   /** Why the last send, card decision or fix edit failed. */
   readonly failure: string | null;
-  readonly voice: BuddyVoice;
 }

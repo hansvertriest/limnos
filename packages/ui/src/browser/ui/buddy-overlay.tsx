@@ -1,8 +1,11 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import type { BuddyEntry, FixDraft, FixPriority, ReviewFix } from '../../contract/ui-api-contract';
-import { api, buddy, review } from '../services';
+import { api, buddy, review, talk, voice } from '../services';
 import { aboutText, buddyContext, buddyPhase, declined, fixNumber, isBusy } from '../state/buddy-reducer';
 import type { BuddyState } from '../state/buddy-state';
+import { VOICE_LABEL, voiceHint } from '../state/voice-reducer';
+import type { VoicePhase } from '../state/voice-state';
+import { TALK_BUTTON_ATTRIBUTE } from '../voice/talk-control';
 import { Markdown } from './markdown';
 
 const PHASE_LABEL = { idle: 'ready', thinking: 'thinking…', streaming: 'answering…', error: 'error', offline: 'offline' } as const;
@@ -19,6 +22,8 @@ export function BuddyOverlay() {
   }
   const phase = buddyPhase(state, api.online.value);
   const fixes = state.view?.fixes ?? [];
+  const spoken = voice.phase.value;
+  const voiceOn = voice.state.value.session === 'on';
   if (!state.open) {
     return (
       <button class="bdp" onClick={() => buddy.setOpen(true)} title="Open the Review Buddy">
@@ -31,13 +36,13 @@ export function BuddyOverlay() {
   return (
     <section class="bdo" aria-label="Review Buddy">
       <div class="bdh">
-        <i class={`bdd ${phase}`} />
+        <i class={`bdd ${voiceOn && phase !== 'offline' ? `v-${spoken}` : phase}`} />
         <b>Review Buddy</b>
-        <span class="kd">{PHASE_LABEL[phase]}</span>
-        {/* Step 4: the voice state (listening / speaking) and its controls go here. */}
-        <span class="bdv" data-voice={state.voice} />
+        <span class="kd" data-voice={spoken}>{voiceOn && phase !== 'offline' ? voiceLabel(spoken) : PHASE_LABEL[phase]}</span>
         <span class="sp" />
-        {isBusy(state) && <button class="kd bdx" onClick={() => void buddy.stop()}>Stop</button>}
+        {spoken === 'speaking'
+          ? <button class="kd bdx" onClick={() => voice.stopTalking()} title="Stop reading aloud">Stop</button>
+          : isBusy(state) && <button class="kd bdx" onClick={() => void buddy.stop()} title="Stop the buddy's turn">Stop</button>}
         <button class="bdx" onClick={() => buddy.setOpen(false)} title="Collapse" aria-label="Collapse the buddy">▾</button>
       </div>
       <div class="bdt">
@@ -90,7 +95,7 @@ function Entry({ entry, state }: { readonly entry: BuddyEntry; readonly state: B
         </div>
       );
     case 'buddy':
-      return <div class="bdm b"><Markdown text={entry.text} /></div>;
+      return <BuddyMessage id={entry.id} text={entry.text} />;
     case 'proposal':
       return <ProposalCard entry={entry} state={state} />;
     case 'note':
@@ -105,9 +110,19 @@ function Entry({ entry, state }: { readonly entry: BuddyEntry; readonly state: B
   }
 }
 
+/** A reply; while voice reads it, the bubble is marked and the sentence being said highlighted. */
+function BuddyMessage({ id, text }: { readonly id: string; readonly text: string }) {
+  const bubble = useRef<HTMLDivElement>(null);
+  const speaking = voice.state.value.speaking;
+  const sentence = speaking?.entryId === id ? speaking.text : null;
+  useEffect(() => highlightSentence(bubble.current, sentence), [sentence, text]);
+  return <div ref={bubble} class={`bdm b${sentence !== null ? ' spk' : ''}`}><Markdown text={text} /></div>;
+}
+
 function ProposalCard({ entry, state }: { readonly entry: BuddyEntry & { kind: 'proposal' }; readonly state: BuddyState }) {
+  const announced = voice.state.value.speaking?.entryId === entry.id;
   return (
-    <div class={`bdc ${entry.state}`}>
+    <div class={`bdc ${entry.state}${announced ? ' spk' : ''}`}>
       <div class="bdch"><span class={`bdpr ${entry.draft.priority}`}>{entry.draft.priority}</span><span class="mono">{where(entry.draft)}</span></div>
       <div class="bdcp">{entry.draft.problem}</div>
       <div class="bdcf">→ {entry.draft.fix}</div>
@@ -151,11 +166,144 @@ function Composer({ state }: { readonly state: BuddyState }) {
             }
           }}
         />
-        {/* Step 4: the mic button goes here. */}
         <button class="pri" disabled={busy || state.compose.trim() === ''} onClick={send}>Send</button>
       </div>
+      <VoiceControls />
     </div>
   );
+}
+
+/** The mic (hold to talk, or start/stop hands-free), the level while hearing, the mode, and why voice can't be used. */
+function VoiceControls() {
+  const state = voice.state.value;
+  const phase = voice.phase.value;
+  useEffect(() => {
+    void voice.check();
+    const again = (): void => {
+      if (document.visibilityState === 'visible') {
+        void voice.check();
+      }
+    };
+    document.addEventListener('visibilitychange', again);
+    return () => document.removeEventListener('visibilitychange', again);
+  }, []);
+  if (state.speech === null) {
+    return null;
+  }
+  const hint = voiceHint(state);
+  const unusable = phase === 'unavailable';
+  const handsFree = state.mode === 'hands-free';
+  const on = state.session === 'on' || state.session === 'starting';
+  return (
+    <div class="bdvc">
+      <div class="bdrow">
+        {handsFree
+          ? (
+            <button class={`bdmic${on ? ' on' : ''}`} disabled={unusable} onClick={() => on ? voice.stop() : void voice.start()} title={hint ?? (on ? 'Stop listening' : 'Start listening hands-free')}>
+              <MicGlyph />{on ? 'Stop listening' : 'Start listening'}
+            </button>
+          )
+          : (
+            <button
+              class={`bdmic${state.held ? ' on' : ''}`}
+              disabled={unusable}
+              {...{ [TALK_BUTTON_ATTRIBUTE]: '' }}
+              onPointerDown={event => talk.hold(event)}
+              onPointerUp={() => talk.letGo()}
+              onPointerCancel={() => talk.letGo()}
+              onContextMenu={event => event.preventDefault()}
+              title={hint ?? 'Hold to talk (or hold Space)'}
+            >
+              <MicGlyph />Hold to talk
+            </button>
+          )}
+        {phase === 'hearing' ? <Level level={state.level} /> : <span class={`kd bdvl v-${phase}`}>{on ? voiceLabel(phase) : ''}</span>}
+        <span class="sp" />
+        <div class="segb bdmode" role="group" aria-label="Voice mode">
+          <button class={handsFree ? 'on' : ''} onClick={() => voice.setMode('hands-free')}>Hands-free</button>
+          <button class={handsFree ? '' : 'on'} onClick={() => voice.setMode('push-to-talk')}>Push to talk</button>
+        </div>
+      </div>
+      {phase === 'speaking' && state.speaking !== null && (
+        <div class="bdsay"><span class="kd">Reading:</span> <mark>{state.speaking.text}</mark> <button class="kd" onClick={() => voice.stopTalking()}>Stop</button></div>
+      )}
+      {hint !== null && <div class={`bdvh${unusable || state.session === 'blocked' ? ' bad' : ''}`}>{hint}</div>}
+      {state.failure !== null && state.session !== 'blocked' && (
+        <div class="bdvh bad"><span>{state.failure}</span> <button class="kd" onClick={() => voice.dismissFailure()}>dismiss</button></div>
+      )}
+    </div>
+  );
+}
+
+/** The mic's level as a little waveform. */
+function Level({ level }: { readonly level: number }) {
+  return (
+    <span class="bdlv" aria-label="hearing you">
+      {WAVE.map((shape, index) => <i key={index} style={{ height: `${Math.max(12, Math.round(level * shape * 100))}%` }} />)}
+    </span>
+  );
+}
+
+const WAVE = [0.35, 0.6, 0.9, 1, 0.75, 0.5, 0.8, 1, 0.65, 0.4, 0.55, 0.3];
+
+function MicGlyph() {
+  return (
+    <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true">
+      <rect x="5.5" y="1.5" width="5" height="8.5" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.4" />
+      <path d="M3 7.5a5 5 0 0 0 10 0M8 12.5V15" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
+    </svg>
+  );
+}
+
+function voiceLabel(phase: VoicePhase): string {
+  return phase === 'ready' ? `${VOICE_LABEL.ready} · Space` : VOICE_LABEL[phase];
+}
+
+/** The CSS Custom Highlight the spoken sentence is shown with; browsers without it show the "Reading:" line only. */
+const HIGHLIGHT = 'limnos-speaking';
+
+/** Highlights `sentence` in the bubble's text (whitespace and markdown aside); clears it when null. */
+function highlightSentence(element: HTMLElement | null, sentence: string | null): (() => void) | undefined {
+  const registry = (globalThis.CSS as { highlights?: Map<string, unknown> } | undefined)?.highlights;
+  const HighlightClass = (globalThis as { Highlight?: new (...ranges: Range[]) => unknown }).Highlight;
+  if (registry === undefined || HighlightClass === undefined || element === null || sentence === null) {
+    return undefined;
+  }
+  const nodes: Text[] = [];
+  const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+  for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+    nodes.push(node as Text);
+  }
+  // The text with whitespace runs as one space, and where each of its characters came from.
+  let flat = '';
+  const origin: { node: Text; offset: number }[] = [];
+  for (const node of nodes) {
+    const text = node.data;
+    for (let i = 0; i < text.length; i++) {
+      const char = /\s/.test(text[i] ?? '') ? ' ' : text[i] ?? '';
+      if (char === ' ' && flat.endsWith(' ')) {
+        continue;
+      }
+      flat += char;
+      origin.push({ node, offset: i });
+    }
+  }
+  const at = flat.indexOf(sentence.replace(/\s+/g, ' '));
+  if (at < 0) {
+    return undefined;
+  }
+  const first = origin[at];
+  const last = origin[at + sentence.replace(/\s+/g, ' ').length - 1];
+  if (first === undefined || last === undefined) {
+    return undefined;
+  }
+  const range = document.createRange();
+  range.setStart(first.node, first.offset);
+  range.setEnd(last.node, last.offset + 1);
+  registry.set(HIGHLIGHT, new HighlightClass(range));
+  return () => {
+    registry.delete(HIGHLIGHT);
+  };
 }
 
 function Fixes({ state }: { readonly state: BuddyState }) {

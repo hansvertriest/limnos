@@ -4,7 +4,7 @@
  * @hides A reducer behind a small reactive store (Preact signals). Hides the buddy stream (snapshot, entries, reply deltas, status, fixes), asking the server to greet once per PR, building the context of a message from review-store's selection and the finding asked about, the overlay's open/collapsed state and tab, and turning failed calls into one message the overlay shows.
  * @interface open(runId, repo), close(); send(), stop(), decide(proposal, decision), updateFix(id, patch), removeFix(id); setOpen, setTab, compose(text), ask(finding?); the `state`, `done` and `fixes` signals.
  * @dependsOn ui-api-client, ui-api-contract, buddy-view-state, review-store
- * @rejected Reply text in component state: the review head (fix count, done) and step 4's voice read the same conversation.
+ * @rejected Reply text in component state: the review head (fix count, done) and the voice conversation read the same conversation.
  */
 import { computed, signal } from '@preact/signals';
 import type { ReadonlySignal } from '@preact/signals';
@@ -83,7 +83,7 @@ export class BuddyStore {
     this.dispatch({ type: 'ask', finding });
   }
 
-  /** Sends what was typed (or `text`) with the review's selection. Step 4's voice input sends its transcript here. */
+  /** Sends what was typed (or `text`) with the review's selection. The voice conversation sends its transcript here. */
   public async send(text?: string): Promise<boolean> {
     const state = this.current.value;
     const message = (text ?? state?.compose ?? '').trim();

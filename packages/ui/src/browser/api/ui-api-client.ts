@@ -32,8 +32,10 @@ import type {
   RunStreamFrame,
   RunSummary,
   RunView,
+  SpeechStatus,
   StartRunBody,
   StartedRun,
+  TranscriptionResult,
   TranscriptEntry,
   ValidationError,
 } from '../../contract/ui-api-contract';
@@ -195,6 +197,25 @@ export class UiApiClient {
     });
   }
 
+  /** What voice the server offers: speech to text and reading aloud, each when configured and up. */
+  public speechStatus(): Promise<SpeechStatus> {
+    return this.json('GET', routes.speech());
+  }
+
+  /** What a recording says ('' for nothing heard). */
+  public async transcribe(audio: Blob): Promise<TranscriptionResult> {
+    const response = await this.send(routes.speechTranscribe(), { method: 'POST', headers: { 'content-type': audio.type, accept: 'application/json' }, body: audio });
+    return await response.json() as TranscriptionResult;
+  }
+
+  /** `text` read aloud, as audio; `signal` drops the request (Stop). */
+  public async speak(text: string, signal?: AbortSignal): Promise<Blob> {
+    const response = await this.send(routes.speechSpeak(), {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text }), ...signal !== undefined ? { signal } : {},
+    });
+    return await response.blob();
+  }
+
   public cancel(runId: string, options: CancelBody = {}): Promise<CancelResult> {
     return this.json('POST', routes.cancel(runId), options);
   }
@@ -316,6 +337,25 @@ export class UiApiClient {
       throw new ApiFailure(response.status, error.message);
     }
     return parsed as T;
+  }
+
+  /** A request whose answer isn't JSON when it works; a failure throws an {@link ApiFailure} with the server's message. */
+  private async send(url: string, init: RequestInit): Promise<Response> {
+    let response: Response;
+    try {
+      response = await fetch(url, init);
+    } catch (error) {
+      if (init.signal?.aborted !== true) {
+        this.onlineState.value = false;
+      }
+      throw new ApiFailure(0, `the Limnos server can't be reached (${String(error)})`);
+    }
+    this.onlineState.value = true;
+    if (!response.ok) {
+      const error = await response.json().catch(() => ({ message: response.statusText })) as { message?: string };
+      throw new ApiFailure(response.status, error.message ?? response.statusText);
+    }
+    return response;
   }
 }
 

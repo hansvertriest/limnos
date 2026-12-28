@@ -454,8 +454,31 @@ font-family:var(--sans);font-size:13px;line-height:1.4;color:var(--tx);backgroun
 #lm .bdrow{display:flex;gap:8px;align-items:flex-end}
 #lm .bdi textarea,#lm .bded textarea,#lm .bded input,#lm .bded select{flex:1;width:100%;font:inherit;color:var(--tx);background:var(--pn);border:1px solid var(--ln2);border-radius:6px;padding:6px 8px;resize:none}
 #lm .bded label{display:flex;flex-direction:column;gap:3px;font-size:11px;color:var(--dm);flex:1}
+/* Review Buddy voice: hold to talk (or hands-free), the level while hearing, the sentence being read. */
+#lm .bdd.v-ready,#lm .bdd.v-listening{background:var(--ok)}
+#lm .bdd.v-hearing,#lm .bdd.v-speaking{background:var(--em);animation:lmb 1.1s ease-in-out infinite}
+#lm .bdd.v-transcribing,#lm .bdd.v-thinking,#lm .bdd.v-starting{background:var(--tm);animation:lmh 1.4s ease-in-out infinite}
+#lm .bdd.v-blocked,#lm .bdd.v-unavailable{background:var(--fl)}
+#lm .bdvc{display:flex;flex-direction:column;gap:6px;padding-top:2px}
+#lm .bdvc .bdrow{align-items:center}
+#lm .bdmic{display:inline-flex;gap:7px;align-items:center;padding:7px 14px;border-radius:18px;border:1px solid var(--ln2);background:var(--pn);color:var(--tx);font-size:11.5px;text-transform:uppercase;letter-spacing:.06em;user-select:none;-webkit-user-select:none;touch-action:none;white-space:nowrap}
+#lm .bdmic:hover{border-color:var(--em)}
+#lm .bdmic.on{background:var(--em);border-color:var(--em);color:var(--ink-on-em)}
+#lm .bdmic[disabled]{opacity:.4;cursor:not-allowed;border-color:var(--ln2)}
+#lm .bdvl{font-size:11px}
+#lm .bdlv{display:inline-flex;gap:2px;align-items:center;height:18px;width:60px}
+#lm .bdlv i{flex:1;background:var(--em);border-radius:1px;transition:height .08s linear}
+#lm .bdmode button{padding:3px 8px;font-size:11px}
+#lm .bdsay{font-size:11.5px;line-height:1.4}
+#lm .bdsay mark{background:color-mix(in srgb,var(--em) 22%,transparent);color:var(--tx);border-radius:3px;padding:0 2px}
+#lm .bdvh{font-size:11px;color:var(--dm)}
+#lm .bdvh.bad{color:var(--tx);padding:5px 8px;border-radius:6px;border:1px solid color-mix(in srgb,var(--fl) 45%,transparent);background:color-mix(in srgb,var(--fl) 9%,transparent)}
+#lm .bdm.spk,#lm .bdc.spk{border-color:color-mix(in srgb,var(--em) 55%,transparent)}
+#lm ::highlight(limnos-speaking){background-color:color-mix(in srgb,var(--em) 25%,transparent);color:inherit}
 @media (max-width:640px){
   #lm .bdo{left:0;right:0;bottom:0;width:auto;height:75vh;border-radius:14px 14px 0 0;border-bottom:0}
   #lm .bdp{right:12px;bottom:12px}
   #lm .bdm{max-width:100%}
+  #lm .bdmic{padding:11px 18px;font-size:12.5px}
+  #lm .bdvc .bdrow{flex-wrap:wrap}
 }

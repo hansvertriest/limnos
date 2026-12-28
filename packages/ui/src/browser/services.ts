@@ -1,13 +1,18 @@
 /**
  * The composition root of the browser app: one of each store and service, wired together.
  */
+import { computed } from '@preact/signals';
 import { api } from './api/ui-api-client';
 import { UiRouter } from './router/ui-router';
 import { BuddyStore } from './state/buddy-store';
 import { ReviewMarks } from './state/review-marks';
 import { ReviewStore } from './state/review-store';
 import { RunsListStore, RunViewStore } from './state/run-view-store';
+import { storedModePreference, VoiceStore } from './state/voice-store';
 import { Theme } from './ui/theme';
+import { browserEngines, SpeechPlayback } from './voice/speech-playback';
+import { TalkControl } from './voice/talk-control';
+import { browserMic, VoiceListener } from './voice/voice-listener';
 
 export const router = new UiRouter();
 export const runsList = new RunsListStore(api);
@@ -20,3 +25,16 @@ export const review = new ReviewStore(api, reviewMarks);
 /** The open PR's Review Buddy; it reads the review's selection as the context of each message. */
 export const buddy = new BuddyStore(api, () => review.context.value);
 export { api };
+/** The buddy's voice: push to talk (or hands-free) in, its replies read aloud out. */
+export const voice = new VoiceStore({
+  buddy,
+  api,
+  listener: events => new VoiceListener(events, { mic: browserMic, transcribe: audio => api.transcribe(audio) }),
+  playback: new SpeechPlayback(browserEngines((text, signal) => api.speak(text, signal))),
+  preference: storedModePreference(),
+});
+/** Space and the hold-to-talk button, while a PR's buddy is open in push to talk and speech to text is on. */
+export const talk = new TalkControl(
+  computed(() => buddy.state.value !== null && voice.state.value.mode === 'push-to-talk' && voice.state.value.speech?.transcribe === true),
+  voice,
+);

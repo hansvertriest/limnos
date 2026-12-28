@@ -18,7 +18,7 @@ export type BuddyAction =
 /** Folds stream frames and overlay actions into buddy-view-state (a Reducer: state in, new state out). */
 export class BuddyReducer {
   public initial(runId: string, repo: string, open = true): BuddyState {
-    return { runId, repo, view: null, connected: false, open, tab: 'chat', compose: '', finding: null, failure: null, voice: 'off' };
+    return { runId, repo, view: null, connected: false, open, tab: 'chat', compose: '', finding: null, failure: null };
   }
 
   public reduce(state: BuddyState, action: BuddyAction): BuddyState {
