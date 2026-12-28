@@ -411,3 +411,51 @@ font-family:var(--sans);font-size:13px;line-height:1.4;color:var(--tx);backgroun
   #lm .fd{flex-wrap:wrap}
   #lm .rvsum{flex-wrap:wrap}
 }
+
+/* Review Buddy: a floating overlay over the review (desktop), a pill when collapsed, a bottom sheet on a phone. */
+#lm .bdo{position:fixed;right:18px;bottom:18px;width:min(420px,calc(100vw - 36px));height:min(620px,calc(100vh - 110px));display:flex;flex-direction:column;background:var(--bg);border:1px solid var(--ln2);border-radius:10px;box-shadow:0 12px 40px rgba(0,0,0,.35);z-index:20;font-size:12.5px}
+#lm .bdp{position:fixed;right:18px;bottom:18px;display:flex;gap:8px;align-items:center;padding:8px 14px;border-radius:18px;background:var(--pn);border:1px solid var(--ln2);box-shadow:0 6px 20px rgba(0,0,0,.25);z-index:20;font-size:12.5px}
+#lm .bdh{display:flex;gap:8px;align-items:center;padding:10px 12px;border-bottom:1px solid var(--ln)}
+#lm .bdx{padding:2px 6px;border-radius:4px}
+#lm .bdx:hover{background:var(--rs)}
+#lm .bdd{width:8px;height:8px;border-radius:50%;background:var(--ok);flex:none}
+#lm .bdd.thinking{background:var(--tm);animation:lmb 1.4s ease-in-out infinite}
+#lm .bdd.streaming{background:var(--em);animation:lmb 1.4s ease-in-out infinite}
+#lm .bdd.error,#lm .bdd.offline{background:var(--fl)}
+#lm .bdt{display:flex;gap:14px;align-items:center;padding:0 12px;border-bottom:1px solid var(--ln)}
+#lm .bdt button{padding:7px 0;color:var(--dm);border-bottom:1.5px solid transparent;margin-bottom:-1px}
+#lm .bdt button.on{color:var(--tx);border-bottom-color:var(--em)}
+#lm .bdl{flex:1;overflow-y:auto;padding:12px;display:flex;flex-direction:column;gap:10px;min-height:0}
+#lm .bdm{max-width:90%;padding:8px 11px;border-radius:8px;line-height:1.45;overflow-wrap:anywhere}
+#lm .bdm.u{align-self:flex-end;background:var(--rs);white-space:pre-wrap}
+#lm .bdm.b{align-self:flex-start;background:var(--pn);border:1px solid var(--ln)}
+#lm .bdm.b .md p:first-child{margin-top:0}#lm .bdm.b .md p:last-child{margin-bottom:0}
+#lm .bdab{margin-top:4px;white-space:normal}
+#lm .bdn{align-self:center;text-align:center;font-size:11.5px;color:var(--dm)}
+#lm .bdthink{display:flex;gap:4px}
+#lm .bdthink span{width:5px;height:5px;border-radius:50%;background:var(--dm);animation:lmb 1.2s ease-in-out infinite}
+#lm .bdthink span:nth-child(2){animation-delay:.2s}#lm .bdthink span:nth-child(3){animation-delay:.4s}
+#lm .bdc,#lm .bdfx{border:1px solid var(--ln2);border-radius:8px;padding:9px 11px;display:flex;flex-direction:column;gap:5px;background:var(--pn)}
+#lm .bdc{border-left:3px solid var(--em)}
+#lm .bdc.logged{border-left-color:var(--ok)}
+#lm .bdc.declined{border-left-color:var(--ash);opacity:.75}
+#lm .bdch{display:flex;gap:8px;align-items:center;min-width:0}
+#lm .bdch .mono{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11.5px}
+#lm .bdpr{font-size:10px;text-transform:uppercase;letter-spacing:.06em;padding:1px 6px;border-radius:8px;border:1px solid var(--ln2);color:var(--dm);flex:none}
+#lm .bdpr.must{border-color:color-mix(in srgb,var(--fl) 60%,transparent);color:var(--fl)}
+#lm .bdcf{color:var(--dm)}
+#lm .bdca{display:flex;gap:8px;margin-top:3px}
+#lm .bdca .pri,#lm .bdca .sec{padding:5px 12px}
+#lm .bdsh{margin-top:8px;font-size:11px;text-transform:uppercase;letter-spacing:.08em;color:var(--dm)}
+#lm .bddone,#lm .bdft{display:flex;flex-direction:column;gap:8px}
+#lm .bderr{margin:8px 12px 0;padding:7px 10px;border-radius:6px;display:flex;gap:8px;align-items:baseline;font-size:12px;border:1px solid color-mix(in srgb,var(--fl) 45%,transparent);background:color-mix(in srgb,var(--fl) 9%,transparent)}
+#lm .bdl .bderr{margin:0}
+#lm .bdi{border-top:1px solid var(--ln);padding:8px 12px 12px;display:flex;flex-direction:column;gap:6px}
+#lm .bdrow{display:flex;gap:8px;align-items:flex-end}
+#lm .bdi textarea,#lm .bded textarea,#lm .bded input,#lm .bded select{flex:1;width:100%;font:inherit;color:var(--tx);background:var(--pn);border:1px solid var(--ln2);border-radius:6px;padding:6px 8px;resize:none}
+#lm .bded label{display:flex;flex-direction:column;gap:3px;font-size:11px;color:var(--dm);flex:1}
+@media (max-width:640px){
+  #lm .bdo{left:0;right:0;bottom:0;width:auto;height:75vh;border-radius:14px 14px 0 0;border-bottom:0}
+  #lm .bdp{right:12px;bottom:12px}
+  #lm .bdm{max-width:100%}
+}

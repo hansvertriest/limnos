@@ -2,7 +2,7 @@
  * @mechanic ui-api-client
  * @responsibility Be the browser's only way to reach the server.
  * @hides A browser module. Hides URLs, fetch, JSON, multipart for extra-context files, turning 422 bodies into validation errors keyed by field, EventSource with reconnect, and the offline state (server unreachable) as one signal the shell shows.
- * @interface One typed method per route (listRuns, getRun, readOutput, cancel, …) returning ui-api-contract shapes; streamRun(id, onFrame) and streamRuns(onFrame) → unsubscribe; the `online` signal.
+ * @interface One typed method per route (listRuns, getRun, readOutput, cancel, …) returning ui-api-contract shapes; streamRun(id, onFrame), streamRuns(onFrame) and streamBuddy(id, repo, onFrame) → unsubscribe; the `online` signal.
  * @dependsOn ui-api-contract
  * @rejected Screens calling fetch themselves: URLs and error handling get copied into every screen and drift from the server.
  */
@@ -11,9 +11,13 @@ import type { ReadonlySignal } from '@preact/signals';
 import { RERUN_FILES_FIELD, RERUN_REQUEST_FIELD, routes } from '../../contract/ui-api-contract';
 import type {
   ApiError,
+  BuddyContext,
+  BuddyFrame,
+  BuddyView,
   CancelBody,
   CancelResult,
   ExtraContextItem,
+  FixPatch,
   LogStream,
   NodeContextEntry,
   NodeLog,
@@ -152,6 +156,45 @@ export class UiApiClient {
     return this.json('GET', routes.prReview(runId, repo));
   }
 
+  public getBuddy(runId: string, repo: string): Promise<BuddyView> {
+    return this.json('GET', routes.buddy(runId, repo));
+  }
+
+  /** Greets with a summary of the PR, once; the server ignores it when the conversation has started. */
+  public startBuddy(runId: string, repo: string): Promise<BuddyView> {
+    return this.json('POST', routes.buddyStart(runId, repo));
+  }
+
+  /** Sends a message; the reply arrives on {@link streamBuddy}. */
+  public sendBuddy(runId: string, repo: string, text: string, context?: BuddyContext): Promise<BuddyView> {
+    return this.json('POST', routes.buddyMessages(runId, repo), { text, ...context !== undefined ? { context } : {} });
+  }
+
+  public stopBuddy(runId: string, repo: string): Promise<BuddyView> {
+    return this.json('POST', routes.buddyStop(runId, repo));
+  }
+
+  /** Log fix or No change on a fix card. */
+  public decideProposal(runId: string, repo: string, proposal: string, decision: 'log' | 'decline'): Promise<BuddyView> {
+    return this.json('POST', routes.buddyProposal(runId, repo, proposal), { decision });
+  }
+
+  public updateFix(runId: string, repo: string, fix: string, patch: FixPatch): Promise<BuddyView> {
+    return this.json('PATCH', routes.buddyFix(runId, repo, fix), patch);
+  }
+
+  public removeFix(runId: string, repo: string, fix: string): Promise<BuddyView> {
+    return this.json('DELETE', routes.buddyFix(runId, repo, fix));
+  }
+
+  /** Follows a PR's buddy: a snapshot, then every change; a reconnect starts with a fresh snapshot. */
+  public streamBuddy(runId: string, repo: string, onFrame: (frame: BuddyFrame) => void): Unsubscribe {
+    return this.stream(routes.buddyEvents(runId, repo), ['snapshot', 'entry', 'delta', 'status', 'fixes'], frame => {
+      onFrame(frame as BuddyFrame);
+      return false;
+    });
+  }
+
   public cancel(runId: string, options: CancelBody = {}): Promise<CancelResult> {
     return this.json('POST', routes.cancel(runId), options);
   }
@@ -242,7 +285,7 @@ export class UiApiClient {
     return stop;
   }
 
-  private async json<T>(method: 'GET' | 'POST', url: string, body?: unknown, files: readonly File[] = []): Promise<T> {
+  private async json<T>(method: 'GET' | 'POST' | 'PATCH' | 'DELETE', url: string, body?: unknown, files: readonly File[] = []): Promise<T> {
     const init: RequestInit = { method, headers: { accept: 'application/json' } };
     if (files.length > 0) {
       const form = new FormData();

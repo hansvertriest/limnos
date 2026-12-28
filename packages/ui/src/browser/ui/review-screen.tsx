@@ -7,9 +7,10 @@ import {
 } from '../presentation/review-presentation';
 import type { ChangeGroup, FindingView } from '../presentation/review-presentation';
 import type { Route } from '../router/ui-router';
-import { api, review, router, runView } from '../services';
+import { api, buddy, review, router, runView } from '../services';
 import { isViewed } from '../state/review-reducer';
 import type { PinnedLine, ReviewState } from '../state/review-state';
+import { BuddyOverlay } from './buddy-overlay';
 import { now } from './clock';
 import { Empty, Glyph, Pill, Skeleton } from './glyph';
 import { OfflineBanner } from './offline-banner';
@@ -37,7 +38,15 @@ export function ReviewScreen({ runId, repo, file, sym }: { readonly runId: strin
   useEffect(() => () => {
     review.close();
     runView.close();
+    buddy.close();
   }, []);
+  // One buddy per PR: it follows the PR shown, and greets when it opens (once per PR).
+  const shownRepo = review.state.value?.list !== null ? review.state.value?.selection.repo ?? null : null;
+  useEffect(() => {
+    if (shownRepo !== null) {
+      buddy.open(runId, shownRepo);
+    }
+  }, [runId, shownRepo]);
   // URL → store: a link, back/forward or a click.
   useEffect(() => {
     review.select({ ...repo !== undefined ? { repo } : {}, file: file ?? null, symbol: sym ?? null });
@@ -65,6 +74,7 @@ export function ReviewScreen({ runId, repo, file, sym }: { readonly runId: strin
       <ReviewHead runId={runId} state={state} />
       <PrTabs state={state} />
       <PrBody state={state} />
+      <BuddyOverlay />
     </>
   );
 }
@@ -87,7 +97,7 @@ function ReviewHead({ runId, state }: { readonly runId: string; readonly state: 
         <span class="mut">{run?.pipeline ?? ''}</span>
         <span class="sp" />
         <a class="sec" style={{ textDecoration: 'none' }} href={router.href({ screen: 'run', runId })}>‹ Run</a>
-        <button class="sec" disabled title="Rerun with the fixes you logged: comes with the Review Buddy">Rerun with fixes</button>
+        <RerunWithFixes />
       </div>
       {running !== undefined && (
         <div class="strip lvs">
@@ -97,6 +107,19 @@ function ReviewHead({ runId, state }: { readonly runId: string; readonly state: 
       )}
     </div>
   );
+}
+
+/**
+ * The hook for step 5: off until the buddy has finished the review (`buddy.done`), and off for now
+ * either way: step 5 turns it into Reforge or Patch with the fix list as extra context.
+ */
+function RerunWithFixes() {
+  const count = buddy.fixes.value.length;
+  const done = buddy.done.value;
+  const title = done
+    ? 'The review is done. Rerunning with the fixes comes in the next step.'
+    : 'Finish the review with the Review Buddy first: say you\'re done and it shows the whole fix list.';
+  return <button class="sec" disabled data-review-done={done ? 'true' : 'false'} title={title}>Rerun with {count === 0 ? 'fixes' : `${count} ${count === 1 ? 'fix' : 'fixes'}`}</button>;
 }
 
 function PrTabs({ state }: { readonly state: ReviewState }) {
@@ -400,7 +423,7 @@ function SymbolPane({ state, pr, file, symbol, order }: {
   );
 }
 
-/** A finding with its "ask buddy" hook (a placeholder until the Review Buddy lands). */
+/** A finding with its "ask buddy" button: opens the buddy with the finding as the context of the next message. */
 function Finding({ view }: { readonly view: FindingView }) {
   return (
     <div class={`fd ${view.tone}`}>
@@ -409,9 +432,15 @@ function Finding({ view }: { readonly view: FindingView }) {
         {view.text}
         {view.refs.length > 0 && <span class="fnt mono"> · {view.refs.map(ref => `${ref.name}${ref.line !== undefined ? ` (${ref.file.split('/').at(-1) ?? ref.file}:${ref.line})` : ''}`).join(', ')}</span>}
       </span>
-      <button class="ask" disabled title="The Review Buddy comes next">ask buddy</button>
+      <button class="ask" onClick={() => buddy.ask(findingQuestion(view))} title="Ask the Review Buddy about this">ask buddy</button>
     </div>
   );
+}
+
+/** A finding in words, as the buddy gets it with the next message. */
+function findingQuestion(view: FindingView): string {
+  const refs = view.refs.map(ref => `${ref.name}${ref.line !== undefined ? ` (${ref.file}:${ref.line})` : ''}`).join(', ');
+  return `${view.label}: ${view.text}${refs !== '' ? ` (${refs})` : ''}`;
 }
 
 /** A diff slice; clicking a line pins it as the context of the next question to the buddy. */
@@ -424,7 +453,7 @@ function Diff({ hunks, state, file, symbol }: { readonly hunks: readonly ReviewH
         <div class="pin">
           <span>Pinned {pinned.side === 'o' ? 'old' : 'new'} line <b class="mono">{pinned.line}</b> as context</span>
           <span class="sp" />
-          <button class="ask" disabled title="The Review Buddy comes next">ask buddy</button>
+          <button class="ask" onClick={() => buddy.ask()} title="Ask the Review Buddy about this line">ask buddy</button>
           <button class="kd" onClick={() => review.pinLine(null)}>unpin</button>
         </div>
       )}

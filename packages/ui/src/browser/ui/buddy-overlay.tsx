@@ -1,0 +1,273 @@
+import { useEffect, useRef, useState } from 'preact/hooks';
+import type { BuddyEntry, FixDraft, FixPriority, ReviewFix } from '../../contract/ui-api-contract';
+import { api, buddy, review } from '../services';
+import { aboutText, buddyContext, buddyPhase, declined, fixNumber, isBusy } from '../state/buddy-reducer';
+import type { BuddyState } from '../state/buddy-state';
+import { Markdown } from './markdown';
+
+const PHASE_LABEL = { idle: 'ready', thinking: 'thinking…', streaming: 'answering…', error: 'error', offline: 'offline' } as const;
+
+/**
+ * The Review Buddy over the review: a floating panel on desktop, a bottom sheet on a phone, a pill
+ * when collapsed. Chat (replies stream in, fix cards with Log fix / No change) and Fixes (edit,
+ * remove, decided-no-change).
+ */
+export function BuddyOverlay() {
+  const state = buddy.state.value;
+  if (state === null) {
+    return null;
+  }
+  const phase = buddyPhase(state, api.online.value);
+  const fixes = state.view?.fixes ?? [];
+  if (!state.open) {
+    return (
+      <button class="bdp" onClick={() => buddy.setOpen(true)} title="Open the Review Buddy">
+        <i class={`bdd ${phase}`} />
+        <span>Buddy</span>
+        {fixes.length > 0 && <span class="kd">{fixes.length} {fixes.length === 1 ? 'fix' : 'fixes'}</span>}
+      </button>
+    );
+  }
+  return (
+    <section class="bdo" aria-label="Review Buddy">
+      <div class="bdh">
+        <i class={`bdd ${phase}`} />
+        <b>Review Buddy</b>
+        <span class="kd">{PHASE_LABEL[phase]}</span>
+        {/* Step 4: the voice state (listening / speaking) and its controls go here. */}
+        <span class="bdv" data-voice={state.voice} />
+        <span class="sp" />
+        {isBusy(state) && <button class="kd bdx" onClick={() => void buddy.stop()}>Stop</button>}
+        <button class="bdx" onClick={() => buddy.setOpen(false)} title="Collapse" aria-label="Collapse the buddy">▾</button>
+      </div>
+      <div class="bdt">
+        <button class={state.tab === 'chat' ? 'on' : ''} onClick={() => buddy.setTab('chat')}>Chat</button>
+        <button class={state.tab === 'fixes' ? 'on' : ''} onClick={() => buddy.setTab('fixes')}>Fixes <span class="kd">{fixes.length}</span></button>
+        <span class="sp" />
+        <span class="kd">{state.repo}</span>
+      </div>
+      {state.failure !== null && (
+        <div class="bderr"><span>{state.failure}</span><span class="sp" /><button class="kd" onClick={() => buddy.dismissFailure()}>dismiss</button></div>
+      )}
+      {phase === 'offline' && <div class="bderr"><span>The Limnos server can't be reached. The buddy picks up again when it's back.</span></div>}
+      {state.tab === 'chat' ? <Chat state={state} /> : <Fixes state={state} />}
+    </section>
+  );
+}
+
+function Chat({ state }: { readonly state: BuddyState }) {
+  const log = useRef<HTMLDivElement>(null);
+  const entries = state.view?.entries ?? [];
+  const last = entries.at(-1);
+  const lastLength = last?.kind === 'buddy' ? last.text.length : 0;
+  useEffect(() => {
+    const element = log.current;
+    if (element !== null) {
+      element.scrollTop = element.scrollHeight;
+    }
+  }, [entries.length, lastLength, state.view?.status]);
+  const status = state.view?.status;
+  return (
+    <>
+      <div class="bdl" ref={log}>
+        {state.view === null && <div class="kd">Connecting…</div>}
+        {entries.map(entry => <Entry key={entry.id} entry={entry} state={state} />)}
+        {status === 'thinking' && <div class="bdm b bdthink" aria-label="thinking"><span /><span /><span /></div>}
+        {status === 'error' && <div class="bderr"><span>The buddy couldn't answer: {state.view?.error ?? 'unknown error'}. Send again to retry.</span></div>}
+      </div>
+      <Composer state={state} />
+    </>
+  );
+}
+
+function Entry({ entry, state }: { readonly entry: BuddyEntry; readonly state: BuddyState }) {
+  switch (entry.kind) {
+    case 'user':
+      return (
+        <div class="bdm u">
+          {entry.text}
+          {aboutText(entry.context) !== null && <div class="kd bdab">about {aboutText(entry.context)}</div>}
+        </div>
+      );
+    case 'buddy':
+      return <div class="bdm b"><Markdown text={entry.text} /></div>;
+    case 'proposal':
+      return <ProposalCard entry={entry} state={state} />;
+    case 'note':
+      return <div class="bdn kd">{entry.text}</div>;
+    case 'done':
+      return (
+        <div class="bddone">
+          <div class="bdm b"><Markdown text={entry.summary} /></div>
+          <FixTable fixes={state.view?.fixes ?? []} />
+        </div>
+      );
+  }
+}
+
+function ProposalCard({ entry, state }: { readonly entry: BuddyEntry & { kind: 'proposal' }; readonly state: BuddyState }) {
+  return (
+    <div class={`bdc ${entry.state}`}>
+      <div class="bdch"><span class={`bdpr ${entry.draft.priority}`}>{entry.draft.priority}</span><span class="mono">{where(entry.draft)}</span></div>
+      <div class="bdcp">{entry.draft.problem}</div>
+      <div class="bdcf">→ {entry.draft.fix}</div>
+      {entry.state === 'pending' && (
+        <div class="bdca">
+          <button class="pri" onClick={() => void buddy.decide(entry.id, 'log')}>Log fix</button>
+          <button class="sec" onClick={() => void buddy.decide(entry.id, 'decline')}>No change</button>
+        </div>
+      )}
+      {entry.state === 'logged' && <div class="kd">✓ Logged as fix #{entry.fixId !== undefined ? fixNumber(state, entry.fixId) || '–' : '–'}</div>}
+      {entry.state === 'declined' && <div class="kd">No change</div>}
+    </div>
+  );
+}
+
+function Composer({ state }: { readonly state: BuddyState }) {
+  const context = buddyContext(review.context.value, state);
+  const about = aboutText(context);
+  const busy = isBusy(state);
+  const send = (): void => {
+    if (!busy) {
+      void buddy.send();
+    }
+  };
+  return (
+    <div class="bdi">
+      <div class="kd bdab">
+        About: {about ?? 'the whole PR'}
+        {state.finding !== null && <button class="kd" onClick={() => buddy.ask(null)} title="Don't send the finding"> ×</button>}
+      </div>
+      <div class="bdrow">
+        <textarea
+          rows={2}
+          placeholder={state.view?.done === true ? 'The review is done. Write to reopen it.' : 'Ask about the code, or say done'}
+          value={state.compose}
+          onInput={event => buddy.compose((event.target as HTMLTextAreaElement).value)}
+          onKeyDown={event => {
+            if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+              event.preventDefault();
+              send();
+            }
+          }}
+        />
+        {/* Step 4: the mic button goes here. */}
+        <button class="pri" disabled={busy || state.compose.trim() === ''} onClick={send}>Send</button>
+      </div>
+    </div>
+  );
+}
+
+function Fixes({ state }: { readonly state: BuddyState }) {
+  const fixes = state.view?.fixes ?? [];
+  const decided = declined(state);
+  return (
+    <div class="bdl bdf">
+      {state.view?.done === true && <div class="bdn">The review is done: {fixes.length} {fixes.length === 1 ? 'fix' : 'fixes'}.</div>}
+      {fixes.length === 0 && <div class="kd">No fixes yet. They appear here as you agree on them with the buddy.</div>}
+      {fixes.map((fix, index) => <FixRow key={fix.id} fix={fix} number={index + 1} />)}
+      {decided.length > 0 && (
+        <>
+          <div class="bdsh">Decided, no change</div>
+          {decided.map(entry => <div key={entry.id} class="kd bddec">✓ {where(entry.draft)}: {entry.draft.problem}</div>)}
+        </>
+      )}
+    </div>
+  );
+}
+
+function FixRow({ fix, number }: { readonly fix: ReviewFix; readonly number: number }) {
+  const [editing, setEditing] = useState(false);
+  if (editing) {
+    return <FixEditor fix={fix} onDone={() => setEditing(false)} />;
+  }
+  return (
+    <div class="bdfx">
+      <div class="bdch">
+        <span class="kd">#{number}</span>
+        <span class={`bdpr ${fix.priority}`}>{fix.priority}</span>
+        <span class="mono">{where(fix)}</span>
+        <span class="sp" />
+        <button class="kd" onClick={() => setEditing(true)}>edit</button>
+        <button class="kd" onClick={() => void buddy.removeFix(fix.id)}>remove</button>
+      </div>
+      <div class="bdcp">{fix.problem}</div>
+      <div class="bdcf">→ {fix.fix}</div>
+      {fix.steps.length > 0 && <div class="kd">made by <span class="mono">{fix.steps.map(step => step.label).join(', ')}</span></div>}
+    </div>
+  );
+}
+
+function FixEditor({ fix, onDone }: { readonly fix: ReviewFix; readonly onDone: () => void }) {
+  const [problem, setProblem] = useState(fix.problem);
+  const [text, setText] = useState(fix.fix);
+  const [priority, setPriority] = useState<FixPriority>(fix.priority);
+  const [file, setFile] = useState(fix.file ?? '');
+  const [symbol, setSymbol] = useState(fix.symbol ?? '');
+  const [line, setLine] = useState(fix.line?.toString() ?? '');
+  const save = async (): Promise<void> => {
+    const number = Number(line);
+    const saved = await buddy.updateFix(fix.id, {
+      problem,
+      fix: text,
+      priority,
+      file: file.trim() === '' ? null : file.trim(),
+      symbol: symbol.trim() === '' ? null : symbol.trim(),
+      line: line.trim() === '' || !Number.isInteger(number) ? null : number,
+    });
+    if (saved) {
+      onDone();
+    }
+  };
+  return (
+    <div class="bdfx bded">
+      <label>What's wrong<textarea rows={2} value={problem} onInput={e => setProblem((e.target as HTMLTextAreaElement).value)} /></label>
+      <label>Fix<textarea rows={2} value={text} onInput={e => setText((e.target as HTMLTextAreaElement).value)} /></label>
+      <div class="bdrow">
+        <label>Priority
+          <select value={priority} onChange={e => setPriority((e.target as HTMLSelectElement).value as FixPriority)}>
+            <option value="must">must</option>
+            <option value="nice">nice</option>
+          </select>
+        </label>
+        <label>Line<input value={line} inputMode="numeric" onInput={e => setLine((e.target as HTMLInputElement).value)} /></label>
+      </div>
+      <label>File<input value={file} onInput={e => setFile((e.target as HTMLInputElement).value)} /></label>
+      <label>Symbol<input value={symbol} onInput={e => setSymbol((e.target as HTMLInputElement).value)} /></label>
+      <div class="bdca">
+        <button class="pri" onClick={() => void save()}>Save</button>
+        <button class="sec" onClick={onDone}>Cancel</button>
+      </div>
+    </div>
+  );
+}
+
+/** The whole fix list, as the buddy's last word when the review is done. */
+function FixTable({ fixes }: { readonly fixes: readonly ReviewFix[] }) {
+  if (fixes.length === 0) {
+    return <div class="kd">No fixes were logged.</div>;
+  }
+  return (
+    <div class="bdft">
+      {fixes.map((fix, index) => (
+        <div key={fix.id} class="bdfx">
+          <div class="bdch"><span class="kd">#{index + 1}</span><span class={`bdpr ${fix.priority}`}>{fix.priority}</span><span class="mono">{where(fix)}</span></div>
+          <div class="bdcp">{fix.problem}</div>
+          <div class="bdcf">→ {fix.fix}</div>
+          {fix.steps.length > 0 && <div class="kd">made by <span class="mono">{fix.steps.map(step => step.label).join(', ')}</span></div>}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function where(fix: Pick<FixDraft, 'file' | 'symbol' | 'line'>): string {
+  const parts: string[] = [];
+  if (fix.file !== undefined) {
+    parts.push(`${fix.file.split('/').at(-1) ?? fix.file}${fix.line !== undefined ? `:${fix.line}` : ''}`);
+  }
+  if (fix.symbol !== undefined) {
+    parts.push(fix.symbol);
+  }
+  return parts.length > 0 ? parts.join(' · ') : 'whole PR';
+}

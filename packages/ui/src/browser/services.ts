@@ -3,6 +3,7 @@
  */
 import { api } from './api/ui-api-client';
 import { UiRouter } from './router/ui-router';
+import { BuddyStore } from './state/buddy-store';
 import { ReviewMarks } from './state/review-marks';
 import { ReviewStore } from './state/review-store';
 import { RunsListStore, RunViewStore } from './state/run-view-store';
@@ -16,4 +17,6 @@ export const theme = new Theme();
 export const reviewMarks = new ReviewMarks();
 /** The open review; its `context` signal is what the Review Buddy reads. */
 export const review = new ReviewStore(api, reviewMarks);
+/** The open PR's Review Buddy; it reads the review's selection as the context of each message. */
+export const buddy = new BuddyStore(api, () => review.context.value);
 export { api };
