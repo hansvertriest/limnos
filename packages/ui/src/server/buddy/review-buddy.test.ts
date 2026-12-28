@@ -270,6 +270,20 @@ describe('ReviewBuddy', () => {
     expect(await buddy.runFixes('nope')).toBeUndefined();
   });
 
+  it('puts every started step\'s fix list before the PRs, and leaves out a step whose buddy never started', async () => {
+    const { buddy, store } = setup();
+    const step = { path: 'build/02-api/implement', label: 'build:02/implement' };
+    const fix = { id: 'f1', pr: '', repo: '', output: 'summary', problem: 'Vague', fix: 'Name the files', priority: 'must', steps: [step], createdAt: 'now', updatedAt: 'now' } as const;
+    await store.saveConversation('r', '~steps/build/02-api/implement', { entries: [{ id: 'e1', kind: 'user', text: 'Hm', at: 'now' } as never] });
+    await store.saveFixes('r', '~steps/build/02-api/implement', { fixes: [fix], done: false, nextFix: 2 }, { pr: '', repo: '', title: step.label });
+    await store.saveFixes('r', '~steps/scope', { fixes: [], done: false, nextFix: 1 }, { pr: '', repo: '', title: 'scope' });
+    const all = await buddy.runFixes('r');
+    expect(all?.steps).toEqual([{ ...step, fixes: [fix], done: false, started: true }]);
+    expect(all?.markdown).toContain('1 fix from the review of 1 step.');
+    expect(all?.markdown).toContain('Not finished yet: the review of step build:02/implement, backend, frontend.');
+    expect(all?.markdown).toContain('## Step build:02/implement\n\n### Must fix\n\n#### 1. output `summary`');
+  });
+
   it('logs a card once: Log fix again and the agent logging it after the user answer the same fix', async () => {
     const answers: string[] = [];
     const { buddy } = setup(proposing, async (_turn, _sink, tools) => {
@@ -442,7 +456,7 @@ describe('ReviewBuddy', () => {
       expect(answers[1]).toMatch(/^Proposed as p1\./);
       expect((await buddy.decide('r', 'backend', 'p1', 'log'))?.kind).toBe('ok');
       const view = await buddy.view('r', 'backend');
-      expect(view?.fixes).toMatchObject([{ id: 'f1', kind: 'pipeline', pipeline: change, steps: [] }]);
+      expect(view?.fixes).toMatchObject([{ id: 'f1', kind: 'pipeline', pipeline: change, steps: [{ path: 'build', label: 'build' }] }]);
       expect(await buddy.updateFix('r', 'backend', 'f1', { pipeline: { step: 'nope' } })).toMatchObject({ kind: 'rejected', message: expect.stringMatching(/no step `nope`/) as unknown });
       expect(await buddy.updateFix('r', 'backend', 'f1', { pipeline: { step: 'plan' } })).toMatchObject({ kind: 'ok' });
       expect((await buddy.view('r', 'backend'))?.fixes[0]?.pipeline?.step).toBe('plan');

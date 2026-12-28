@@ -88,12 +88,12 @@ describe('fix-rerun point', () => {
   it('starts a paused run at the node it paused before, unless a fix points earlier', () => {
     const late = [reviewFix('f1', { steps: [step('report')] })];
     const early = [reviewFix('f1', { steps: [step('build/01-entity/implement')] })];
-    expect(defaultPoint(NODES, late, 'paused', [], 'build/02-api/implement')).toBe('build:02');
-    expect(defaultPoint(NODES, early, 'paused', [], 'build/02-api/implement')).toBe('build:01');
-    expect(defaultPoint(NODES, [], 'paused', [], 'report')).toBe('report');
-    expect(defaultPoint(NODES, [], 'paused', ['slice'], 'report')).toBe('slice');
-    expect(defaultPoint(NODES, late, 'succeeded', [], 'build/02-api/implement')).toBe('report');
-    expect(defaultPoint([], [], 'paused', [], 'report')).toBe('report');
+    expect(defaultPoint(NODES, late, 'paused', 'build/02-api/implement')).toBe('build:02');
+    expect(defaultPoint(NODES, early, 'paused', 'build/02-api/implement')).toBe('build:01');
+    expect(defaultPoint(NODES, [], 'paused', 'report')).toBe('report');
+    expect(defaultPoint(NODES, [reviewFix('f1', { kind: 'pipeline', steps: [step('slice')] })], 'paused', 'report')).toBe('slice');
+    expect(defaultPoint(NODES, late, 'succeeded', 'build/02-api/implement')).toBe('report');
+    expect(defaultPoint([], [], 'paused', 'report')).toBe('report');
   });
 
   it('has no default when no fix knows its step', () => {
@@ -107,11 +107,17 @@ describe('fix-rerun point', () => {
 });
 
 describe('fix-rerun point with pipeline fixes', () => {
-  it('counts the steps a pipeline fix concerns, a stack as its first node', () => {
+  it('counts the step a pipeline fix concerns, a stack as its first node', () => {
     const fixes = [reviewFix('f1', { steps: [step('build/02-api/implement')] })];
-    expect(defaultPoint(NODES, fixes, 'succeeded', ['slice'])).toBe('slice');
-    expect(defaultPoint(NODES, fixes, 'succeeded', ['report'])).toBe('build:02');
-    expect(defaultPoint(NODES, [], 'succeeded', ['build'])).toBe('build');
+    const pipelineFix = (path: string) => reviewFix('f2', { kind: 'pipeline', steps: [step(path)] });
+    expect(defaultPoint(NODES, [...fixes, pipelineFix('slice')], 'succeeded')).toBe('slice');
+    expect(defaultPoint(NODES, [...fixes, pipelineFix('report')], 'succeeded')).toBe('build:02');
+    expect(defaultPoint(NODES, [pipelineFix('build')], 'succeeded')).toBe('build');
+  });
+
+  it('starts at the node that wrote an output a step fix points at', () => {
+    const outputFix = reviewFix('f1', { pr: '', repo: '', output: 'plan', steps: [step('build/01-entity/implement')] });
+    expect(defaultPoint(NODES, [outputFix, reviewFix('f2', { steps: [step('report')] })], 'succeeded')).toBe('build:01');
   });
 });
 
@@ -119,7 +125,10 @@ const SUGGESTED = { dir: '.limnos/reviews/r1/suggested-pipeline', fixes: 1, step
 
 function pipelineGateway(error?: string): FakeGateway {
   const gateway = new FakeGateway();
-  gateway.getRunFixes = () => Promise.resolve({ ...MARKDOWN, suggestedPipeline: { ...SUGGESTED, ...error !== undefined ? { error } : {} } });
+  // The pipeline fix concerns `slice`: the server tied it to that step.
+  const pipelineFix = reviewFix('f2', { kind: 'pipeline', steps: [step('slice')] });
+  const prs = MARKDOWN.prs.map((r, i) => (i === 0 ? { ...r, fixes: [...r.fixes, pipelineFix] } : r));
+  gateway.getRunFixes = () => Promise.resolve({ ...MARKDOWN, prs, suggestedPipeline: { ...SUGGESTED, ...error !== undefined ? { error } : {} } });
   return gateway;
 }
 
@@ -133,7 +142,7 @@ describe('fix-rerun panel with a pipeline change', () => {
 
   it('is Reforge only: Reforge is chosen, Patch refused with the reason, and the rerun runs with the suggested pipeline', async () => {
     const gateway = pipelineGateway();
-    const panel = new FixRerun(gateway, 'r1', 'backend', 'build:02', undefined, (all, steps) => defaultPoint(NODES, all, 'succeeded', steps));
+    const panel = new FixRerun(gateway, 'r1', 'backend', 'build:02', undefined, all => defaultPoint(NODES, all, 'succeeded'));
     expect(panel.patchBlocked).toBeUndefined();
     await panel.load();
     expect(panel.suggestedPipeline).toEqual(SUGGESTED);

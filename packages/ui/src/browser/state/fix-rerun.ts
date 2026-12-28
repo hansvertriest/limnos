@@ -1,8 +1,8 @@
 /**
  * @mechanic fix-rerun
  * @responsibility Own the Rerun with fixes panel of a PR review: say when it may open, pick the default point from the fixes, take the fix list as editable extra context, require an explicit mode, and launch through the rerun form.
- * @hides A controller over one rerun-form. Hides the gate (the run has ended, the review is done, at least one fix), Reforge-only mode (a fix list with a pipeline change: Patch is refused, Reforge is chosen and the form runs with the suggested pipeline folder; a suggested pipeline that couldn't be built blocks launch), the default point (the earliest node any fix points at, a step a pipeline fix concerns, a failed node when the run failed or the node a paused run paused before, in run order, as the point it reruns from), the point choices, loading every PR's fix list of the run (`run-fixes.md`, a section per PR) into the note, the PRs whose review isn't finished, holding the point and note until a mode is chosen (no preview before that), the command line (`--context-file <run-fixes.md>` while the note is unedited) and handing an edited note to the full form.
- * @interface rerunGate({status, done, fixes}) → gate; defaultPoint(nodes, fixes, status, pipelineSteps?, pausedBefore?); pointChoices(nodes); new FixRerun(gateway, runId, repo, point, debouncer?, suggest?) → load(), setPoint, setNote, chooseMode, launch() → new run id; its `point`, `mode`, `note`, `fixes`, `allFixes`, `unfinished`, `suggested`, `suggestedPipeline`, `patchBlocked`, `form`, `canLaunch` and `commandLine`; FixNoteHandoff.
+ * @hides A controller over one rerun-form. Hides the gate (the run has ended, the review is done, at least one fix), Reforge-only mode (a fix list with a pipeline change: Patch is refused, Reforge is chosen and the form runs with the suggested pipeline folder; a suggested pipeline that couldn't be built blocks launch), the default point (the earliest node any fix concerns, as the server tied it: a code fix's nodes, an output fix's node, a pipeline fix's step; a failed node when the run failed or the node a paused run paused before, in run order, as the point it reruns from), the point choices, loading every fix list of the run (`run-fixes.md`, a section per started step, then per PR) into the note, the PRs whose review isn't finished, holding the point and note until a mode is chosen (no preview before that), the command line (`--context-file <run-fixes.md>` while the note is unedited) and handing an edited note to the full form.
+ * @interface rerunGate({status, done, fixes}) → gate; defaultPoint(nodes, fixes, status, pausedBefore?); pointChoices(nodes); new FixRerun(gateway, runId, repo, point, debouncer?, suggest?) → load(), setPoint, setNote, chooseMode, launch() → new run id; its `point`, `mode`, `note`, `fixes`, `allFixes`, `unfinished`, `suggested`, `suggestedPipeline`, `patchBlocked`, `form`, `canLaunch` and `commandLine`; FixNoteHandoff.
  * @dependsOn rerun-form, ui-api-client, ui-api-contract
  * @rejected A second rerun path for fixes: the panel is a front for rerun-form, so preview, launch and validation stay one implementation.
  * @rejected A preselected mode: Reforge and Patch are an equal choice the user makes each time (unless a pipeline change leaves only Reforge).
@@ -34,17 +34,15 @@ export function rerunGate(input: { readonly status: RunStatus | undefined; reado
 }
 
 /**
- * The point a rerun with these fixes starts at: the earliest node, in run order, that made code a
- * fix points at or that a pipeline fix concerns (`pipelineSteps`, top-level step ids); when the run
+ * The point a rerun with these fixes starts at: the earliest node, in run order, that any fix
+ * concerns (its `steps`: a code fix's nodes, an output fix's node, a pipeline fix's step); when the run
  * failed, its failed node counts too; when it paused, the node it paused before (`pausedBefore`),
  * so the point is that one unless a fix points earlier. Undefined when none is known.
  */
-export function defaultPoint(nodes: readonly NodeView[], fixes: readonly ReviewFix[], status: RunStatus | undefined, pipelineSteps: readonly string[] = [], pausedBefore?: string): string | undefined {
+export function defaultPoint(nodes: readonly NodeView[], fixes: readonly ReviewFix[], status: RunStatus | undefined, pausedBefore?: string): string | undefined {
   const wanted = new Set(fixes.flatMap(fix => fix.steps.map(step => step.path)));
-  const steps = new Set(pipelineSteps);
   const paused = status === 'paused' && pausedBefore !== undefined ? pointOf(pausedBefore) : undefined;
   const index = nodes.findIndex(node => wanted.has(node.path)
-    || steps.has(node.path.split('/')[0] ?? '')
     || (status === 'failed' && node.status === 'failed' && node.kind !== 'stack')
     || (paused !== undefined && pointOf(node.path) === paused));
   const node = nodes[index];
@@ -132,8 +130,8 @@ export class FixRerun {
     public readonly repo: string,
     point: string,
     private readonly debouncer?: Debouncer,
-    /** The default point for a set of fixes and the steps the pipeline fixes concern (see {@link defaultPoint}); applied to all PRs' fixes once they load. */
-    private readonly suggest?: (fixes: readonly ReviewFix[], pipelineSteps: readonly string[]) => string | undefined,
+    /** The default point for a set of fixes (see {@link defaultPoint}); applied to every fix of the run once they load. */
+    private readonly suggest?: (fixes: readonly ReviewFix[]) => string | undefined,
   ) {
     this.pointState = signal(point);
   }
@@ -155,10 +153,10 @@ export class FixRerun {
     return this.fixesState;
   }
 
-  /** Every PR's logged fixes, once loaded. */
+  /** Every logged fix of the run (the steps' and the PRs'), once loaded. */
   public get allFixes(): readonly ReviewFix[] {
     const load = this.fixesState.value;
-    return load.kind === 'ready' ? load.fixes.prs.flatMap(r => r.fixes) : [];
+    return load.kind === 'ready' ? [...load.fixes.steps, ...load.fixes.prs].flatMap(r => r.fixes) : [];
   }
 
   /** The PRs whose review isn't finished, once loaded: their list may still grow. */
@@ -167,9 +165,9 @@ export class FixRerun {
     return load.kind === 'ready' ? load.fixes.prs.filter(r => !r.done) : [];
   }
 
-  /** The point suggested for all PRs' fixes; undefined before they load or when no fix knows its step. */
+  /** The point suggested for all the run's fixes; undefined before they load or when no fix knows its step. */
   public get suggested(): string | undefined {
-    return this.suggest?.(this.allFixes, this.suggestedPipeline?.steps ?? []);
+    return this.suggest?.(this.allFixes);
   }
 
   /** The suggested pipeline, once loaded, when a fix changes the pipeline: the rerun is then a Reforge with it. */

@@ -2,12 +2,14 @@
  * @mechanic review-buddy
  * @responsibility Run the Review Buddy of one PR (run + PR id): its conversation and agreed fix list, one agent turn at a time, with every change streamed to whoever listens.
  * @hides A Facade over buddy sessions, the agent, the read-only code checkouts, the run's pipeline and the log store. Hides loading a session once and keeping it, the greeting turn, building each prompt (the PR digest and the run's pipeline digest on a session's first turn, then what the message is about (a dyffle comment it names), the user's dyffle comments whenever they changed, the fix list and what the user decided in the UI since the last turn), the fix tools (propose, log, finish, show a file's diff, a step's transcript) and their rules, what the agent may read besides the checkout (the run's pipeline snapshot, inputs and outputs), finishing a review the same way from the button and from the agent, the read-only checkout of the PR head (at a stable path, so a session resumes after a restart), keeping each PR's session and log under its stable key while following its id (a repo's first PR is `<repo>` until its slice branch exists, then `<repo>:<n>`), one turn at a time per PR, stopping a turn, saving after every change, and the buddy's wording (BuddyPrompts).
- * @interface view, start, send, stop, decide, finish, updateFix, removeFix, fixesMarkdown, runFixes (every PR's list of a run, a section per PR), subscribe (run id, PR id, …) → buddy view | a result, or undefined for an unknown run or PR; commentsSaved(run, key) after dyffle's page saved the PR's comments; idle(run, pr) waits for the running turn; close().
+ * @interface view, start, send, stop, decide, finish, updateFix, removeFix, fixesMarkdown, runFixes (every started subject's list of a run: a section per step in run order, then per PR), subscribe (run id, PR id, …) → buddy view | a result, or undefined for an unknown run or PR; commentsSaved(run, key) after dyffle's page saved the PR's comments; idle(run, pr) waits for the running turn; close().
  * @dependsOn ui-api-contract, buddy-agent, buddy-log-store, review-fix-list, buddy-pipeline-context
  * @rejected The buddy offering or starting a rerun: a rerun costs money and is the user's call in the UI, after the review.
  * @invariant Only agreed fixes are in the list: a proposal becomes a fix by the user's Log fix, or by log_fix after the user agreed in words.
  */
-import type { BuddyContext, BuddyView, FixDraft, FixPatch, FixesMarkdown, PipelineChange, PrReview, ReviewFix, RunFixes, SuggestedPipeline } from '../../contract/ui-api-contract.js';
+import { stepPathCodec } from '@limnos/engine';
+import { subjectKey } from '../../contract/ui-api-contract.js';
+import type { BuddyContext, BuddyView, FixDraft, FixPatch, FixesMarkdown, PipelineChange, PrReview, ReviewFix, RunFixes, RunFixesStep, SuggestedPipeline } from '../../contract/ui-api-contract.js';
 import type { BuddyAgent, BuddyToolset } from './buddy-agent.js';
 import type { BuddyLogStore } from './buddy-log-store.js';
 import { BUDDY_SYSTEM_PROMPT, BuddyPrompts } from './buddy-prompts.js';
@@ -239,14 +241,33 @@ export class ReviewBuddy {
         prs.push({ pr: session.pr, repo: session.repo, title: session.title, fixes: session.fixes, done: session.done, started: session.hasStarted });
       }
     }
-    const markdown = this.markdown.renderRun({ runId, prs });
+    const steps = await this.stepFixes(runId);
+    const markdown = this.markdown.renderRun({ runId, prs, steps: steps.map(step => ({ title: step.label, fixes: step.fixes, done: step.done })) });
     const file = await this.store.saveRunFixes?.(runId, markdown);
-    const suggestedPipeline = await this.suggestedPipeline(runId, prs.flatMap(pr => pr.fixes));
-    // Step subjects' lists join in when the buddy runs per subject.
-    return { runId, markdown, prs, steps: [], ...file !== undefined ? { file } : {}, ...suggestedPipeline !== undefined ? { suggestedPipeline } : {} };
+    const suggestedPipeline = await this.suggestedPipeline(runId, [...steps, ...prs].flatMap(list => list.fixes));
+    return { runId, markdown, prs, steps, ...file !== undefined ? { file } : {}, ...suggestedPipeline !== undefined ? { suggestedPipeline } : {} };
   }
 
-  /** With a pipeline fix in the run's lists (in PR order): the suggested pipeline built from them; undefined without one. */
+  /** The fix list of every step whose review started (a conversation or a fix), in run order. */
+  private async stepFixes(runId: string): Promise<RunFixesStep[]> {
+    const paths = (await this.store.subjects(runId)).flatMap(subject => (subject.kind === 'step' ? [subject.path] : []));
+    if (paths.length === 0) {
+      return [];
+    }
+    const order = (await this.pipeline(runId))?.nodes.map(node => node.path) ?? [];
+    const rank = (path: string): number => (order.includes(path) ? order.indexOf(path) : order.length);
+    const steps: RunFixesStep[] = [];
+    for (const path of [...paths].sort((a, b) => rank(a) - rank(b) || a.localeCompare(b))) {
+      const saved = await this.store.load(runId, subjectKey({ kind: 'step', path }));
+      const started = saved.conversation.entries.length > 0;
+      if (started || saved.fixes.fixes.length > 0) {
+        steps.push({ path, label: stepLabel(path), fixes: saved.fixes.fixes, done: saved.fixes.done, started });
+      }
+    }
+    return steps;
+  }
+
+  /** With a pipeline fix in the run's lists (steps, then PRs in PR order): the suggested pipeline built from them; undefined without one. */
   private async suggestedPipeline(runId: string, fixes: readonly ReviewFix[]): Promise<SuggestedPipeline | undefined> {
     if (!fixes.some(fix => fix.pipeline !== undefined)) {
       return undefined;
@@ -339,7 +360,7 @@ export class ReviewBuddy {
   }
 
   private async locator(runId: string, repo: string): Promise<FixLocator> {
-    return new FixLocator(await this.source.review(runId, repo));
+    return new FixLocator(await this.source.review(runId, repo), (await this.pipeline(runId))?.pipeline);
   }
 
   private begin(session: BuddySession, turn: Turn): void {
@@ -389,7 +410,7 @@ export class ReviewBuddy {
         ...run !== undefined && this.source.pipelines !== undefined ? { readRoots: this.source.pipelines.readRoots(run) } : {},
         ...session.sessionId !== undefined ? { sessionId: session.sessionId } : {},
         recap: this.prompts.recap(review, session.history, run),
-        tools: this.toolset(session, review),
+        tools: this.toolset(session, review, run),
       }, {
         text: delta => session.appendText(delta),
         toolUse: () => {
@@ -416,8 +437,8 @@ export class ReviewBuddy {
     }
   }
 
-  private toolset(session: BuddySession, review: PrReview): BuddyToolset {
-    const locator = new FixLocator(review);
+  private toolset(session: BuddySession, review: PrReview, run: RunPipeline | undefined): BuddyToolset {
+    const locator = new FixLocator(review, run?.pipeline);
     return {
       proposeFix: (draft: FixDraft) => guarded(async () => {
         const clean = session.checkDraft(checkedDraft(draft));
@@ -495,6 +516,12 @@ function checkedDraft(draft: FixDraft): FixDraft {
     throw new FixRejected('a proposal needs both the problem and the fix');
   }
   return draft;
+}
+
+/** A step's user form (`build:02/implement`) from its storage path; the path itself when it doesn't parse. */
+function stepLabel(path: string): string {
+  const parsed = stepPathCodec.parseStorage(path);
+  return parsed.ok ? stepPathCodec.format(parsed.value, 'user') : path;
 }
 
 function sessionKey(runId: string, prKey: string): string {

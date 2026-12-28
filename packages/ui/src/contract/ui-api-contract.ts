@@ -68,7 +68,20 @@ export const routes = {
   context: (runId: string, path: string) => `${routes.node(runId, path)}/context`,
   review: (runId: string) => `${routes.run(runId)}/review`,
   prReview: (runId: string, pr: string) => `${routes.review(runId)}/${encodeURIComponent(pr)}`,
-  buddy: (runId: string, pr: string) => `${routes.prReview(runId, pr)}/buddy`,
+  steps: (runId: string) => `${routes.run(runId)}/steps`,
+  step: (runId: string, path: string) => `${routes.steps(runId)}/${encodeURIComponent(path)}`,
+  stepReview: (runId: string, path: string) => `${routes.step(runId, path)}/review`,
+  stepComments: (runId: string, path: string) => `${routes.stepReview(runId, path)}/comments`,
+  stepComment: (runId: string, path: string, id: string) => `${routes.stepComments(runId, path)}/${encodeURIComponent(id)}`,
+  stepOverall: (runId: string, path: string) => `${routes.stepReview(runId, path)}/overall`,
+  stepViewed: (runId: string, path: string) => `${routes.stepReview(runId, path)}/viewed`,
+  /** A review subject by its subject key: a PR's review (`<repo>`, `<repo>:<n>`) or a step's (`~steps/<path>`). */
+  subject: (runId: string, key: string) => {
+    const subject = parseSubjectKey(key);
+    return subject?.kind === 'step' ? routes.step(runId, subject.path) : routes.prReview(runId, key);
+  },
+  /** The buddy routes take a subject key; a PR's id is its key, so a PR's routes are as before. */
+  buddy: (runId: string, pr: string) => `${routes.subject(runId, pr)}/buddy`,
   buddyEvents: (runId: string, pr: string) => `${routes.buddy(runId, pr)}/events`,
   buddyStart: (runId: string, pr: string) => `${routes.buddy(runId, pr)}/start`,
   buddyMessages: (runId: string, pr: string) => `${routes.buddy(runId, pr)}/messages`,
@@ -236,12 +249,13 @@ export interface RunListFrame {
 
 /**
  * One topic of `GET stream`: the run list, one run (resumed after the `after` event when given,
- * so a reconnect skips the snapshot), one PR's buddy, or one PR's dyffle page changes.
+ * so a reconnect skips the snapshot), one review subject's buddy (`pr` is its subject key: a PR's
+ * id as before, or `~steps/<path>`, see {@link subjectKey}), or one PR's dyffle page changes.
  */
 export type StreamTopic =
   | { readonly kind: 'runs' }
   | { readonly kind: 'run'; readonly runId: string; readonly after?: number }
-  | { readonly kind: 'buddy'; readonly runId: string; readonly pr: string }
+  | { readonly kind: 'buddy'; readonly runId: string; /** The subject key. */ readonly pr: string }
   | { readonly kind: 'viewer'; readonly runId: string; readonly pr: string };
 
 /** The query parameter of `GET stream`, once per topic, each a JSON {@link StreamTopic}. */
@@ -771,13 +785,18 @@ export interface FixStep {
   readonly label: string;
 }
 
-/** Where a fix points, as far as it is known: a file, a symbol in it, a line on the head side. */
+/**
+ * Where a fix points, as far as it is known: in a PR a file, a symbol in it, a line on the head
+ * side; in a step's review an output of the step and a line of its source text.
+ */
 export interface FixLocation {
   readonly file?: string;
   /** The symbol's name as shown, e.g. `OrdersService.create`. */
   readonly symbol?: string;
-  /** 1-based line on the head side. */
+  /** 1-based line: on the head side of `file`, or of `output`'s source text. */
   readonly line?: number;
+  /** An output fix: the name of the step's output it points at (`plan`, `summary`). */
+  readonly output?: string;
 }
 
 /** A code fix changes the PR's code; a pipeline fix changes the pipeline the run ran. */
@@ -809,15 +828,19 @@ export interface FixDraft extends FixLocation {
   readonly pipeline?: PipelineChange;
 }
 
-/** One agreed fix of a PR's fix list. */
+/** One agreed fix of a review subject's fix list. */
 export interface ReviewFix extends FixDraft {
   /** `f1`, `f2`, …: stable, never reused within a fix list. */
   readonly id: string;
-  /** The PR it was logged in (its id now, see {@link PrSummary.id}). */
+  /** The PR it was logged in (its id now, see {@link PrSummary.id}); '' for a step's fix. */
   readonly pr: string;
-  /** That PR's repo. */
+  /** That PR's repo; '' for a step's fix. */
   readonly repo: string;
-  /** The nodes that made the code it points at (symbol, else line, else file), in run order. */
+  /**
+   * The steps it concerns, set by the server: for a code fix the nodes that made the code it points
+   * at (symbol, else line, else file), in run order; for an output fix the node that wrote the
+   * output; for a pipeline fix the top-level step it changes (a sub-step's stack).
+   */
   readonly steps: readonly FixStep[];
   readonly createdAt: string;
   readonly updatedAt: string;
@@ -828,6 +851,7 @@ export interface FixPatch {
   readonly file?: string | null;
   readonly symbol?: string | null;
   readonly line?: number | null;
+  readonly output?: string | null;
   readonly problem?: string;
   readonly fix?: string;
   readonly priority?: FixPriority;
@@ -836,17 +860,22 @@ export interface FixPatch {
 }
 
 /**
- * What a message is about, beyond the PR itself (the buddy knows its PR, and reads the user's dyffle
- * comments on it with every turn they changed): sent with a message.
+ * What a message is about, beyond the subject itself (the buddy knows its PR or step, and reads the
+ * user's comments on it with every turn they changed): sent with a message. A PR's message names a
+ * file, symbol, dyffle comment or finding; a step's an output, a line of it or an output comment.
  */
 export interface BuddyContext {
   readonly file?: string;
   /** dyffle node id of a symbol. */
   readonly symbol?: string;
-  /** The id of one of the user's dyffle comments on this PR (`c1`): the message is about it. */
+  /** The id of one of the user's comments on this subject (a dyffle comment `c1`, or an output comment): the message is about it. */
   readonly comment?: string;
   /** A finding the user asked about, in words. */
   readonly finding?: string;
+  /** A step's output, by name. */
+  readonly output?: string;
+  /** A 1-based line of that output's source text. */
+  readonly line?: number;
 }
 
 /**
@@ -875,13 +904,16 @@ export type BuddyEntry =
 /** `thinking`: a turn runs, no text yet; `streaming`: reply text is arriving; `error`: the last turn failed. */
 export type BuddyStatus = 'idle' | 'thinking' | 'streaming' | 'error';
 
-/** `GET runs/:id/review/:pr/buddy`: one PR's buddy conversation and fix list. */
+/** `GET runs/:id/review/:pr/buddy` or `GET runs/:id/steps/:path/buddy`: one subject's buddy conversation and fix list. */
 export interface BuddyView {
   readonly runId: string;
-  /** The PR's id now; a buddy opened as `<repo>` follows the repo's first PR once it is `<repo>:<n>`. */
+  /** What it reviews: the PR with its id now, or the step with its user-form label. */
+  readonly subject: ReviewSubject;
+  /** The PR's id now ('' for a step); a buddy opened as `<repo>` follows the repo's first PR once it is `<repo>:<n>`. */
   readonly pr: string;
+  /** The PR's repo ('' for a step). */
   readonly repo: string;
-  /** The PR's title: `a · 2. API` for a slice's PR, else the repo. */
+  /** The PR's title (`a · 2. API` for a slice's PR, else the repo), or the step's user form. */
   readonly title: string;
   readonly status: BuddyStatus;
   /** Why the last turn failed, while `error`. */
@@ -891,7 +923,7 @@ export interface BuddyView {
   readonly fixes: readonly ReviewFix[];
   /** The buddy finished the review (the user said they're done); a new message reopens it. */
   readonly done: boolean;
-  /** How many line comments the user made on this PR in dyffle's diff view: the buddy reads them. */
+  /** How many line comments the user made on this subject (in dyffle's diff view, or on the step's outputs): the buddy reads them. */
   readonly comments: number;
 }
 
@@ -986,7 +1018,7 @@ export interface BuddyDecisionBody {
  * `GET …/buddy/events` frames. `snapshot` first (the whole view), then: `entry` adds or replaces
  * an entry by id; `delta` appends reply text to the entry with that id (creating a buddy entry when
  * it isn't there yet); `status`; `fixes` (the whole list and the done flag); `comments` (the user
- * saved their dyffle comments: how many there are now).
+ * saved their comments: how many there are now, and for a step its output review).
  */
 export type BuddyFrame =
   | { readonly type: 'snapshot'; readonly view: BuddyView }
@@ -994,7 +1026,8 @@ export type BuddyFrame =
   | { readonly type: 'delta'; readonly entryId: string; readonly text: string }
   | { readonly type: 'status'; readonly status: BuddyStatus; readonly error?: string }
   | { readonly type: 'fixes'; readonly fixes: readonly ReviewFix[]; readonly done: boolean }
-  | { readonly type: 'comments'; readonly count: number };
+  /** For a step, `review` is its whole output review as saved now (comments, overall, viewed). */
+  | { readonly type: 'comments'; readonly count: number; readonly review?: OutputReview };
 
 // ---- speech -----------------------------------------------------------------------------------
 

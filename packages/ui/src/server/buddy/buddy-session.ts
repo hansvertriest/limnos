@@ -102,6 +102,8 @@ export class BuddySession {
     const draft = this.draft;
     return {
       runId: this.runId,
+      // Sessions are PR subjects until subject-sources lands; then the source names the subject.
+      subject: { kind: 'pr', pr: this.key, id: this.name.id },
       pr: this.name.id,
       repo: this.name.repo,
       title: this.name.title,

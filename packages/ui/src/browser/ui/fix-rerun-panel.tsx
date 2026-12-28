@@ -24,7 +24,7 @@ export function FixRerunPanel({ runId, repo, onClose }: {
   const status = view?.run.status;
   const choices = pointChoices(nodes);
   const panel = useMemo(
-    () => new FixRerun(api, runId, repo, defaultPoint(nodes, buddy.fixes.value, status, [], view?.run.pausedBefore) ?? choices[0]?.point ?? '', undefined, (all, steps) => defaultPoint(runView.state.value?.nodes ?? [], all, runView.state.value?.run.status, steps, runView.state.value?.run.pausedBefore)),
+    () => new FixRerun(api, runId, repo, defaultPoint(nodes, buddy.fixes.value, status, view?.run.pausedBefore) ?? choices[0]?.point ?? '', undefined, all => defaultPoint(runView.state.value?.nodes ?? [], all, runView.state.value?.run.status, runView.state.value?.run.pausedBefore)),
     [runId, repo],
   );
   useEffect(() => {

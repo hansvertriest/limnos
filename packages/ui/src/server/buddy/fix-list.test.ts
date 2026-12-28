@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { file, hunk, prReview } from '../../browser/state/review-fixtures.test-support.js';
-import { FixList, FixListMarkdown, FixLocator, FixRejected } from './fix-list.js';
+import type { Pipeline } from '@limnos/engine';
+import { FixList, FixListMarkdown, FixLocator, FixRejected, StepFixLocator, pipelineFixSteps, where } from './fix-list.js';
 
 const AT = '2026-12-28T10:00:00.000Z';
 const locator = new FixLocator(prReview());
@@ -151,5 +152,29 @@ describe('pipeline fixes', () => {
     expect(markdown).toContain('### 2. `context/implement.md` · step `build` (must)');
     expect(markdown.indexOf('## Must fix')).toBeLessThan(markdown.indexOf('## Pipeline fixes'));
     expect(markdown.split('## Pipeline fixes')[0]).not.toContain('No tests were asked for');
+  });
+});
+
+describe('step fixes', () => {
+  const node = { path: 'build/02-api/implement', label: 'build:02/implement' };
+  const pipeline = { steps: [{ id: 'scope', kind: 'agent' }, { id: 'build', kind: 'stack', steps: [{ id: 'implement', kind: 'agent' }] }] } as unknown as Pipeline;
+  const owner = { pr: '', repo: '' };
+
+  it('ties an output fix to the node and a pipeline fix to the step it changes', () => {
+    const locator = new StepFixLocator(node, pipeline);
+    const { list, fix } = new FixList(owner, []).add({ output: 'summary', line: 3, problem: 'Vague', fix: 'Name the files', priority: 'must' }, locator, 'now');
+    expect(fix).toMatchObject({ output: 'summary', line: 3, steps: [node] });
+    const change = { target: 'pipeline.yaml', step: 'implement', diff: '--- a/pipeline.yaml\n+++ b/pipeline.yaml\n' };
+    expect(list.add({ kind: 'pipeline', pipeline: change, problem: 'p', fix: 'f', priority: 'nice' }, locator, 'now').fix.steps).toEqual([{ path: 'build', label: 'build' }]);
+    expect(pipelineFixSteps(pipeline, { ...change, step: 'nope' })).toEqual([]);
+    expect(where(fix)).toBe('output `summary:3`');
+  });
+
+  it('renders step sections before the PR sections in the run markdown', () => {
+    const fix = { id: 'f1', pr: '', repo: '', output: 'plan', problem: 'p', fix: 'f', priority: 'must', steps: [node], createdAt: '', updatedAt: '' } as const;
+    const markdown = new FixListMarkdown().renderRun({ runId: 'r', steps: [{ title: 'scope', fixes: [fix], done: false }], prs: [{ title: 'backend', fixes: [{ ...fix, output: undefined, pr: 'backend', repo: 'backend' } as never], done: true }] });
+    expect(markdown).toContain('2 fixes from the review of 1 step and 1 PR.');
+    expect(markdown).toContain('Not finished yet: the review of step scope.');
+    expect(markdown.indexOf('## Step scope')).toBeLessThan(markdown.indexOf('## PR backend'));
   });
 });
