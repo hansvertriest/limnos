@@ -1,13 +1,13 @@
 /**
  * @mechanic run-event-stream
  * @responsibility Stream a run's engine events to the browser as Server-Sent Events, starting from a consistent snapshot.
- * @hides An SSE endpoint per run plus one for the run list. Hides joining snapshot and live events without a gap (it subscribes first, sends the run view as a `snapshot` frame whose SSE id is the last event it covers, then every later engine event with its sequence number as the SSE id; a reconnect with Last-Event-ID skips the snapshot and resumes after that event), heartbeats, closing the stream when the run ends, and runs this server does not own: those are polled with getRun every few seconds and sent as fresh snapshots when they change, because their events live in another process (q3).
+ * @hides An SSE endpoint per run plus one for the run list. Hides joining snapshot and live events without a gap (it subscribes first, sends the run view as a `snapshot` frame whose SSE id is the last event it covers, then every later engine event with its sequence number as the SSE id; a reconnect with Last-Event-ID skips the snapshot and resumes after that event), heartbeats, closing the stream when the run ends (never when it pauses), and runs this server does not own: those are polled with getRun every few seconds and sent as fresh snapshots when they change, because their events live in another process (q3). A paused run has no handle, so after `RunPaused` the stream polls, and it follows live again (a fresh snapshot, then events) once a resume from this server gives the registry a new handle.
  * @interface handle(request, response, url) → whether it was a stream route. GET /api/runs/:id/events → snapshot frame, then event frames, then end; GET /api/events → run-list frames.
  * @dependsOn engine-api, live-run-registry, ui-api-contract, engine-event
  * @rejected WebSockets: two-way, needs a protocol and a dependency, while the browser only listens.
  */
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import type { Engine, EngineEvent } from '@limnos/engine';
+import type { Engine, EngineEvent, RunHandle } from '@limnos/engine';
 import { API_PREFIX } from '../contract/ui-api-contract.js';
 import type { RunListFrame, RunStreamFrame, RunView } from '../contract/ui-api-contract.js';
 import type { LiveRunRegistry } from './live-run-registry.js';
@@ -27,6 +27,8 @@ export interface StreamTimings {
 const RUN_EVENTS = new RegExp(`^${API_PREFIX}/runs/([^/]+)/events$`);
 const LIST_EVENTS = `${API_PREFIX}/events`;
 const ENDING: ReadonlySet<EngineEvent['type']> = new Set(['RunFinished', 'RunFailed']);
+/** Events that change a run's line in the run list. */
+const LIST_CHANGES: ReadonlySet<EngineEvent['type']> = new Set(['RunStarted', 'StepStarted', 'RunFinished', 'RunFailed', 'RunPaused', 'RunResumed', 'PauseRequested', 'PauseCancelled']);
 
 /** Where a stream's frames go: an SSE connection of its own, or one topic of the multiplexed stream. */
 export interface FrameSink {
@@ -178,6 +180,14 @@ export class RunEventStream {
       if (ENDING.has(event.type)) {
         connection.send('end', { type: 'end', status: event.type === 'RunFinished' ? 'succeeded' : 'failed' } satisfies RunStreamFrame);
         connection.close();
+      } else if (event.type === 'RunPaused') {
+        // The handle is done; whoever resumes the run continues the stream with a new one.
+        stop();
+        void this.views.read(runId).then(view => {
+          if (view !== undefined && !connection.isClosed) {
+            this.poll(connection, runId, view, handle);
+          }
+        }, () => connection.close());
       }
     };
     const stop = handle.subscribe(event => {
@@ -210,8 +220,12 @@ export class RunEventStream {
     }, () => connection.close());
   }
 
-  /** A run another process (or nobody) runs: snapshots when it changes, until it has ended. */
-  private poll(connection: FrameSink, runId: string, first: RunView): void {
+  /**
+   * A run another process (or nobody) runs, or a paused one: snapshots when it changes, until it
+   * has ended. When this server gets a handle for it (other than `left`, the one a pause just
+   * ended), the stream follows it live from there.
+   */
+  private poll(connection: FrameSink, runId: string, first: RunView, left?: RunHandle): void {
     let last = '';
     const sendIfChanged = (view: RunView): boolean => {
       const signature = JSON.stringify(view);
@@ -219,7 +233,7 @@ export class RunEventStream {
         last = signature;
         connection.send('snapshot', { type: 'snapshot', view, seq: 0 } satisfies RunStreamFrame);
       }
-      if (view.run.status !== 'running') {
+      if (view.run.status !== 'running' && view.run.status !== 'paused') {
         connection.send('end', { type: 'end', status: view.run.status } satisfies RunStreamFrame);
         connection.close();
         return false;
@@ -230,6 +244,12 @@ export class RunEventStream {
       return;
     }
     const timer = setInterval(() => {
+      const handle = this.registry.handle(runId);
+      if (handle !== undefined && handle !== left) {
+        clearInterval(timer);
+        this.followLive(connection, runId, undefined);
+        return;
+      }
       void this.views.read(runId).then(view => {
         if (view !== undefined && !connection.isClosed) {
           sendIfChanged(view);
@@ -251,7 +271,7 @@ export class RunEventStream {
       }
     };
     const stop = this.engine.subscribe(event => {
-      if (event.type === 'RunStarted' || event.type === 'StepStarted' || ENDING.has(event.type)) {
+      if (LIST_CHANGES.has(event.type)) {
         void refresh().catch(() => undefined);
       }
     });

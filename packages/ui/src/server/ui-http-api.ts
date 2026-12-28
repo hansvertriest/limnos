@@ -2,7 +2,7 @@
  * @mechanic ui-http-api
  * @responsibility Translate HTTP/JSON requests into engine-api calls and engine results into the wire contract.
  * @hides A thin router (a route table over Node `http`). Hides the URL scheme, JSON (de)serialisation, multipart rerun bodies, step-paths in URLs in their storage form via step-path-codec, mapping validation-error[] to 422 and unknown runs or nodes to 404, staging uploaded extra-context files inside the project root before calling rerun or planRerun (deleted once the engine has copied them), and the localhost guard: requests whose Host or Origin is not the server's own are refused, so no web page can start a paid run.
- * @interface handle(request, response, url) → whether it was an API route. Routes (all JSON, under `/api`): GET pipelines; POST validate {path}; POST runs {run request} → {runId}; GET runs?pipeline&limit; GET runs/:id → run view; GET runs/:id/pipeline; GET runs/:id/extra-context; GET runs/:id/review → the run's PRs; GET runs/:id/review/:pr → one PR's review (`:pr` is the PR id, `<repo>` or `<repo>:<n>`, URL-encoded); the PR's Review Buddy under runs/:id/review/:pr/buddy: GET → buddy view, POST start, POST messages {text, context? {file?, symbol?, comment? (a dyffle comment id), finding?}, voice?} → 202, POST stop, POST finish (Finish review: declines pending cards, marks the review done), POST proposals/:pid {decision}, PATCH and DELETE fixes/:fid (a pipeline fix's `pipeline` {target?, step?, diff?} is checked again), POST fixes/:fid/save (Save to project file: a pipeline fix's change into the project's pipeline or context file) → {file}, GET fixes.md → {markdown, file?}; GET runs/:id/fixes → every PR's fix list in one markdown {runId, markdown, file?, prs}; GET runs/:id/nodes/:path/(output/:name | transcript | logs/:stream | context); POST runs/:id/rerun/preview and POST runs/:id/rerun (JSON, or multipart: request + files) → preview | {runId}; POST runs/:id/cancel {force?} (force kills the current step at once, like a second Ctrl-C).
+ * @interface handle(request, response, url) → whether it was an API route. Routes (all JSON, under `/api`): GET pipelines; POST validate {path}; POST runs {run request} → {runId}; GET runs?pipeline&limit; GET runs/:id → run view; GET runs/:id/pipeline; GET runs/:id/extra-context; GET runs/:id/review → the run's PRs; GET runs/:id/review/:pr → one PR's review (`:pr` is the PR id, `<repo>` or `<repo>:<n>`, URL-encoded); the PR's Review Buddy under runs/:id/review/:pr/buddy: GET → buddy view, POST start, POST messages {text, context? {file?, symbol?, comment? (a dyffle comment id), finding?}, voice?} → 202, POST stop, POST finish (Finish review: declines pending cards, marks the review done), POST proposals/:pid {decision}, PATCH and DELETE fixes/:fid (a pipeline fix's `pipeline` {target?, step?, diff?} is checked again), POST fixes/:fid/save (Save to project file: a pipeline fix's change into the project's pipeline or context file) → {file}, GET fixes.md → {markdown, file?}; GET runs/:id/fixes → every PR's fix list in one markdown {runId, markdown, file?, prs}; GET runs/:id/nodes/:path/(output/:name | transcript | logs/:stream | context); POST runs/:id/rerun/preview and POST runs/:id/rerun (JSON, or multipart: request + files) → preview | {runId}; POST runs/:id/cancel {force?} (force kills the current step at once, like a second Ctrl-C); POST runs/:id/pause {cancel?} (the run pauses after its current step, wherever it runs; `cancel` withdraws the request) → {runId, pauseRequested}; POST runs/:id/resume (a paused run continues in place, followed live by this server) → {runId}.
  * @dependsOn engine-api, step-path-codec, live-run-registry, pr-review, review-buddy, ui-api-contract, validation-error, run-request, rerun-preview-result
  * @rejected Letting the server read `runs/` files directly for what engine-api lacks: it would be a second reader of the run-store layout (r20).
  * @invariant Holds no state and makes no decisions: one engine call (or registry, review or buddy call) per route.
@@ -15,6 +15,7 @@ import type {
   ApiError,
   SavedFix,
   CancelResult,
+  PauseAnswer,
   NodeLog,
   NodeOutput,
   PipelineEntry,
@@ -81,6 +82,8 @@ export class UiHttpApi {
       { method: 'GET', pattern: new RegExp(`${run}/pipeline$`), handle: r => this.runPipeline(r) },
       { method: 'GET', pattern: new RegExp(`${run}/extra-context$`), handle: r => this.extraContext(r) },
       { method: 'POST', pattern: new RegExp(`${run}/cancel$`), handle: r => this.cancel(r) },
+      { method: 'POST', pattern: new RegExp(`${run}/pause$`), handle: r => this.pause(r) },
+      { method: 'POST', pattern: new RegExp(`${run}/resume$`), handle: r => this.resume(r) },
       { method: 'POST', pattern: new RegExp(`${run}/rerun/preview$`), handle: r => this.rerun(r, 'preview') },
       { method: 'POST', pattern: new RegExp(`${run}/rerun$`), handle: r => this.rerun(r, 'start') },
       { method: 'GET', pattern: new RegExp(`${run}/review$`), handle: r => this.review(r) },
@@ -197,6 +200,30 @@ export class UiHttpApi {
       return message(409, `run ${runId} was not started by this UI (or has ended): cancel it where it runs, with Ctrl-C`);
     }
     return { status: 202, body: { runId, cancelled: true, force: force === true } satisfies CancelResult };
+  }
+
+  private async pause({ params, request }: RouteRequest): Promise<Reply> {
+    const [runId = ''] = params;
+    const cancel = (await readJson(request))['cancel'];
+    if (cancel !== undefined && typeof cancel !== 'boolean') {
+      throw new BadRequest('`cancel` must be true or false');
+    }
+    const result = cancel === true ? await this.engine.cancelPause(runId) : await this.engine.pauseRun(runId);
+    if (!result.ok) {
+      return refused(result.errors);
+    }
+    return { status: 202, body: { runId, pauseRequested: cancel !== true } satisfies PauseAnswer };
+  }
+
+  /** Continues a paused run in place; this server then follows it live and may cancel it. */
+  private async resume({ params }: RouteRequest): Promise<Reply> {
+    const [runId = ''] = params;
+    const resumed = await this.engine.resumeRun(runId);
+    if (!resumed.ok) {
+      return refused(resumed.errors);
+    }
+    this.registry.track(resumed.handle);
+    return { status: 202, body: { runId: resumed.handle.runId } satisfies StartedRun };
   }
 
   private async rerun({ params, request }: RouteRequest, action: 'preview' | 'start'): Promise<Reply> {
@@ -459,6 +486,17 @@ function ok(body: unknown): Reply {
 
 function invalid(errors: readonly ValidationError[]): Reply {
   return { status: 422, body: { errors } satisfies ApiError };
+}
+
+/** A pause or resume the engine refused: an unknown run is 404, one in the wrong state 409, anything else 422. */
+function refused(errors: readonly ValidationError[]): Reply {
+  if (errors.some(error => error.code === 'unknown-run')) {
+    return message(404, errors.map(error => error.message).join('; '));
+  }
+  if (errors.some(error => error.code === 'invalid-run-state')) {
+    return message(409, errors.map(error => error.message).join('; '));
+  }
+  return invalid(errors);
 }
 
 function message(status: number, text: string): Reply {

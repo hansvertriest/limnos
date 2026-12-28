@@ -104,7 +104,7 @@ export class ReviewService {
         prs.push(await this.summary(pr, data, attribution, checks, counts));
       }
     }
-    return { runId, runStatus: details.run.status, partial: details.run.status === 'running', prs };
+    return { runId, runStatus: details.run.status, partial: details.run.status === 'running' || details.run.status === 'paused', prs };
   }
 
   /** The PRs of a run in order (repo by repo, slices in stack order); undefined for an unknown run. */
@@ -343,7 +343,7 @@ export class ReviewService {
       baseSha: pr.baseSha,
       headBranch: pr.headBranch,
       headSha: pr.headSha,
-      partial: pr.run.status === 'running',
+      partial: pr.run.status === 'running' || pr.run.status === 'paused',
       commits: data.commits.length,
       files: data.diff.length,
       additions: data.diff.reduce((sum, file) => sum + file.additions, 0),

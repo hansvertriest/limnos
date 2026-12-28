@@ -51,7 +51,7 @@ All under `/api`.
 | `POST /validate` | `{ path }` | `200 PipelineEntry`, or `422` |
 | `POST /runs` | `{ pipeline, inputs?, repos?, to? }` (pipeline path, inputs and repo paths relative to the project root) | `201 { runId }`, or `422`. The server owns the run. |
 | `GET /runs?pipeline=&limit=` | | `RunSummary[]`, newest first |
-| `GET /runs/:id` | | `RunView`: `{ run, nodes, refs, owned }`; `nodes` in run order, each a `StepRun` plus `label` |
+| `GET /runs/:id` | | `RunView`: `{ run, nodes, refs, owned, pauseRequested }` (`pauseRequested`: a running run asked to pause that hasn't yet); `nodes` in run order, each a `StepRun` plus `label` |
 | `GET /runs/:id/pipeline` | | The run's snapshot pipeline: `{ valid: true, pipeline }` or `{ valid: false, errors }` |
 | `GET /runs/:id/extra-context` | | `ExtraContextItem[]` (inherited first, each with its text) |
 | `GET /runs/:id/nodes/:path/output/:name` | | `{ name, text }` |
@@ -77,6 +77,8 @@ All under `/api`.
 | `POST /runs/:id/rerun/preview` | `RerunBody` | `200 RerunPreview` (from `planRerun`, nothing is created), or `422`. `pipelineDir` (a folder laid out like a snapshot, relative to the project root, e.g. a suggested pipeline) excludes `snapshot` and `pipeline` |
 | `POST /runs/:id/rerun` | `RerunBody` | `201 { runId }`, or `422`. The server owns the run. |
 | `POST /runs/:id/cancel` | `{ force? }` (optional) | `202 { runId, cancelled: true, force }`, or `409` if this server doesn't own the run. `force: true` kills the current step at once, like a second Ctrl-C in the CLI |
+| `POST /runs/:id/pause` | `{ cancel? }` (optional) | `202 { runId, pauseRequested }`: the run pauses after its current step (wherever it runs: from the UI or a terminal) and becomes `paused`; `cancel: true` withdraws a request it hasn't acted on yet. `404` unknown run, `409` a run that isn't running |
+| `POST /runs/:id/resume` | | `202 { runId }`: a paused run continues in place, on its own snapshot, and this server owns it from then on (it can cancel it). `404` unknown run, `409` a run that isn't paused, `422` a snapshot that doesn't load. To continue with an edited pipeline, Reforge from the `pausedBefore` node instead |
 
 ### Rerun body
 
@@ -301,12 +303,17 @@ For a run **this server owns** (started from the UI):
 2. `event` `{ type, event: EngineEvent }` for every later event, with `event.seq` as the SSE `id`.
 3. `end` `{ type, status }` after `RunFinished` or `RunFailed`; then the stream closes.
 
+A pause doesn't end the stream: after `RunPaused` the server polls the paused run (below), and when
+it is resumed from this server, the stream follows it live again with a fresh `snapshot` and then
+its events from `RunResumed` on.
+
 A client that reconnects with `Last-Event-ID: <seq>` (EventSource does this itself) gets no
 snapshot, only the events after `<seq>`.
 
 For any **other run** (started from a terminal, or already ended), the events live in another
 process: the server polls the run every two seconds and sends a `snapshot` (with `seq: 0` and no SSE
-id) whenever it changed, then `end` once the run is no longer running. There are no agent messages
+id) whenever it changed, then `end` once the run has ended (`succeeded` or `failed`; a `paused` run
+keeps its stream open). There are no agent messages
 for such a run while it runs.
 
 An unknown run answers `404` instead of a stream.
@@ -328,4 +335,5 @@ fresh snapshot. An unknown run or repo answers `404`.
 ### `GET /api/events`
 
 `runs` `{ type, runs: RunSummary[] }`: the run list, first at once, then whenever a run this server
-runs starts a run or step or ends, and when polling sees the list change.
+runs starts a run or step, ends, pauses or resumes, or gets or loses a pause request, and when
+polling sees the list change.

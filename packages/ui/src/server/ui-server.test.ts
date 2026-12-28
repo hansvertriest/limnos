@@ -12,7 +12,7 @@ import { routes } from '../contract/ui-api-contract.js';
 import type { ApiError, BuddyFrame, BuddyView, FixesMarkdown, RunFixes, NodeLog, PipelineEntry, PrReview, RunListFrame, RunReview, RunStreamFrame, RunView, SpeechStatus, StartedRun, StreamFrame, StreamTopic } from '../contract/ui-api-contract.js';
 import { FakeBuddyAgent, says } from '../testing/fake-buddy-agent.js';
 import { GatedExecutor, SseReader, testProject } from '../testing/ui-test-kit.js';
-import type { TestProject } from '../testing/ui-test-kit.js';
+import type { SseFrame, TestProject } from '../testing/ui-test-kit.js';
 import { startUiServer } from './ui-server.js';
 import type { UiServer } from './ui-server.js';
 import { UPLOADS_DIR } from './upload-stager.js';
@@ -23,6 +23,21 @@ let config: EngineConfig;
 let server: UiServer;
 let base: string;
 let buddyAgent: FakeBuddyAgent;
+
+/** A step to pause after (`wait`, held by the gate) and one to pause before. */
+const PAUSE_PIPELINE = `name: ui-pause
+inputs:
+  a: { type: git, base: main }
+steps:
+  - id: wait
+    kind: command
+    run: echo wait
+    git: { commit: none }
+  - id: last
+    kind: command
+    run: echo last
+    git: { commit: none }
+`;
 
 beforeEach(async () => {
   project = await testProject();
@@ -209,6 +224,54 @@ describe('the UI server', () => {
 
     elsewhere.handle.cancel();
     await elsewhere.handle.done;
+  });
+
+  it('pauses an owned run after its current step, withdraws and renews the request, and resumes it in place on the same stream', async () => {
+    executor.close();
+    await writeFile(join(project.root, 'pipelines/ui-pause.yaml'), PAUSE_PIPELINE);
+    const started = await call<StartedRun>('POST', routes.runs(), { pipeline: 'pipelines/ui-pause.yaml', repos: { a: 'a' } });
+    const runId = started.body.runId;
+    await waitFor(async () => (await call<RunView>('GET', routes.run(runId))).body.nodes.some(node => node.path === 'wait' && node.status === 'running'));
+    const { reader } = await SseReader.open(`${base}${routes.runEvents(runId)}`);
+    expect((await reader.next())?.event).toBe('snapshot');
+
+    expect((await call('POST', routes.pause(runId), { cancel: 'yes' })).status).toBe(400);
+    expect(await call('POST', routes.pause(runId))).toEqual({ status: 202, body: { runId, pauseRequested: true } });
+    expect((await call<RunView>('GET', routes.run(runId))).body.pauseRequested).toBe(true);
+    expect(await call('POST', routes.pause(runId), { cancel: true })).toEqual({ status: 202, body: { runId, pauseRequested: false } });
+    expect((await call<RunView>('GET', routes.run(runId))).body.pauseRequested).toBe(false);
+    expect((await call<ApiError>('POST', routes.resume(runId))).status).toBe(409);
+    expect((await call('POST', routes.pause(runId))).status).toBe(202);
+    executor.open();
+
+    const paused = await settle(runId);
+    expect(paused.run).toMatchObject({ status: 'paused', pausedBefore: 'last' });
+    expect(paused).toMatchObject({ owned: false, pauseRequested: false });
+    expect(paused.nodes.map(node => [node.path, node.status])).toEqual([['wait', 'succeeded'], ['last', 'pending']]);
+    expect((await call<RunReview>('GET', routes.review(runId))).body.partial).toBe(true);
+    // The stream stays open past the pause: the event, then a polled snapshot of the paused run.
+    const seen: SseFrame[] = [];
+    while (!seen.some(frame => frame.event === 'snapshot' && (frame.data as Extract<RunStreamFrame, { type: 'snapshot' }>).view.run.status === 'paused')) {
+      const frame = await reader.next();
+      expect(frame?.event).not.toBe('end');
+      seen.push(frame as SseFrame);
+    }
+    expect(seen.some(frame => frame.event === 'event' && (frame.data as Extract<RunStreamFrame, { type: 'event' }>).event.type === 'RunPaused')).toBe(true);
+
+    expect((await call<ApiError>('POST', routes.pause(runId))).status).toBe(409);
+    expect((await call<ApiError>('POST', routes.pause('20261224-0000-abc'))).status).toBe(404);
+    expect((await call<ApiError>('POST', routes.resume('20261224-0000-abc'))).status).toBe(404);
+    expect(await call('POST', routes.resume(runId))).toEqual({ status: 202, body: { runId } });
+    expect((await call<ApiError>('POST', routes.resume(runId))).status).toBe(409);
+
+    // Followed live again: a fresh snapshot of the owned run, its events from RunResumed on, then end.
+    const rest = await reader.rest();
+    const snapshot = rest.find(frame => frame.event === 'snapshot' && (frame.data as Extract<RunStreamFrame, { type: 'snapshot' }>).view.owned);
+    expect(snapshot).toBeDefined();
+    expect(rest.at(-1)).toEqual({ event: 'end', data: { type: 'end', status: 'succeeded' } });
+    const done = await settle(runId);
+    expect(done.run.status).toBe('succeeded');
+    expect(done.nodes.map(node => node.status)).toEqual(['succeeded', 'succeeded']);
   });
 
   it('at start, ends a run whose process died mid-run, and leaves one a live process runs; the run stream then ends', async () => {

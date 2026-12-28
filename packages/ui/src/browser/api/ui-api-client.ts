@@ -2,7 +2,7 @@
  * @mechanic ui-api-client
  * @responsibility Be the browser's only way to reach the server.
  * @hides A browser module. Hides URLs, fetch, JSON, multipart for extra-context files, turning 422 bodies into validation errors keyed by field, one multiplexed EventSource per tab for every stream (stream-mux.ts) with reconnect, and the offline state (server unreachable) as one signal the shell shows.
- * @interface One typed method per route (listRuns, getRun, readOutput, cancel, …) returning ui-api-contract shapes; streamRun(id, onFrame), streamRuns(onFrame), streamBuddy(id, repo, onFrame) and streamViewer(id, pr, onEvent) → unsubscribe; the `online` signal.
+ * @interface One typed method per route (listRuns, getRun, readOutput, cancel, pause, resume, …) returning ui-api-contract shapes; streamRun(id, onFrame), streamRuns(onFrame), streamBuddy(id, repo, onFrame) and streamViewer(id, pr, onEvent) → unsubscribe; the `online` signal.
  * @dependsOn ui-api-contract
  * @rejected Screens calling fetch themselves: URLs and error handling get copied into every screen and drift from the server.
  */
@@ -10,7 +10,7 @@ import { signal } from '@preact/signals';
 import type { ReadonlySignal } from '@preact/signals';
 import { StreamMux } from './stream-mux';
 import { RERUN_FILES_FIELD, RERUN_REQUEST_FIELD, routes } from '../../contract/ui-api-contract';
-import type { ApiError, BuddyContext, BuddyFrame, BuddyView, CancelBody, CancelResult, ExtraContextItem, FixesMarkdown, FixPatch, LogStream, NodeContextEntry, NodeLog, NodeOutput, PipelineEntry, RerunBody, RerunPreview, RunFixes, RunListFrame, RunPipeline, RunReview, RunStreamFrame, RunSummary, RunView, SavedFix, SpeechStatus, StartedRun, StartRunBody, TranscriptEntry, TranscriptionResult, ValidationError } from '../../contract/ui-api-contract';
+import type { ApiError, BuddyContext, BuddyFrame, BuddyView, CancelBody, CancelResult, ExtraContextItem, FixesMarkdown, FixPatch, LogStream, NodeContextEntry, NodeLog, NodeOutput, PauseAnswer, PipelineEntry, RerunBody, RerunPreview, RunFixes, RunListFrame, RunPipeline, RunReview, RunStreamFrame, RunSummary, RunView, SavedFix, SpeechStatus, StartedRun, StartRunBody, TranscriptEntry, TranscriptionResult, ValidationError } from '../../contract/ui-api-contract';
 
 /** A call the server answered with a non-2xx status, or that never reached it (`status` 0). */
 export class ApiFailure extends Error {
@@ -227,6 +227,16 @@ export class UiApiClient {
 
   public cancel(runId: string, options: CancelBody = {}): Promise<CancelResult> {
     return this.json('POST', routes.cancel(runId), options);
+  }
+
+  /** Asks a running run to pause after its current step; `cancel` withdraws the request. */
+  public pause(runId: string, options: { cancel?: boolean } = {}): Promise<PauseAnswer> {
+    return this.json('POST', routes.pause(runId), options);
+  }
+
+  /** Continues a paused run in place. */
+  public resume(runId: string): Promise<StartedRun> {
+    return this.json('POST', routes.resume(runId), {});
   }
 
   public listPipelines(): Promise<PipelineEntry[]> {

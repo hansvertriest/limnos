@@ -57,6 +57,8 @@ export const routes = {
   runEvents: (runId: string) => `${routes.run(runId)}/events`,
   extraContext: (runId: string) => `${routes.run(runId)}/extra-context`,
   cancel: (runId: string) => `${routes.run(runId)}/cancel`,
+  pause: (runId: string) => `${routes.run(runId)}/pause`,
+  resume: (runId: string) => `${routes.run(runId)}/resume`,
   rerun: (runId: string) => `${routes.run(runId)}/rerun`,
   rerunPreview: (runId: string) => `${routes.run(runId)}/rerun/preview`,
   node: (runId: string, path: string) => `${routes.run(runId)}/nodes/${encodeURIComponent(path)}`,
@@ -98,6 +100,8 @@ export interface RunView {
   readonly nodes: readonly NodeView[];
   readonly refs: Refs | null;
   readonly owned: boolean;
+  /** A running run that was asked to pause and hasn't yet: it pauses after its current step. */
+  readonly pauseRequested: boolean;
 }
 
 /** One pipeline file of the project (`GET pipelines`, `POST validate`). */
@@ -166,6 +170,17 @@ export interface CancelResult {
   readonly runId: string;
   readonly cancelled: true;
   readonly force: boolean;
+}
+
+/** `POST runs/:id/pause`: `cancel` withdraws a pause request the run hasn't acted on yet. */
+export interface PauseBody {
+  readonly cancel?: boolean;
+}
+
+/** `POST runs/:id/pause` (`202`): whether a pause is now requested. The run pauses after its current step. */
+export interface PauseAnswer {
+  readonly runId: string;
+  readonly pauseRequested: boolean;
 }
 
 /** Any non-2xx answer: `422` carries validation errors, every other status a message. */

@@ -23,6 +23,7 @@ export class RunViewReader {
       nodes: details.steps.map((node): NodeView => ({ ...node, label: userLabel(node.path) })),
       refs: refs ?? null,
       owned: this.registry.isOwned(runId),
+      pauseRequested: details.pauseRequest !== undefined,
     };
   }
 }
