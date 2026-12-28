@@ -1,7 +1,7 @@
 /**
  * @mechanic ui-router
  * @responsibility Map the browser's URL to a screen and its selection.
- * @hides Hash routes: runs, run/:id with node path and tab, new, validate, run/:id/rerun with from and mode, run/:id/review with repo, file and symbol. Hides parsing and writing them, so a node, tab or rerun form can be linked and survives a reload.
+ * @hides Hash routes: runs, run/:id with node path and tab, new, validate, run/:id/rerun with from, mode and the repo whose fix list fills the extra context, run/:id/review with repo, file and symbol. Hides parsing and writing them, so a node, tab or rerun form can be linked and survives a reload.
  * @interface the `route` signal { screen, … }; navigate(route, { replace? }); href(route).
  * @rejected A router library: five routes don't need one; and no URL state at all, which loses the selection on reload.
  */
@@ -12,7 +12,8 @@ import type { ReadonlySignal, Signal } from '@preact/signals';
 export type Route =
   | { readonly screen: 'runs'; readonly pipeline?: string }
   | { readonly screen: 'run'; readonly runId: string; readonly node?: string; readonly tab?: string }
-  | { readonly screen: 'rerun'; readonly runId: string; readonly from?: string; readonly mode?: 'reforge' | 'patch' }
+  /** The Reforge / Patch form; `fixes` names the repo whose review fix list fills in the extra context. */
+  | { readonly screen: 'rerun'; readonly runId: string; readonly from?: string; readonly mode?: 'reforge' | 'patch'; readonly fixes?: string }
   /** A run's review: the PR of `repo`, its file `file` and changed symbol `sym` (a dyffle node id). */
   | { readonly screen: 'review'; readonly runId: string; readonly repo?: string; readonly file?: string; readonly sym?: string }
   | { readonly screen: 'new'; readonly pipeline?: string }
@@ -20,7 +21,7 @@ export type Route =
 
 /**
  * Parses and writes `#/…` URLs:
- * `#/runs?pipeline=`, `#/run/<id>?node=&tab=`, `#/run/<id>/rerun?from=&mode=`, `#/run/<id>/review?repo=&file=&sym=`,
+ * `#/runs?pipeline=`, `#/run/<id>?node=&tab=`, `#/run/<id>/rerun?from=&mode=&fixes=`, `#/run/<id>/review?repo=&file=&sym=`,
  * `#/new?pipeline=`, `#/validate?path=`.
  */
 export class HashCodec {
@@ -38,6 +39,7 @@ export class HashCodec {
           runId,
           ...optional('from', query.get('from')),
           ...mode === 'patch' || mode === 'reforge' ? { mode } : {},
+          ...optional('fixes', query.get('fixes')),
         };
       }
       if (rest === 'review') {
@@ -67,7 +69,7 @@ export class HashCodec {
       case 'run':
         return `#/run/${encodeURIComponent(route.runId)}${queryOf({ node: route.node, tab: route.tab })}`;
       case 'rerun':
-        return `#/run/${encodeURIComponent(route.runId)}/rerun${queryOf({ from: route.from, mode: route.mode })}`;
+        return `#/run/${encodeURIComponent(route.runId)}/rerun${queryOf({ from: route.from, mode: route.mode, fixes: route.fixes })}`;
       case 'review':
         return `#/run/${encodeURIComponent(route.runId)}/review${queryOf({ repo: route.repo, file: route.file, sym: route.sym })}`;
       case 'new':

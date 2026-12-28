@@ -312,6 +312,12 @@ function Fixes({ state }: { readonly state: BuddyState }) {
   return (
     <div class="bdl bdf">
       {state.view?.done === true && <div class="bdn">The review is done: {fixes.length} {fixes.length === 1 ? 'fix' : 'fixes'}.</div>}
+      {state.view !== null && !state.view.done && (
+        <div class="bdn bdfin">
+          <span>Rerun with these fixes opens once the review is finished.</span>
+          <button class="sec" disabled={state.view.status !== 'idle' && state.view.status !== 'error'} onClick={() => void finishReview()}>Finish review</button>
+        </div>
+      )}
       {fixes.length === 0 && <div class="kd">No fixes yet. They appear here as you agree on them with the buddy.</div>}
       {fixes.map((fix, index) => <FixRow key={fix.id} fix={fix} number={index + 1} />)}
       {decided.length > 0 && (
@@ -322,6 +328,12 @@ function Fixes({ state }: { readonly state: BuddyState }) {
       )}
     </div>
   );
+}
+
+/** Asks the buddy to wrap up: it settles a pending card, then shows the whole fix list. */
+async function finishReview(): Promise<void> {
+  buddy.setTab('chat');
+  await buddy.send('I\'m done with the review. Please finish it.');
 }
 
 function FixRow({ fix, number }: { readonly fix: ReviewFix; readonly number: number }) {

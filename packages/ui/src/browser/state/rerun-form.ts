@@ -2,7 +2,7 @@
  * @mechanic rerun-form
  * @responsibility Own the Reforge / Patch form: build the rerun request, keep its preview current and launch it.
  * @hides A form controller. Hides building the rerun request from the point, mode, snapshot flag, input overrides, `to` and extra context (text plus attached files), asking planRerun for a preview whenever the request changes (debounced, stale answers dropped), putting validation errors on their fields, and launching. Reuse, patch and warnings shown are exactly the preview's; it predicts nothing.
- * @interface openRerun(parent, from?, mode) → form state { request, preview, errors, launching }; set(field, value); canLaunch (only when the preview answers the current form); launch() → new run id.
+ * @interface openRerun(parent, from?, mode) → form state { request, preview, errors, launching }; set(field, value); canLaunch (only when the preview answers the current form); launch() → new run id; rerunCommandLine(parent, draft) → the equivalent `limnos rerun` arguments.
  * @dependsOn ui-api-client, ui-api-contract, rerun-preview-result, validation-error
  * @rejected Working out reuse in the browser from the node order (the mockup's stopgap): it is wrong for patch and misses fingerprint warnings, and r17 forbids it.
  * @invariant The preview shown is the answer to the latest request only; an older answer arriving late is dropped.
@@ -81,6 +81,46 @@ export function buildRerunBody(draft: RerunDraft): RerunBody {
     ...draft.to !== '' ? { to: draft.to } : {},
     ...note !== '' ? { contextTexts: [note] } : {},
   };
+}
+
+/**
+ * The `limnos rerun` arguments that do what the draft does (after `limnos rerun`). A long note is
+ * shortened; `contextFile` stands in for the note when the note is that file's text unchanged.
+ */
+export function rerunCommandLine(runId: string, draft: RerunDraft, contextFile?: string): string {
+  const parts = [runId, `--from ${draft.from}`];
+  if (draft.mode === 'patch') {
+    parts.push('--patch');
+  }
+  if (draft.source === 'snapshot') {
+    parts.push('--snapshot');
+  }
+  if (draft.source === 'file') {
+    parts.push(`--pipeline ${draft.pipelineFile.trim() === '' ? '…' : draft.pipelineFile.trim()}`);
+  }
+  for (const [name, value] of Object.entries(draft.inputs)) {
+    if (value.trim() !== '') {
+      parts.push(`--input ${name}=${value.trim()}`);
+    }
+  }
+  const note = draft.note.trim();
+  if (contextFile !== undefined) {
+    parts.push(`--context-file ${shellWord(contextFile)}`);
+  } else if (note !== '') {
+    parts.push(`--context-text "${note.length > 48 ? `${note.slice(0, 48)}…` : note}"`);
+  }
+  for (const file of draft.files) {
+    parts.push(`--context-file ${file.name}`);
+  }
+  if (draft.to !== '') {
+    parts.push(`--to ${draft.to}`);
+  }
+  return parts.join(' ');
+}
+
+/** A path as one shell word: quoted only when it needs to be. */
+function shellWord(text: string): string {
+  return /^[\w@%+=:,./-]+$/.test(text) ? text : `'${text.replace(/'/g, '\'\\\'\'')}'`;
 }
 
 /** Whether the draft has new extra context (a note or a file). */

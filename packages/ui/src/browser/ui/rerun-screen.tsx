@@ -4,8 +4,8 @@ import type { InputSpec, NodeView, Pipeline, RerunMode, RerunPreview, RunView } 
 import {
   displayNode, pathParts, previewActionDisplay, shortSha, sliceDisplay, slicesOf,
 } from '../presentation/node-presentation';
-import { api, router } from '../services';
-import { RerunForm, initialDraft, pointOf } from '../state/rerun-form';
+import { api, fixNotes, router } from '../services';
+import { RerunForm, initialDraft, pointOf, rerunCommandLine } from '../state/rerun-form';
 import type { PipelineSource, PreviewState, RerunDraft } from '../state/rerun-form';
 import { OfflineBanner } from './offline-banner';
 import { Empty, Glyph, Hammer, Skeleton, Ticked } from './glyph';
@@ -17,6 +17,8 @@ interface RerunProps {
   readonly runId: string;
   readonly from?: string | undefined;
   readonly mode?: RerunMode | undefined;
+  /** The repo whose review fix list fills in the extra context. */
+  readonly fixes?: string | undefined;
 }
 
 /** Reforge / Patch from a point: a new run on top of a parent, with a live preview from planRerun. */
@@ -42,7 +44,7 @@ export function RerunScreen(props: RerunProps) {
   return <>{head}{!online && <OfflineBanner onRetry={() => location.reload()} />}<Form {...props} view={view.value} pipeline={pipeline} /></>;
 }
 
-function Form({ runId, from, mode, view, pipeline }: RerunProps & { readonly view: RunView; readonly pipeline: Pipeline | undefined }) {
+function Form({ runId, from, mode, fixes, view, pipeline }: RerunProps & { readonly view: RunView; readonly pipeline: Pipeline | undefined }) {
   const inputs = pipeline === undefined ? [] : Object.values(pipeline.inputs);
   const form = useMemo(
     () => new RerunForm(api, runId, initialDraft(from ?? view.nodes[0]?.path ?? '', mode ?? 'reforge'), inputs.filter(i => i.type !== 'git').map(i => i.name)),
@@ -52,6 +54,7 @@ function Form({ runId, from, mode, view, pipeline }: RerunProps & { readonly vie
     form.refresh();
     return () => form.dispose();
   }, [form]);
+  useFixListNote(form, runId, fixes);
   const draft = form.draft.value;
   const preview = form.preview.value;
   const shown = preview.kind === 'ready' ? preview.preview : preview.kind === 'loading' ? preview.last : undefined;
@@ -61,11 +64,11 @@ function Form({ runId, from, mode, view, pipeline }: RerunProps & { readonly vie
     if (draft.to !== '' && steps.indexOf(draft.to) < steps.indexOf(point.split(':')[0] ?? point)) {
       form.set('to', '');
     }
-    router.navigate({ screen: 'rerun', runId, from: point, mode: draft.mode }, { replace: true });
+    router.navigate({ screen: 'rerun', runId, from: point, mode: draft.mode, ...fixes !== undefined ? { fixes } : {} }, { replace: true });
   };
   const chooseMode = (next: RerunMode): void => {
     form.set('mode', next);
-    router.navigate({ screen: 'rerun', runId, from: draft.from, mode: next }, { replace: true });
+    router.navigate({ screen: 'rerun', runId, from: draft.from, mode: next, ...fixes !== undefined ? { fixes } : {} }, { replace: true });
   };
   const launch = async (): Promise<void> => {
     const newRun = await form.launch();
@@ -110,7 +113,7 @@ function Form({ runId, from, mode, view, pipeline }: RerunProps & { readonly vie
           </div>
         </div>
         <Preview state={preview} shown={shown} draft={draft} />
-        <div class="cli"><b>limnos rerun</b> {cliLine(runId, draft)}</div>
+        <div class="cli"><b>limnos rerun</b> {rerunCommandLine(runId, draft)}</div>
         {errors.general.map((message, i) => <div key={i} class="ferr"><Ticked text={message} /></div>)}
         <div class="act">
           <button class="pri" disabled={!form.canLaunch || !api.online.value} onClick={() => void launch()}>
@@ -121,6 +124,32 @@ function Form({ runId, from, mode, view, pipeline }: RerunProps & { readonly vie
       </div>
     </div>
   );
+}
+
+/**
+ * Opened from a review's Rerun with fixes: the note starts as that PR's fix list, the one edited in
+ * the panel when it was, else the review's `fixes.md`.
+ */
+function useFixListNote(form: RerunForm, runId: string, repo: string | undefined): void {
+  useEffect(() => {
+    if (repo === undefined || form.draft.value.note !== '') {
+      return;
+    }
+    const handed = fixNotes.take(runId, repo);
+    if (handed !== undefined) {
+      form.set('note', handed);
+      return;
+    }
+    let live = true;
+    api.getFixesMarkdown(runId, repo).then(fixes => {
+      if (live && form.draft.value.note === '') {
+        form.set('note', fixes.markdown);
+      }
+    }, () => undefined);
+    return () => {
+      live = false;
+    };
+  }, [form, repo]);
 }
 
 /** 1 · Point: the parent's top-level steps and their slices; sub-steps are shown but not pickable. */
@@ -271,7 +300,7 @@ function Inputs({ form, draft, inputs, view }: { readonly form: RerunForm; reado
 }
 
 /** 7 · Preview: exactly what planRerun answered (r17), refreshed as the form changes. */
-function Preview({ state, shown, draft }: { readonly state: PreviewState; readonly shown: RerunPreview | undefined; readonly draft: RerunDraft }) {
+export function Preview({ state, shown, draft }: { readonly state: PreviewState; readonly shown: RerunPreview | undefined; readonly draft: RerunDraft }) {
   const status = state.kind === 'loading'
     ? <span class="ne" style={{ letterSpacing: 0, textTransform: 'none' }}>updating…</span>
     : null;
@@ -370,33 +399,4 @@ function stepsFrom(pipeline: Pipeline | undefined, point: string): string[] {
   const steps = (pipeline?.steps ?? []).map(step => step.id);
   const start = steps.indexOf(point.split(':')[0] ?? point);
   return start < 0 ? steps : steps.slice(start);
-}
-
-function cliLine(runId: string, draft: RerunDraft): string {
-  const parts = [runId, `--from ${draft.from}`];
-  if (draft.mode === 'patch') {
-    parts.push('--patch');
-  }
-  if (draft.source === 'snapshot') {
-    parts.push('--snapshot');
-  }
-  if (draft.source === 'file') {
-    parts.push(`--pipeline ${draft.pipelineFile.trim() === '' ? '…' : draft.pipelineFile.trim()}`);
-  }
-  for (const [name, value] of Object.entries(draft.inputs)) {
-    if (value.trim() !== '') {
-      parts.push(`--input ${name}=${value.trim()}`);
-    }
-  }
-  const note = draft.note.trim();
-  if (note !== '') {
-    parts.push(`--context-text "${note.length > 48 ? `${note.slice(0, 48)}…` : note}"`);
-  }
-  for (const file of draft.files) {
-    parts.push(`--context-file ${file.name}`);
-  }
-  if (draft.to !== '') {
-    parts.push(`--to ${draft.to}`);
-  }
-  return parts.join(' ');
 }

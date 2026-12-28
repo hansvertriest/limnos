@@ -29,7 +29,7 @@ Routes are hashes (`ui-router`), so a reload or a shared link opens the same scr
 |---|---|
 | `#/runs?pipeline=` | Runs: live cards, pipeline chips, every run newest first |
 | `#/run/<id>?node=&tab=` | Run view: header, timeline, detail of the selected node or slice |
-| `#/run/<id>/rerun?from=&mode=` | Reforge / Patch form from a point (`build:02`), mode `reforge` or `patch` |
+| `#/run/<id>/rerun?from=&mode=&fixes=` | Reforge / Patch form from a point (`build:02`), mode `reforge` or `patch`; `fixes=<repo>` fills the extra context with that PR's review fix list |
 | `#/run/<id>/review?repo=&file=&sym=` | Review: the run's PR in `repo`, its file `file` and changed symbol `sym` (a dyffle node id) |
 | `#/new?pipeline=` | New run |
 | `#/validate?path=` | Validate |
@@ -116,8 +116,8 @@ the top of its branches (see [Review (dyffle)](ui-http-api.md#review-dyffle)).
 **For the Review Buddy.** `review` in `services.ts` is the open `ReviewStore`. Its `context` signal
 is the selection resolved against the loaded PR (`ReviewContext`: run id, repo, `PrSummary`, file,
 symbol, pinned line, step labels); `pinLine` sets the line. The **ask buddy** buttons (on findings
-and the pinned line) open the buddy about that selection. **Rerun with fixes** stays disabled until
-step 5.
+and the pinned line) open the buddy about that selection. **Rerun with fixes** in the head is
+described [below](#rerun-with-fixes).
 
 ### Review Buddy
 
@@ -141,8 +141,9 @@ the `BuddyStore`; the review screen opens it with the PR and it follows
   **edit** (problem, fix, priority, file, symbol, line) and **remove**; under it **Decided, no
   change** lists the declined proposals.
 - **Done.** Saying you're done makes the buddy close the review: a summary and the whole fix list in
-  the chat. `buddy.done` (the view's `done` flag) is the hook step 5's **Rerun with fixes** waits
-  for; a new message reopens the review.
+  the chat. `buddy.done` (the view's `done` flag) is what **Rerun with fixes** waits for; a new
+  message reopens the review. While the review isn't done the Fixes tab has **Finish review**,
+  which sends the buddy "I'm done" (it settles a pending card first).
 - **States.** Connecting (before the first snapshot), thinking (three dots), error (the reason, send
   again to retry), offline (the server can't be reached; the stream reconnects), and a failed call
   (send, decide, edit) shown as a dismissable line.
@@ -150,6 +151,33 @@ the `BuddyStore`; the review screen opens it with the PR and it follows
   bottom.
 - **Voice slot.** `BuddyState.voice` and the header's `data-voice` slot are where voice shows what
   it does: `off` for now.
+
+### Rerun with fixes
+
+The review's way back into the pipeline: a rerun of the whole run with the PR's fix list as extra
+context. The buddy never offers or starts one; it is offered only after the whole fix list has been
+shown. `state/fix-rerun.ts` holds the rules; the panel is `ui/fix-rerun-panel.tsx`.
+
+- **The button** (review head, **Rerun with N fixes**), by `rerunGate`: disabled while the run is
+  still running (or its status isn't known yet); before the review is done it opens the buddy's
+  **Fixes** tab with **Finish review** instead of the rerun; done with no fixes it is disabled; done
+  with at least one fix it opens the panel.
+- **From.** The default point is the earliest node, in run order, that made code a fix points at
+  (`fix.steps`), as the point it reruns from (`build/02-api/implement` → `build:02`); when the run
+  failed its failed node counts too. A picker offers every step and slice; a changed point says
+  which point was suggested.
+- **Mode.** Reforge and Patch side by side, each with one line, and **neither preselected**: nothing
+  previews and Launch stays off until one is picked.
+- **Extra context.** The review's `fixes.md` (`GET …/buddy/fixes.md`), editable. A review is one
+  PR; when the run has other repos the panel says the rerun is of the whole run.
+- **Preview and command line.** Once a mode is picked the panel is a front for the Reforge / Patch
+  form's `RerunForm`: the same `planRerun` preview (r17), validation and launch, and the same
+  preview component. The command line uses `--context-file <path of fixes.md>` while the note is
+  unedited, the text once edited.
+- **The full form.** **Open the full Reforge / Patch form** goes to
+  `#/run/<id>/rerun?from=&mode=&fixes=<repo>`, which starts its note as the fix list (the edited one,
+  handed over in memory by `fixNotes`, else `fixes.md`).
+- **Launch** starts the rerun and opens the new run.
 
 ### Cancel
 
@@ -163,7 +191,7 @@ like a second Ctrl-C in the CLI.
 |---|---|
 | `api/` | `ui-api-client`: one method per route, SSE with reconnect, the `online` signal, `ApiFailure` (`byField`, `onFields`) |
 | `router/` | `ui-router`: hash codec and the `route` signal |
-| `state/` | `run-view-store` / `RunViewReducer` (snapshot + events → run view state), `review-store` / `ReviewReducer` / `ReviewMarks` (PR reviews, selection, viewed marks), `buddy-store` / `BuddyReducer` (the Review Buddy), `rerun-form`, `new-run-form` |
+| `state/` | `run-view-store` / `RunViewReducer` (snapshot + events → run view state), `review-store` / `ReviewReducer` / `ReviewMarks` (PR reviews, selection, viewed marks), `buddy-store` / `BuddyReducer` (the Review Buddy), `rerun-form`, `fix-rerun` (Rerun with fixes), `new-run-form` |
 | `presentation/` | `node-presentation`: display status, metal, marks and labels, preview actions included; `review-presentation`: change list groups, finding and checks wording, the summary strip and badge |
 | `ui/` | the screens and their parts (Preact components) |
 

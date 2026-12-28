@@ -1,0 +1,172 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { FixesMarkdown, NodeView, RerunBody, RerunPreview, StartedRun } from '../../contract/ui-api-contract';
+import { FixNoteHandoff, FixRerun, defaultPoint, pointChoices, rerunGate } from './fix-rerun';
+import type { FixRerunGateway } from './fix-rerun';
+import { PREVIEW_DELAY_MS, initialDraft, rerunCommandLine } from './rerun-form';
+import { reviewFix } from './review-fixtures.test-support';
+
+function node(path: string, overrides: Partial<NodeView> = {}): NodeView {
+  return { path, label: path, kind: 'agent', status: 'succeeded', order: 0, outputs: {}, commits: {}, ...overrides };
+}
+
+const NODES = [
+  node('scope'),
+  node('slice'),
+  node('build', { kind: 'stack' }),
+  node('build/01-entity/implement'),
+  node('build/01-entity/verify', { kind: 'command' }),
+  node('build/02-api/implement'),
+  node('build/02-api/verify', { kind: 'command' }),
+  node('report'),
+];
+
+const step = (path: string) => ({ path, label: path });
+
+const MARKDOWN: FixesMarkdown = { markdown: '# Fixes: backend (run r1)\n\n## Must fix\n', file: '/p/.limnos/reviews/r1/backend/fixes.md' };
+
+class FakeGateway implements FixRerunGateway {
+  public readonly asked: RerunBody[] = [];
+  public readonly launched: RerunBody[] = [];
+
+  public planRerun(_runId: string, body: RerunBody): Promise<RerunPreview> {
+    this.asked.push(body);
+    return Promise.resolve({
+      parent: 'r1', mode: body.mode ?? 'reforge', from: body.from, pipeline: { name: 'p', file: 'p.yaml', snapshot: true },
+      nodes: [], restore: {}, extraContext: [], warnings: [],
+    });
+  }
+
+  public rerun(_runId: string, body: RerunBody): Promise<StartedRun> {
+    this.launched.push(body);
+    return Promise.resolve({ runId: 'r2' });
+  }
+
+  public getFixesMarkdown(): Promise<FixesMarkdown> {
+    return Promise.resolve(MARKDOWN);
+  }
+}
+
+describe('fix-rerun gate', () => {
+  it('is off while the run runs, shows the fix list until the review is done, and opens with at least one fix', () => {
+    expect(rerunGate({ status: 'running', done: true, fixes: 2 })).toBe('running');
+    expect(rerunGate({ status: undefined, done: true, fixes: 2 })).toBe('running');
+    expect(rerunGate({ status: 'succeeded', done: false, fixes: 2 })).toBe('unfinished');
+    expect(rerunGate({ status: 'succeeded', done: false, fixes: 0 })).toBe('unfinished');
+    expect(rerunGate({ status: 'succeeded', done: true, fixes: 0 })).toBe('empty');
+    expect(rerunGate({ status: 'succeeded', done: true, fixes: 1 })).toBe('ready');
+    expect(rerunGate({ status: 'failed', done: true, fixes: 1 })).toBe('ready');
+  });
+});
+
+describe('fix-rerun point', () => {
+  it('starts at the earliest node any fix points at, in run order, as the point it reruns from', () => {
+    const fixes = [
+      reviewFix('f1', { steps: [step('build/02-api/implement')] }),
+      reviewFix('f2', { steps: [step('report'), step('build/01-entity/implement')] }),
+    ];
+    expect(defaultPoint(NODES, fixes, 'succeeded')).toBe('build:01');
+    expect(defaultPoint(NODES, [reviewFix('f1', { steps: [step('scope')] })], 'succeeded')).toBe('scope');
+  });
+
+  it('counts the failed node when the run failed, whichever is earlier', () => {
+    const failed = NODES.map(n => (n.path === 'build' || n.path === 'build/02-api/verify' ? { ...n, status: 'failed' as const } : n));
+    const fixes = [reviewFix('f1', { steps: [step('report')] })];
+    expect(defaultPoint(failed, fixes, 'failed')).toBe('build:02');
+    expect(defaultPoint(failed, [reviewFix('f1', { steps: [step('build/01-entity/implement')] })], 'failed')).toBe('build:01');
+    expect(defaultPoint(failed, fixes, 'succeeded')).toBe('report');
+  });
+
+  it('has no default when no fix knows its step', () => {
+    expect(defaultPoint(NODES, [reviewFix('f1', { steps: [] })], 'succeeded')).toBeUndefined();
+  });
+
+  it('offers steps and slices once each, in run order', () => {
+    expect(pointChoices(NODES).map(c => c.point)).toEqual(['scope', 'slice', 'build', 'build:01', 'build:02', 'report']);
+    expect(pointChoices(NODES)[3]?.label).toBe('build:01 · entity');
+  });
+});
+
+describe('fix-rerun panel', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('needs a mode: no preview and no launch until Reforge or Patch is picked', async () => {
+    const gateway = new FakeGateway();
+    const panel = new FixRerun(gateway, 'r1', 'backend', 'build:01');
+    await panel.load();
+    expect(panel.note.value).toBe(MARKDOWN.markdown);
+    expect(panel.mode.value).toBeNull();
+    expect(panel.form.value).toBeNull();
+    expect(panel.canLaunch).toBe(false);
+    expect(await panel.launch()).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(PREVIEW_DELAY_MS * 2);
+    expect(gateway.asked).toEqual([]);
+    expect(gateway.launched).toEqual([]);
+
+    panel.chooseMode('patch');
+    await vi.runAllTimersAsync();
+    expect(gateway.asked.at(-1)).toEqual({ from: 'build:01', mode: 'patch', snapshot: true, contextTexts: [MARKDOWN.markdown.trim()] });
+    expect(panel.canLaunch).toBe(true);
+    expect(await panel.launch()).toBe('r2');
+    expect(gateway.launched).toEqual([{ from: 'build:01', mode: 'patch', snapshot: true, contextTexts: [MARKDOWN.markdown.trim()] }]);
+  });
+
+  it('carries a point and note chosen before the mode, and follows later changes', async () => {
+    const gateway = new FakeGateway();
+    const panel = new FixRerun(gateway, 'r1', 'backend', 'build:01');
+    await panel.load();
+    panel.setPoint('scope');
+    panel.setNote('only f1');
+    panel.chooseMode('reforge');
+    await vi.runAllTimersAsync();
+    expect(gateway.asked.at(-1)).toMatchObject({ from: 'scope', mode: 'reforge', contextTexts: ['only f1'] });
+    panel.setPoint('build:02');
+    panel.chooseMode('patch');
+    await vi.runAllTimersAsync();
+    expect(gateway.asked.at(-1)).toMatchObject({ from: 'build:02', mode: 'patch', contextTexts: ['only f1'] });
+  });
+
+  it('shows the command line with the fixes.md file while unedited, the text once edited', async () => {
+    const panel = new FixRerun(new FakeGateway(), 'r1', 'backend', 'build:01');
+    await panel.load();
+    expect(panel.commandLine).toBe('r1 --from build:01 [--patch] --snapshot --context-file /p/.limnos/reviews/r1/backend/fixes.md');
+    panel.chooseMode('patch');
+    expect(panel.commandLine).toBe('r1 --from build:01 --patch --snapshot --context-file /p/.limnos/reviews/r1/backend/fixes.md');
+    panel.setNote('Round once');
+    expect(panel.commandLine).toBe('r1 --from build:01 --patch --snapshot --context-text "Round once"');
+    panel.dispose();
+  });
+
+  it('hands an edited note to the full form once, and nothing while unedited', async () => {
+    const handoff = new FixNoteHandoff();
+    const panel = new FixRerun(new FakeGateway(), 'r1', 'backend', 'build:01');
+    await panel.load();
+    expect(panel.handOff(handoff)).toBe(false);
+    panel.setNote('edited');
+    expect(panel.handOff(handoff)).toBe(true);
+    expect(handoff.take('r1', 'backend')).toBe('edited');
+    expect(handoff.take('r1', 'backend')).toBeUndefined();
+  });
+
+  it('keeps Launch off when the fix list could not be loaded', async () => {
+    const gateway = new FakeGateway();
+    gateway.getFixesMarkdown = () => Promise.reject(new Error('gone'));
+    const panel = new FixRerun(gateway, 'r1', 'backend', 'build:01');
+    await panel.load();
+    expect(panel.fixes.value).toEqual({ kind: 'error', message: 'gone' });
+    panel.setNote('typed');
+    panel.chooseMode('reforge');
+    await vi.runAllTimersAsync();
+    expect(panel.canLaunch).toBe(false);
+  });
+});
+
+describe('rerun command line', () => {
+  it('quotes a context file path only when it needs it', () => {
+    expect(rerunCommandLine('r1', initialDraft('plan'), "/a b/it's.md")).toBe("r1 --from plan --snapshot --context-file '/a b/it'\\''s.md'");
+  });
+});

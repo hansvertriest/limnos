@@ -5,6 +5,7 @@ import { computed } from '@preact/signals';
 import { api } from './api/ui-api-client';
 import { UiRouter } from './router/ui-router';
 import { BuddyStore } from './state/buddy-store';
+import { FixNoteHandoff } from './state/fix-rerun';
 import { ReviewMarks } from './state/review-marks';
 import { ReviewStore } from './state/review-store';
 import { RunsListStore, RunViewStore } from './state/run-view-store';
@@ -24,6 +25,8 @@ export const reviewMarks = new ReviewMarks();
 export const review = new ReviewStore(api, reviewMarks);
 /** The open PR's Review Buddy; it reads the review's selection as the context of each message. */
 export const buddy = new BuddyStore(api, () => review.context.value);
+/** An edited fix list on its way from the Rerun with fixes panel to the full Reforge / Patch form. */
+export const fixNotes = new FixNoteHandoff();
 export { api };
 /** The buddy's voice: push to talk (or hands-free) in, its replies read aloud out. */
 export const voice = new VoiceStore({

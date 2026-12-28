@@ -1,4 +1,4 @@
-import { useEffect } from 'preact/hooks';
+import { useCallback, useEffect, useState } from 'preact/hooks';
 import type { PrReview, PrSummary, ReviewFile, ReviewHunk, ReviewSymbol } from '../../contract/ui-api-contract';
 import { displayNode, displayRun, shortSha } from '../presentation/node-presentation';
 import {
@@ -8,10 +8,12 @@ import {
 import type { ChangeGroup, FindingView } from '../presentation/review-presentation';
 import type { Route } from '../router/ui-router';
 import { api, buddy, review, router, runView } from '../services';
+import { rerunGate } from '../state/fix-rerun';
 import { isViewed } from '../state/review-reducer';
 import type { PinnedLine, ReviewState } from '../state/review-state';
 import { BuddyOverlay } from './buddy-overlay';
 import { now } from './clock';
+import { FixRerunPanel } from './fix-rerun-panel';
 import { Empty, Glyph, Pill, Skeleton } from './glyph';
 import { OfflineBanner } from './offline-banner';
 
@@ -97,7 +99,7 @@ function ReviewHead({ runId, state }: { readonly runId: string; readonly state: 
         <span class="mut">{run?.pipeline ?? ''}</span>
         <span class="sp" />
         <a class="sec" style={{ textDecoration: 'none' }} href={router.href({ screen: 'run', runId })}>‹ Run</a>
-        <RerunWithFixes />
+        <RerunWithFixes runId={runId} />
       </div>
       {running !== undefined && (
         <div class="strip lvs">
@@ -110,16 +112,49 @@ function ReviewHead({ runId, state }: { readonly runId: string; readonly state: 
 }
 
 /**
- * The hook for step 5: off until the buddy has finished the review (`buddy.done`), and off for now
- * either way: step 5 turns it into Reforge or Patch with the fix list as extra context.
+ * Offered only once the whole fix list has been shown: on when the run has ended, the review is done
+ * (`buddy.done`) and there is a fix. Before the review is done it opens the Fixes tab, with Finish
+ * review, instead of the rerun.
  */
-function RerunWithFixes() {
-  const count = buddy.fixes.value.length;
+function RerunWithFixes({ runId }: { readonly runId: string }) {
+  const [open, setOpen] = useState(false);
+  const fixes = buddy.fixes.value;
   const done = buddy.done.value;
-  const title = done
-    ? 'The review is done. Rerunning with the fixes comes in the next step.'
-    : 'Finish the review with the Review Buddy first: say you\'re done and it shows the whole fix list.';
-  return <button class="sec" disabled data-review-done={done ? 'true' : 'false'} title={title}>Rerun with {count === 0 ? 'fixes' : `${count} ${count === 1 ? 'fix' : 'fixes'}`}</button>;
+  const repo = buddy.state.value?.repo;
+  const gate = rerunGate({ status: runView.state.value?.run.status, done, fixes: fixes.length });
+  const close = useCallback(() => setOpen(false), []);
+  useEffect(() => {
+    if (gate !== 'ready') {
+      setOpen(false);
+    }
+  }, [gate]);
+  const title = {
+    running: 'The run is still running: rerun once it has ended.',
+    unfinished: 'Finish the review first: this shows the whole fix list.',
+    empty: 'The review is done without fixes: nothing to rerun with.',
+    ready: 'Reforge or Patch with the fix list as extra context.',
+  }[gate];
+  const press = (): void => {
+    if (gate === 'unfinished') {
+      buddy.setTab('fixes');
+      return;
+    }
+    setOpen(true);
+  };
+  return (
+    <>
+      <button
+        class={gate === 'ready' ? 'pri' : 'sec'}
+        disabled={gate === 'running' || gate === 'empty' || repo === undefined}
+        data-review-done={done ? 'true' : 'false'}
+        title={title}
+        onClick={press}
+      >
+        Rerun with {fixes.length === 0 ? 'fixes' : `${fixes.length} ${fixes.length === 1 ? 'fix' : 'fixes'}`}{gate === 'ready' ? ' ▸' : ''}
+      </button>
+      {open && repo !== undefined && <FixRerunPanel runId={runId} repo={repo} fixes={fixes} onClose={close} />}
+    </>
+  );
 }
 
 function PrTabs({ state }: { readonly state: ReviewState }) {
