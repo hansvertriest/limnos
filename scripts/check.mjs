@@ -76,6 +76,8 @@ steps:
     git: { commit: none }
     run: |
       printf '# Report\\n\\nAll slices built.\\n' > report.md
+      # A long log, so the run screen is taller than the viewport and has to scroll.
+      seq 1 80 | sed 's/^/report line /'
     outputs:
       - { name: report, file: report.md, type: md }
 `;
@@ -220,6 +222,36 @@ function screens(runs) {
     { name: 'run-commits', hash: `${run}?node=${encodeURIComponent(slice)}&tab=commits` },
     { name: 'run-branches', hash: `${run}?node=build&tab=br` },
     { name: 'run-slices', hash: `${run}?node=build&tab=sl` },
+    {
+      // The run screen scrolled to its end, as the viewport shows it: one page scroll, the node tabs
+      // stuck under the top bar, and no inner scroll area on the timeline or the node detail.
+      name: 'run-scrolled',
+      hash: `${run}?node=report&tab=logs`,
+      viewportOnly: true,
+      act: async page => {
+        /* eslint-disable no-undef -- runs in the browser */
+        const found = await page.evaluate(() => {
+          const scrolls = el => /auto|scroll/.test(getComputedStyle(el).overflowY) && el.scrollHeight > el.clientHeight + 1;
+          const main = document.querySelector('#lm main');
+          const scroller = scrolls(main) ? main : document.scrollingElement;
+          scroller.scrollTop = scroller.scrollHeight;
+          const inner = [...main.querySelectorAll('*')].filter(scrolls).map(el => `${el.tagName.toLowerCase()}.${el.className}`);
+          const tabs = document.querySelector('#lm .tabs')?.getBoundingClientRect();
+          const top = document.querySelector('#lm .top').getBoundingClientRect();
+          return { inner, tabsTop: tabs?.top, barBottom: top.bottom, scrolled: scroller.scrollTop };
+        });
+        /* eslint-enable no-undef */
+        if (found.inner.length > 0) {
+          throw new Error(`the run screen has inner scroll areas: ${found.inner.join(', ')}`);
+        }
+        if (found.scrolled === 0) {
+          throw new Error('the run screen did not scroll');
+        }
+        if (found.tabsTop === undefined || Math.abs(found.tabsTop - found.barBottom) > 1) {
+          throw new Error(`the node tabs are not stuck under the top bar (tabs at ${found.tabsTop}px, bar ends at ${found.barBottom}px)`);
+        }
+      },
+    },
     { name: 'new-run', hash: '#/new?pipeline=pipelines%2Fcheck-demo.yaml' },
     {
       name: 'validate',
@@ -330,8 +362,10 @@ async function shoot(url, runs) {
           } catch (error) {
             found.push(`check: ${error instanceof Error ? error.message.split('\n')[0] : String(error)}`);
           }
-          await growToContent(page, vp.viewport).catch(error => found.push(`grow: ${error.message}`));
-          await page.screenshot({ path: join(OUT, `${label}.png`), fullPage: true }).catch(error => found.push(`screenshot: ${error.message}`));
+          if (!screen.viewportOnly) {
+            await growToContent(page, vp.viewport).catch(error => found.push(`grow: ${error.message}`));
+          }
+          await page.screenshot({ path: join(OUT, `${label}.png`), fullPage: !screen.viewportOnly }).catch(error => found.push(`screenshot: ${error.message}`));
           page.removeAllListeners();
           await page.close();
           console.log(`${found.length === 0 ? 'ok  ' : 'FAIL'} ${label}`);
