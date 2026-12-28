@@ -210,6 +210,7 @@ font-family:var(--sans);font-size:13px;line-height:1.4;color:var(--tx);backgroun
 #lm .pvb .it{font-family:var(--mono);font-size:11.5px;padding:2px 0;display:flex;gap:8px;align-items:center;color:var(--dm)}
 #lm .pvb.again{border-color:color-mix(in srgb,var(--em) 35%,var(--ln))}
 #lm .pvb.again .it{color:var(--tx)}
+#lm .pvb .it .pz{color:var(--em);border:1px dashed color-mix(in srgb,var(--em) 45%,transparent);border-radius:9px;padding:0 6px;font-size:10.5px;white-space:nowrap}
 #lm .val{display:grid;grid-template-columns:260px 1fr;flex:1;min-height:0}
 #lm .vl{border-right:1px solid var(--ln);padding:12px 10px;overflow:auto}
 #lm .vli{display:grid;grid-template-columns:1fr auto;gap:6px;padding:7px 10px;border-radius:6px;width:100%;font-family:var(--mono);font-size:11.5px;color:var(--dm)}

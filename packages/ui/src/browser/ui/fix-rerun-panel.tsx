@@ -6,7 +6,7 @@ import { FixRerun, MODE_HINTS, defaultPoint, pointChoices } from '../state/fix-r
 import { FieldError } from './new-run-screen';
 import { DiffBlock } from './diff-block';
 import { Hammer, Ticked } from './glyph';
-import { Preview } from './rerun-screen';
+import { PauseAfterField, Preview } from './rerun-screen';
 
 /**
  * Rerun with fixes: after the review, a rerun of the whole run from the earliest step a fix points
@@ -164,7 +164,12 @@ export function FixRerunPanel({ runId, repo, onClose }: {
           </div>
           {preview === undefined || draft === undefined
             ? <div class="fnt" style={{ fontSize: '12px', padding: '12px 0' }}>Pick Reforge or Patch to see what the rerun reuses, patches and runs again.</div>
-            : <Preview state={preview} shown={shown} draft={draft} />}
+            : (
+              <>
+                {form !== null && <PauseAfterField form={form} draft={draft} />}
+                <Preview state={preview} shown={shown} draft={draft} />
+              </>
+            )}
           <div class="cli"><b>limnos rerun</b> {panel.commandLine}</div>
           {errors?.general.map((message, i) => <div key={i} class="ferr"><Ticked text={message} /></div>)}
           <p class="fnt" style={{ fontSize: '11.5px', marginTop: '12px' }}>

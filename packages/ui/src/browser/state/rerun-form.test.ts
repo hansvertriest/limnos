@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiFailure } from '../api/ui-api-client';
 import type { RerunBody, RerunPreview, StartedRun } from '../../contract/ui-api-contract';
 import {
-  Debouncer, PATCH_NEEDS_CONTEXT, PREVIEW_DELAY_MS, RerunForm, buildRerunBody, extraContextProblem, initialDraft, pointOf, rerunCommandLine,
+  Debouncer, PATCH_NEEDS_CONTEXT, PREVIEW_DELAY_MS, RerunForm, buildRerunBody, extraContextProblem, initialDraft, pauseChoices, pointOf, rerunCommandLine,
 } from './rerun-form';
 import type { RerunGateway } from './rerun-form';
 
@@ -62,6 +62,74 @@ describe('rerun-form request building', () => {
     expect(extraContextProblem({ ...initialDraft('plan', 'patch'), note: '   ' })).toBe(PATCH_NEEDS_CONTEXT);
     expect(extraContextProblem({ ...initialDraft('plan', 'patch'), note: 'x' })).toBeUndefined();
     expect(extraContextProblem({ ...initialDraft('plan', 'patch'), files: [new File(['a'], 'a.md')] })).toBeUndefined();
+  });
+});
+
+describe('rerun-form pause after', () => {
+  const rows = (nodes: [string, 'agent' | 'command' | 'stack', RerunPreview['nodes'][number]['action']][], pauseAfter?: string): RerunPreview => ({
+    ...preview('plan'), ...pauseAfter !== undefined ? { pauseAfter } : {}, nodes: nodes.map(([path, kind, action]) => ({ path, kind, action })),
+  });
+
+  it('offers only the nodes the preview executes, steps and slices in its order, without the last step (r27)', () => {
+    const p = rows([
+      ['scope', 'agent', 'reuse'],
+      ['plan', 'agent', 'run'],
+      ['build', 'stack', 'run'],
+      ['build/01-api/implement', 'agent', 'reuse'],
+      ['build/02-ui/implement', 'agent', 'patch'],
+      ['build/02-ui/test', 'command', 'patch'],
+      ['build/03-docs/implement', 'agent', 'fresh'],
+      ['report', 'command', 'run'],
+      ['ship', 'command', 'skip'],
+    ]);
+    expect(pauseChoices(p)).toEqual([
+      { value: 'plan', label: 'plan' },
+      { value: 'build', label: 'build (every slice)' },
+      { value: 'build:02', label: 'build:02 · ui' },
+      { value: 'build:03', label: 'build:03 · docs' },
+    ]);
+    expect(pauseChoices(rows([['plan', 'agent', 'run']]))).toEqual([]);
+    expect(pauseChoices(rows([['plan', 'agent', 'run'], ['build', 'stack', 'run'], ['report', 'agent', 'run']], 'build:02')).at(-1)).toEqual({ value: 'build:02', label: 'build:02' });
+  });
+
+  it('sends pauseAfter and shows `--pause-after`', () => {
+    const draft = { ...initialDraft('plan'), pauseAfter: 'build:02' };
+    expect(buildRerunBody(draft)).toEqual({ from: 'plan', mode: 'reforge', snapshot: true, pauseAfter: 'build:02' });
+    expect(rerunCommandLine('r1', draft)).toBe('r1 --from plan --snapshot --pause-after build:02');
+  });
+
+  it('takes its choices from the latest preview and resets a target a new point leaves out, with a hint', async () => {
+    vi.useFakeTimers();
+    try {
+      const gateway = new FakeGateway();
+      const form = new RerunForm(gateway, 'r1', initialDraft('plan'));
+      expect(form.pauseChoices()).toEqual([]);
+      form.refresh();
+      gateway.asked[0]?.settle(rows([['plan', 'agent', 'run'], ['build', 'stack', 'run'], ['report', 'agent', 'run']]));
+      await vi.runAllTimersAsync();
+      expect(form.pauseChoices().map(c => c.value)).toEqual(['plan', 'build']);
+      form.set('pauseAfter', 'plan');
+      vi.advanceTimersByTime(PREVIEW_DELAY_MS);
+      expect(gateway.asked[1]?.body.pauseAfter).toBe('plan');
+      gateway.asked[1]?.settle(rows([['plan', 'agent', 'run'], ['build', 'stack', 'run'], ['report', 'agent', 'run']], 'plan'));
+      await vi.runAllTimersAsync();
+      form.set('from', 'build');
+      vi.advanceTimersByTime(PREVIEW_DELAY_MS);
+      gateway.asked[2]?.settle(new ApiFailure(422, 'bad', [{ code: 'invalid-value', path: 'pauseAfter', message: 'before the point' }]));
+      await vi.runAllTimersAsync();
+      expect(form.draft.value.pauseAfter).toBe('');
+      expect(form.pauseHint.value).toContain('plan');
+      expect(gateway.asked[3]?.body.pauseAfter).toBeUndefined();
+      expect(form.errors.value.byField.size).toBe(0);
+      gateway.asked[3]?.settle(rows([['plan', 'agent', 'reuse'], ['build', 'stack', 'run'], ['report', 'agent', 'run']]));
+      await vi.runAllTimersAsync();
+      expect(form.preview.value.kind).toBe('ready');
+      expect(form.canLaunch).toBe(true);
+      form.set('pauseAfter', 'build');
+      expect(form.pauseHint.value).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

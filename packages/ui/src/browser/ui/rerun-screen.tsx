@@ -2,7 +2,7 @@ import type { ComponentChildren } from 'preact';
 import { useEffect, useMemo, useRef } from 'preact/hooks';
 import type { InputSpec, NodeView, Pipeline, RerunMode, RerunPreview, RunView } from '../../contract/ui-api-contract';
 import {
-  displayNode, pathParts, previewActionDisplay, shortSha, sliceDisplay, slicesOf,
+  displayNode, pathParts, pauseTargetText, previewActionDisplay, shortSha, sliceDisplay, slicesOf,
 } from '../presentation/node-presentation';
 import { plural } from '../presentation/review-presentation';
 import { api, fixNotes, router } from '../services';
@@ -113,7 +113,8 @@ function Form({ runId, from, mode, fixes, view, pipeline }: RerunProps & { reado
             <FieldError errors={errors} field="to" />
           </div>
         </div>
-        <Preview state={preview} shown={shown} draft={draft} />
+        <PauseAfterField form={form} draft={draft} number={7} />
+        <Preview state={preview} shown={shown} draft={draft} number={8} />
         <div class="cli"><b>limnos rerun</b> {rerunCommandLine(runId, draft)}</div>
         {errors.general.map((message, i) => <div key={i} class="ferr"><Ticked text={message} /></div>)}
         <div class="act">
@@ -307,13 +308,36 @@ function Inputs({ form, draft, inputs, view }: { readonly form: RerunForm; reado
 }
 
 /** 7 · Preview: exactly what planRerun answered (r17), refreshed as the form changes. */
-export function Preview({ state, shown, draft }: { readonly state: PreviewState; readonly shown: RerunPreview | undefined; readonly draft: RerunDraft }) {
+/**
+ * Pause after: the choices are the preview's executing nodes (r27), so none show before the first
+ * preview; a choice a new point or `to` leaves out is reset, and the hint says so.
+ */
+export function PauseAfterField({ form, draft, number }: { readonly form: RerunForm; readonly draft: RerunDraft; readonly number?: number }) {
+  const choices = form.pauseChoices();
+  const hint = form.pauseHint.value;
+  return (
+    <div class="fld">
+      <div class="l">{number !== undefined && `${number} · `}Pause after<small><code>pauseAfter</code> · optional</small></div>
+      <div>
+        <select value={draft.pauseAfter} disabled={choices.length === 0 && draft.pauseAfter === ''} onChange={e => form.set('pauseAfter', (e.target as HTMLSelectElement).value)}>
+          <option value="">— don't pause</option>
+          {choices.map(choice => <option key={choice.value} value={choice.value}>{choice.label}</option>)}
+        </select>
+        {hint !== undefined && <div class="fnt" style={{ fontSize: '11px', marginTop: '5px' }}>{hint}</div>}
+        {hint === undefined && choices.length === 0 && <div class="fnt" style={{ fontSize: '11px', marginTop: '5px' }}>The choices are the nodes the preview runs; they show once it answers.</div>}
+        <FieldError errors={form.errors.value} field="pauseAfter" />
+      </div>
+    </div>
+  );
+}
+
+export function Preview({ state, shown, draft, number = 7 }: { readonly state: PreviewState; readonly shown: RerunPreview | undefined; readonly draft: RerunDraft; readonly number?: number }) {
   const status = state.kind === 'loading'
     ? <span class="ne" style={{ letterSpacing: 0, textTransform: 'none' }}>updating…</span>
     : null;
   return (
     <>
-      <div class="fsec">7 · Preview {status}</div>
+      <div class="fsec">{number} · Preview {status}</div>
       {state.kind === 'waiting' && <div class="fnt" style={{ fontSize: '12px', padding: '8px 0' }}>{state.reason}</div>}
       {state.kind === 'invalid' && <div class="strip e"><span style={{ color: 'var(--fl)' }}>✗</span><span>The rerun can't start as it is: see the fields marked above.</span></div>}
       {state.kind === 'error' && <div class="strip e"><span style={{ color: 'var(--fl)' }}>✗</span><span>No preview: {state.message}</span></div>}
@@ -335,6 +359,7 @@ function PreviewBody({ preview, draft }: { readonly preview: RerunPreview; reado
       {node.path}
       {node.slicesRegenerated === true && <span class="on">slices made again: their nodes are known once the slice step has run</span>}
       {extra !== undefined && <span class="on">{extra}</span>}
+      {node.pausesAfter === true && <span class="pz" title={preview.pauseAfter !== undefined ? pauseTargetText(preview.pauseAfter) : undefined}>⏸ pauses after this</span>}
     </div>
   );
   const patch = preview.mode === 'patch';
@@ -376,6 +401,9 @@ function PreviewBody({ preview, draft }: { readonly preview: RerunPreview; reado
             </div>
           )}
       </div>
+      {preview.pauseAfter !== undefined && (
+        <div class="strip lvs pause" style={{ marginTop: '10px' }}><span>{pauseTargetText('')}<span class="mono">{preview.pauseAfter}</span></span><span class="fnt">then Resume continues it</span></div>
+      )}
       <div class="reach">
         {preview.extraContext.length === 0
           ? 'No extra context: the steps run again with what the pipeline gives them.'
