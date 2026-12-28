@@ -1,0 +1,183 @@
+/**
+ * @mechanic review-fix-list
+ * @responsibility Own a PR's fix list: add, edit and remove fixes, tie each fix to the steps that made its code, and render the list as `fixes.md`.
+ * @hides Fix ids (`f1`, `f2`, … never reused), trimming and checking a draft, finding the steps from the PR review (the symbol's steps, else the hunk around the line, else the file's), clearing location fields, and the markdown wording and order (musts first, then nice to haves, numbered as in the list).
+ * @interface FixList.add(draft) / update(id, patch) / remove(id) → the new list; FixListMarkdown.render(list) → markdown.
+ * @dependsOn ui-api-contract
+ * @rejected The agent naming the step itself: the review data already says which node made each line, and an agent can misread it.
+ */
+import type { FixDraft, FixPatch, FixStep, PrReview, ReviewFix, ReviewHunk } from '../../contract/ui-api-contract.js';
+
+/** A draft or patch the fix list refuses, with the reason. */
+export class FixRejected extends Error {}
+
+/** Finds the steps that made the code at a location of one PR. */
+export class FixLocator {
+  constructor(private readonly review: PrReview | undefined) {}
+
+  public steps(location: { readonly file?: string; readonly symbol?: string; readonly line?: number }): FixStep[] {
+    const review = this.review;
+    if (review === undefined || location.file === undefined) {
+      return [];
+    }
+    const file = review.files.find(f => f.path === location.file || f.oldPath === location.file);
+    if (file === undefined) {
+      return [];
+    }
+    const symbol = location.symbol === undefined
+      ? undefined
+      : file.symbols.find(s => s.id === location.symbol || s.name === location.symbol || s.id.endsWith(`#${location.symbol}`));
+    const line = location.line;
+    const hunk = line === undefined ? undefined : file.hunks.find(h => covers(h, line));
+    const paths = symbol?.steps ?? hunk?.steps ?? file.steps;
+    return paths.map(path => ({ path, label: review.steps.find(step => step.path === path)?.label ?? path }));
+  }
+}
+
+/** A PR's fix list (immutable: every change answers a new list). */
+export class FixList {
+  constructor(
+    public readonly repo: string,
+    public readonly fixes: readonly ReviewFix[],
+    private readonly nextNumber: number = nextAfter(fixes),
+  ) {}
+
+  public get next(): number {
+    return this.nextNumber;
+  }
+
+  public find(id: string): ReviewFix | undefined {
+    return this.fixes.find(fix => fix.id === id);
+  }
+
+  public add(draft: FixDraft, locator: FixLocator, at: string): { readonly list: FixList; readonly fix: ReviewFix } {
+    const clean = cleanDraft(draft);
+    const fix: ReviewFix = { id: `f${this.nextNumber}`, repo: this.repo, ...clean, steps: locator.steps(clean), createdAt: at, updatedAt: at };
+    return { list: new FixList(this.repo, [...this.fixes, fix], this.nextNumber + 1), fix };
+  }
+
+  public update(id: string, patch: FixPatch, locator: FixLocator, at: string): { readonly list: FixList; readonly fix: ReviewFix } {
+    const current = this.find(id);
+    if (current === undefined) {
+      throw new FixRejected(`no fix ${id}`);
+    }
+    const merged: Record<string, unknown> = { ...current };
+    for (const key of ['file', 'symbol', 'line', 'problem', 'fix', 'priority'] as const) {
+      const value = patch[key];
+      if (value === null) {
+        delete merged[key];
+      } else if (value !== undefined) {
+        merged[key] = value;
+      }
+    }
+    const clean = cleanDraft(merged as unknown as FixDraft);
+    const moved = clean.file !== current.file || clean.symbol !== current.symbol || clean.line !== current.line;
+    const fix: ReviewFix = {
+      id: current.id,
+      repo: current.repo,
+      ...clean,
+      steps: moved ? locator.steps(clean) : current.steps,
+      createdAt: current.createdAt,
+      updatedAt: at,
+    };
+    return { list: new FixList(this.repo, this.fixes.map(f => f.id === id ? fix : f), this.nextNumber), fix };
+  }
+
+  public remove(id: string): FixList {
+    if (this.find(id) === undefined) {
+      throw new FixRejected(`no fix ${id}`);
+    }
+    return new FixList(this.repo, this.fixes.filter(fix => fix.id !== id), this.nextNumber);
+  }
+
+  /** A fix's number as the user sees it: its place in the list, from 1. */
+  public numberOf(id: string): number {
+    return this.fixes.findIndex(fix => fix.id === id) + 1;
+  }
+}
+
+/** Renders a fix list as markdown: what a rerun gets as extra context. */
+export class FixListMarkdown {
+  public render(input: { readonly runId: string; readonly repo: string; readonly fixes: readonly ReviewFix[]; readonly done: boolean }): string {
+    const lines = [`# Fixes: ${input.repo} (run ${input.runId})`, ''];
+    lines.push(input.done ? 'The review is finished. Make these fixes in the code of this repo.' : 'The review is still going: this list may grow.', '');
+    if (input.fixes.length === 0) {
+      lines.push('No fixes were logged.', '');
+      return lines.join('\n');
+    }
+    const numbered = input.fixes.map((fix, index) => ({ fix, number: index + 1 }));
+    for (const [priority, title] of [['must', 'Must fix'], ['nice', 'Nice to have']] as const) {
+      const group = numbered.filter(item => item.fix.priority === priority);
+      if (group.length === 0) {
+        continue;
+      }
+      lines.push(`## ${title}`, '');
+      for (const { fix, number } of group) {
+        lines.push(`### ${number}. ${where(fix)}`, '');
+        lines.push(`- Problem: ${oneLine(fix.problem)}`);
+        lines.push(`- Fix: ${oneLine(fix.fix)}`);
+        if (fix.steps.length > 0) {
+          lines.push(`- Made by: ${fix.steps.map(step => `\`${step.label}\` (\`${step.path}\`)`).join(', ')}`);
+        }
+        lines.push('');
+      }
+    }
+    return lines.join('\n');
+  }
+}
+
+/** `file:line` · `symbol`, or as much of it as is known. */
+export function where(fix: { readonly file?: string; readonly symbol?: string; readonly line?: number }): string {
+  const parts: string[] = [];
+  if (fix.file !== undefined) {
+    parts.push(`\`${fix.file}${fix.line !== undefined ? `:${fix.line}` : ''}\``);
+  }
+  if (fix.symbol !== undefined) {
+    parts.push(`\`${fix.symbol}\``);
+  }
+  return parts.length > 0 ? parts.join(' · ') : 'Whole PR';
+}
+
+function cleanDraft(draft: FixDraft): FixDraft {
+  const problem = typeof draft.problem === 'string' ? draft.problem.trim() : '';
+  const fix = typeof draft.fix === 'string' ? draft.fix.trim() : '';
+  if (problem === '') {
+    throw new FixRejected('a fix needs a problem: what is wrong');
+  }
+  if (fix === '') {
+    throw new FixRejected('a fix needs a fix: what to change');
+  }
+  if (draft.priority !== 'must' && draft.priority !== 'nice') {
+    throw new FixRejected('a fix\'s priority is `must` or `nice`');
+  }
+  const file = optionalText(draft.file);
+  const symbol = optionalText(draft.symbol);
+  const line = draft.line;
+  if (line !== undefined && (!Number.isInteger(line) || line < 1)) {
+    throw new FixRejected('a fix\'s line is a whole number from 1');
+  }
+  return {
+    ...file !== undefined ? { file } : {},
+    ...symbol !== undefined ? { symbol } : {},
+    ...line !== undefined ? { line } : {},
+    problem,
+    fix,
+    priority: draft.priority,
+  };
+}
+
+function optionalText(value: unknown): string | undefined {
+  return typeof value === 'string' && value.trim() !== '' ? value.trim() : undefined;
+}
+
+function covers(hunk: ReviewHunk, line: number): boolean {
+  return line >= hunk.newStart && line < hunk.newStart + Math.max(hunk.newLines, 1);
+}
+
+function nextAfter(fixes: readonly ReviewFix[]): number {
+  return fixes.reduce((highest, fix) => Math.max(highest, Number(fix.id.slice(1)) || 0), 0) + 1;
+}
+
+function oneLine(text: string): string {
+  return text.replace(/\s*\n\s*/g, ' ');
+}

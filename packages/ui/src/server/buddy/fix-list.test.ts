@@ -1,0 +1,86 @@
+import { describe, expect, it } from 'vitest';
+import { file, hunk, prReview } from '../../browser/state/review-fixtures.test-support.js';
+import { FixList, FixListMarkdown, FixLocator, FixRejected } from './fix-list.js';
+
+const AT = '2026-12-28T10:00:00.000Z';
+const locator = new FixLocator(prReview());
+
+describe('FixLocator', () => {
+  it('takes the steps of the symbol, by name or id', () => {
+    expect(locator.steps({ file: 'src/orders/orders.service.ts', symbol: 'OrdersService.create' })).toEqual([{ path: 'build/02-b/implement', label: 'build:02/implement' }]);
+    expect(locator.steps({ file: 'src/orders/orders.service.ts', symbol: 'src/orders/orders.service.ts#OrdersService.priceFor' })).toEqual([{ path: 'build/01-a/implement', label: 'build:01/implement' }]);
+  });
+
+  it('falls back to the hunk around the line, then the file', () => {
+    const review = prReview({ files: [file('a.ts', { steps: ['build/01-a/implement', 'build/02-b/implement'], hunks: [{ ...hunk(['build/02-b/implement']), newStart: 10, newLines: 3 }] })] });
+    const located = new FixLocator(review);
+    expect(located.steps({ file: 'a.ts', line: 11 }).map(s => s.path)).toEqual(['build/02-b/implement']);
+    expect(located.steps({ file: 'a.ts', line: 40 }).map(s => s.path)).toEqual(['build/01-a/implement', 'build/02-b/implement']);
+    expect(located.steps({ file: 'nope.ts' })).toEqual([]);
+    expect(located.steps({})).toEqual([]);
+  });
+});
+
+describe('FixList', () => {
+  it('adds fixes with fresh ids and steps, trimmed', () => {
+    const first = new FixList('backend', []).add({ file: 'src/orders/orders.service.ts', symbol: 'OrdersService.create', problem: ' broken ', fix: 'mend', priority: 'must' }, locator, AT);
+    expect(first.fix).toEqual({
+      id: 'f1', repo: 'backend', file: 'src/orders/orders.service.ts', symbol: 'OrdersService.create', problem: 'broken', fix: 'mend', priority: 'must',
+      steps: [{ path: 'build/02-b/implement', label: 'build:02/implement' }], createdAt: AT, updatedAt: AT,
+    });
+    const second = first.list.add({ problem: 'p', fix: 'f', priority: 'nice' }, locator, AT);
+    expect(second.fix.id).toBe('f2');
+    expect(second.list.remove('f2').add({ problem: 'p', fix: 'f', priority: 'nice' }, locator, AT).fix.id).toBe('f3');
+  });
+
+  it('refuses a draft without a problem, a fix or a valid priority', () => {
+    const list = new FixList('backend', []);
+    expect(() => list.add({ problem: ' ', fix: 'f', priority: 'must' }, locator, AT)).toThrow(FixRejected);
+    expect(() => list.add({ problem: 'p', fix: '', priority: 'must' }, locator, AT)).toThrow(FixRejected);
+    expect(() => list.add({ problem: 'p', fix: 'f', priority: 'urgent' as 'must' }, locator, AT)).toThrow(FixRejected);
+    expect(() => list.add({ problem: 'p', fix: 'f', priority: 'must', line: 0 }, locator, AT)).toThrow(FixRejected);
+  });
+
+  it('updates fields, clears location with null, and finds the steps again when the location moved', () => {
+    const { list } = new FixList('backend', []).add({ file: 'src/orders/orders.service.ts', symbol: 'OrdersService.create', problem: 'p', fix: 'f', priority: 'must' }, locator, AT);
+    const edited = list.update('f1', { fix: 'better', priority: 'nice' }, locator, 'later');
+    expect(edited.fix).toMatchObject({ fix: 'better', priority: 'nice', updatedAt: 'later', createdAt: AT, steps: [{ path: 'build/02-b/implement' }] });
+    const moved = edited.list.update('f1', { symbol: null }, locator, 'later');
+    expect(moved.fix.symbol).toBeUndefined();
+    expect(moved.fix.steps.map(s => s.path)).toEqual(['build/01-a/implement', 'build/02-b/implement']);
+    expect(() => list.update('f9', {}, locator, AT)).toThrow(FixRejected);
+    expect(() => list.remove('f9')).toThrow(FixRejected);
+  });
+});
+
+describe('FixListMarkdown', () => {
+  it('renders musts first, numbered as in the list, with where, problem, fix and step', () => {
+    const one = new FixList('backend', []).add({ problem: 'Style nit', fix: 'Rename x', priority: 'nice' }, locator, AT);
+    const two = one.list.add({ file: 'src/orders/orders.service.ts', line: 22, symbol: 'OrdersService.create', problem: 'Breaks\ninvoices', fix: 'Call apply()', priority: 'must' }, locator, AT);
+    expect(new FixListMarkdown().render({ runId: 'r1', repo: 'backend', fixes: two.list.fixes, done: true })).toBe([
+      '# Fixes: backend (run r1)',
+      '',
+      'The review is finished. Make these fixes in the code of this repo.',
+      '',
+      '## Must fix',
+      '',
+      '### 2. `src/orders/orders.service.ts:22` · `OrdersService.create`',
+      '',
+      '- Problem: Breaks invoices',
+      '- Fix: Call apply()',
+      '- Made by: `build:02/implement` (`build/02-b/implement`)',
+      '',
+      '## Nice to have',
+      '',
+      '### 1. Whole PR',
+      '',
+      '- Problem: Style nit',
+      '- Fix: Rename x',
+      '',
+    ].join('\n'));
+  });
+
+  it('says so when there are no fixes', () => {
+    expect(new FixListMarkdown().render({ runId: 'r1', repo: 'backend', fixes: [], done: false })).toContain('No fixes were logged.');
+  });
+});

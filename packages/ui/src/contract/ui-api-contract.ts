@@ -1,6 +1,6 @@
 /**
  * @entity ui-api-contract
- * @holds The wire contract shared by server and browser: the routes, and only the shapes that differ from engine types: run view (run + nodes in run order, each with its user-form label + refs + `owned`), pipeline entry (path, name, inputs, valid, validation errors), api error, node log, node context entry, the rerun body, and stream frames (snapshot, event with its sequence number, run-list change, end). Every other shape is the engine's exported type, imported with `import type` and re-exported.
+ * @holds The wire contract shared by server and browser: the routes, and only the shapes that differ from engine types: run view (run + nodes in run order, each with its user-form label + refs + `owned`), pipeline entry (path, name, inputs, valid, validation errors), api error, node log, node context entry, the rerun body, stream frames (snapshot, event with its sequence number, run-list change, end), and the Review Buddy's shapes (fix, fix draft and patch, buddy context, conversation entry, buddy view, its bodies and its stream frames). Every other shape is the engine's exported type, imported with `import type` and re-exported.
  * @invariant The only module browser code imports for types; it holds type-only imports from the engine and no runtime code from it.
  * @invariant A shape is added here only when the wire differs from the engine type.
  * @dependsOn run, step-run, refs, engine-event, validation-error, rerun-preview-result, run-request, extra-context, pipeline
@@ -64,6 +64,13 @@ export const routes = {
   context: (runId: string, path: string) => `${routes.node(runId, path)}/context`,
   review: (runId: string) => `${routes.run(runId)}/review`,
   prReview: (runId: string, repo: string) => `${routes.review(runId)}/${encodeURIComponent(repo)}`,
+  buddy: (runId: string, repo: string) => `${routes.prReview(runId, repo)}/buddy`,
+  buddyEvents: (runId: string, repo: string) => `${routes.buddy(runId, repo)}/events`,
+  buddyStart: (runId: string, repo: string) => `${routes.buddy(runId, repo)}/start`,
+  buddyMessages: (runId: string, repo: string) => `${routes.buddy(runId, repo)}/messages`,
+  buddyStop: (runId: string, repo: string) => `${routes.buddy(runId, repo)}/stop`,
+  buddyProposal: (runId: string, repo: string, id: string) => `${routes.buddy(runId, repo)}/proposals/${encodeURIComponent(id)}`,
+  buddyFix: (runId: string, repo: string, id: string) => `${routes.buddy(runId, repo)}/fixes/${encodeURIComponent(id)}`,
 } as const;
 
 /** The multipart field that carries a rerun's JSON body; uploaded files go in {@link RERUN_FILES_FIELD}. */
@@ -385,3 +392,129 @@ export interface PrReview {
   /** Repo-level dyffle findings; empty unless checks are `ready`. */
   readonly findings: readonly ReviewRepoFinding[];
 }
+
+// ---- review buddy -----------------------------------------------------------------------------
+
+/** Must fix before merging, or nice to have. */
+export type FixPriority = 'must' | 'nice';
+
+/** A node that made the code a fix points at. */
+export interface FixStep {
+  /** Storage path, e.g. `build/02-auth-api/implement`. */
+  readonly path: string;
+  /** User form, e.g. `build:02/implement`. */
+  readonly label: string;
+}
+
+/** Where a fix points, as far as it is known: a file, a symbol in it, a line on the head side. */
+export interface FixLocation {
+  readonly file?: string;
+  /** The symbol's name as shown, e.g. `OrdersService.create`. */
+  readonly symbol?: string;
+  /** 1-based line on the head side. */
+  readonly line?: number;
+}
+
+/** What a fix says: where, what's wrong, the fix, and how much it matters. */
+export interface FixDraft extends FixLocation {
+  readonly problem: string;
+  readonly fix: string;
+  readonly priority: FixPriority;
+}
+
+/** One agreed fix of a PR's fix list. */
+export interface ReviewFix extends FixDraft {
+  /** `f1`, `f2`, …: stable, never reused within a fix list. */
+  readonly id: string;
+  readonly repo: string;
+  /** The nodes that made the code it points at (symbol, else line, else file), in run order. */
+  readonly steps: readonly FixStep[];
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+/** `PATCH …/buddy/fixes/:id`: the fields to change; a location field set to null is cleared. */
+export interface FixPatch {
+  readonly file?: string | null;
+  readonly symbol?: string | null;
+  readonly line?: number | null;
+  readonly problem?: string;
+  readonly fix?: string;
+  readonly priority?: FixPriority;
+}
+
+/** What the user is looking at when they write: sent with each message. */
+export interface BuddyContext {
+  readonly file?: string;
+  /** dyffle node id of the selected symbol. */
+  readonly symbol?: string;
+  /** The pinned diff line. */
+  readonly line?: { readonly side: 'o' | 'n'; readonly line: number; readonly t: ReviewDiffLine['t']; readonly text: string };
+  /** A finding the user asked about, in words. */
+  readonly finding?: string;
+}
+
+/**
+ * One item of a buddy conversation. `proposal` is a fix the buddy proposes, shown as a card with
+ * Log fix / No change; `note` is something that happened (a fix logged, edited or removed);
+ * `done` closes the review, and the browser shows the whole fix list under it.
+ */
+export type BuddyEntry =
+  | { readonly kind: 'user'; readonly id: string; readonly at: string; readonly text: string; readonly context?: BuddyContext }
+  | { readonly kind: 'buddy'; readonly id: string; readonly at: string; readonly text: string }
+  | {
+    readonly kind: 'proposal';
+    readonly id: string;
+    readonly at: string;
+    readonly draft: FixDraft;
+    readonly state: 'pending' | 'logged' | 'declined';
+    /** The fix it became, once logged. */
+    readonly fixId?: string;
+  }
+  | { readonly kind: 'note'; readonly id: string; readonly at: string; readonly text: string }
+  | { readonly kind: 'done'; readonly id: string; readonly at: string; readonly summary: string };
+
+/** `thinking`: a turn runs, no text yet; `streaming`: reply text is arriving; `error`: the last turn failed. */
+export type BuddyStatus = 'idle' | 'thinking' | 'streaming' | 'error';
+
+/** `GET runs/:id/review/:repo/buddy`: one PR's buddy conversation and fix list. */
+export interface BuddyView {
+  readonly runId: string;
+  readonly repo: string;
+  readonly status: BuddyStatus;
+  /** Why the last turn failed, while `error`. */
+  readonly error?: string;
+  /** Oldest first; a reply still streaming is in it with the text so far. */
+  readonly entries: readonly BuddyEntry[];
+  readonly fixes: readonly ReviewFix[];
+  /** The buddy finished the review (the user said they're done); a new message reopens it. */
+  readonly done: boolean;
+}
+
+/** `POST …/buddy/messages`. */
+export interface BuddyMessageBody {
+  readonly text: string;
+  readonly context?: BuddyContext;
+}
+
+/** `POST …/buddy/start`: greets with a summary of the PR, once. */
+export interface BuddyStartBody {
+  readonly context?: BuddyContext;
+}
+
+/** `POST …/buddy/proposals/:id`: the user's answer to a fix card. */
+export interface BuddyDecisionBody {
+  readonly decision: 'log' | 'decline';
+}
+
+/**
+ * `GET …/buddy/events` frames. `snapshot` first (the whole view), then: `entry` adds or replaces
+ * an entry by id; `delta` appends reply text to the entry with that id (creating a buddy entry when
+ * it isn't there yet); `status`; `fixes` (the whole list and the done flag).
+ */
+export type BuddyFrame =
+  | { readonly type: 'snapshot'; readonly view: BuddyView }
+  | { readonly type: 'entry'; readonly entry: BuddyEntry }
+  | { readonly type: 'delta'; readonly entryId: string; readonly text: string }
+  | { readonly type: 'status'; readonly status: BuddyStatus; readonly error?: string }
+  | { readonly type: 'fixes'; readonly fixes: readonly ReviewFix[]; readonly done: boolean };

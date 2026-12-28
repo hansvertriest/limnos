@@ -1,4 +1,4 @@
-import type { PrReview, PrSummary, ReviewFile, ReviewHunk, ReviewSymbol, RunReview } from '../../contract/ui-api-contract';
+import type { PrReview, PrSummary, ReviewFile, ReviewHunk, ReviewSymbol, RunReview } from '../../contract/ui-api-contract.js';
 
 /** Test data: a backend PR made by two slices of a build step. */
 export function summary(overrides: { readonly [K in keyof PrSummary]?: PrSummary[K] | undefined } = {}): PrSummary {
