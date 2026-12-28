@@ -1,63 +1,167 @@
 /**
- * The pure half of review-store: one reducer from the PR list and the user's pick to review-state,
- * plus what the store and the screen derive from it (the PR shown, its neighbours, the picker's
- * groups, when to poll). No I/O.
+ * The pure half of review-store: one reducer from the PR list, the step list and the user's pick to
+ * review-state, plus what the store and the screen derive from it (the subject shown, its
+ * neighbours, the picker's groups, when to poll). No I/O.
  * @mechanic review-store
  */
-import type { PrSummary, RunReview } from '../../contract/ui-api-contract';
-import type { ReviewState } from './review-state';
+import { parseSubjectKey, subjectKey } from '../../contract/ui-api-contract';
+import type { PrSummary, RunReview, StepOutputEntry, StepReviewList, StepReviewNode } from '../../contract/ui-api-contract';
+import type { ReviewShown, ReviewState } from './review-state';
 
 export type ReviewAction =
   | { readonly type: 'list'; readonly review: RunReview }
   | { readonly type: 'list-failed'; readonly message: string; readonly missing: boolean }
-  /** The URL or a click picked a PR; undefined for the default (the first PR). */
-  | { readonly type: 'select'; readonly pr: string | undefined };
+  | { readonly type: 'steps'; readonly steps: StepReviewList }
+  | { readonly type: 'steps-failed'; readonly message: string }
+  /** The URL or a click picked a subject; undefined for the default (the first PR with changes). */
+  | { readonly type: 'select'; readonly shown: ReviewShown | undefined };
 
-/** Folds the PR list and picks into review-state (a Reducer: state in, new state out). */
+/** Folds the lists and picks into review-state (a Reducer: state in, new state out). */
 export class ReviewReducer {
-  public initial(runId: string, pr?: string): ReviewState {
-    return { runId, list: null, listError: null, pr: pr ?? null };
+  public initial(runId: string, shown?: ReviewShown): ReviewState {
+    return { runId, list: null, listError: null, steps: null, stepsError: null, shown: shown ?? null };
   }
 
   public reduce(state: ReviewState, action: ReviewAction): ReviewState {
     switch (action.type) {
       case 'list':
-        return { ...state, list: action.review, listError: null, pr: resolvePr(action.review, state.pr) };
+        return resolved({ ...state, list: action.review, listError: null });
       case 'list-failed':
         return { ...state, listError: { message: action.message, missing: action.missing } };
+      case 'steps':
+        return resolved({ ...state, steps: action.steps, stepsError: null });
+      case 'steps-failed':
+        return resolved({ ...state, stepsError: action.message });
       case 'select':
-        return { ...state, pr: state.list === null ? action.pr ?? null : resolvePr(state.list, action.pr ?? null) };
+        return resolved({ ...state, shown: action.shown ?? null }, true);
     }
   }
 }
 
+/** The state with its wanted subject resolved against the lists in; `fresh`: a new pick (null asks for the default). */
+function resolved(state: ReviewState, fresh = false): ReviewState {
+  const shown = resolveShown(state, state.shown, fresh);
+  return sameShown(shown, state.shown) ? state : { ...state, shown };
+}
+
+function sameShown(a: ReviewShown | null, b: ReviewShown | null): boolean {
+  return a === b || (a !== null && b !== null && subjectOf(a) === subjectOf(b) && outputOf(a) === outputOf(b));
+}
+
 /**
- * The PR a wanted id stands for in a list: that PR; for a bare `<repo>` (a repo's first PR before its
- * slice branch existed) the repo's first PR; else the first PR with changes, else the first.
+ * The subject a wanted one stands for in the lists: that PR (a bare `<repo>` finds the repo's first
+ * PR) or that step output (a step without an output name, or with an unknown one, its first output);
+ * else, once the PR list is in, the first PR with changes, else the first step output, else the first
+ * PR. A wanted subject whose list isn't in yet stays as it is; a resolved one is kept unless `fresh`.
  */
-export function resolvePr(review: RunReview, wanted: string | null): string | null {
-  const exact = review.prs.find(pr => pr.id === wanted);
-  if (exact !== undefined) {
-    return exact.id;
+export function resolveShown(state: Pick<ReviewState, 'list' | 'steps' | 'stepsError'>, wanted: ReviewShown | null, fresh = true): ReviewShown | null {
+  const prs = state.list?.prs;
+  if (wanted?.kind === 'pr') {
+    if (prs === undefined) {
+      return wanted;
+    }
+    const pr = prs.find(p => p.id === wanted.pr) ?? prs.find(p => p.repo === wanted.pr);
+    if (pr !== undefined) {
+      return { kind: 'pr', pr: pr.id };
+    }
   }
-  const first = wanted === null ? undefined : review.prs.find(pr => pr.repo === wanted);
-  return first?.id ?? review.prs.find(pr => pr.files > 0)?.id ?? review.prs[0]?.id ?? null;
+  if (wanted?.kind === 'step') {
+    if (state.steps === null && state.stepsError === null) {
+      return wanted;
+    }
+    const node = stepNodes(state.steps).find(n => n.path === wanted.path);
+    if (node !== undefined) {
+      const output = node.outputs.find(o => o.name === wanted.output) ?? node.outputs[0];
+      return { kind: 'step', path: node.path, ...output !== undefined ? { output: output.name } : {} };
+    }
+  }
+  if (!fresh && wanted !== null && prs === undefined) {
+    return wanted;
+  }
+  return fallback(state);
+}
+
+/** The default subject: the first PR with changes, else the first step output, else the first PR; null until the PR list (and, without changes, the step list) is in. */
+function fallback(state: Pick<ReviewState, 'list' | 'steps' | 'stepsError'>): ReviewShown | null {
+  const prs = state.list?.prs;
+  if (prs === undefined) {
+    return null;
+  }
+  const changed = prs.find(pr => pr.files > 0);
+  if (changed !== undefined) {
+    return { kind: 'pr', pr: changed.id };
+  }
+  const first = stepNodes(state.steps).find(node => node.outputs.length > 0);
+  if (first !== undefined) {
+    return { kind: 'step', path: first.path, output: first.outputs[0]?.name ?? 'summary' };
+  }
+  if (state.steps === null && state.stepsError === null && prs.length === 0) {
+    return null;
+  }
+  return prs[0] !== undefined ? { kind: 'pr', pr: prs[0].id } : null;
+}
+
+/** The subject key of what is shown (a PR's id, `~steps/<path>`): what the buddy and the URL name. */
+export function subjectOf(shown: ReviewShown): string {
+  return shown.kind === 'pr' ? subjectKey({ kind: 'pr', pr: shown.pr }) : subjectKey({ kind: 'step', path: shown.path });
+}
+
+function outputOf(shown: ReviewShown): string | undefined {
+  return shown.kind === 'step' ? shown.output : undefined;
+}
+
+/** What the URL's `subject` (a subject key) and `output` ask for; undefined for none or a key that names nothing. */
+export function shownFromUrl(subject: string | undefined, output: string | undefined): ReviewShown | undefined {
+  const ref = subject === undefined ? undefined : parseSubjectKey(subject);
+  if (ref === undefined) {
+    return undefined;
+  }
+  return ref.kind === 'pr' ? { kind: 'pr', pr: ref.pr } : { kind: 'step', path: ref.path, ...output !== undefined ? { output } : {} };
+}
+
+/** The URL's `subject` and `output` for a subject shown. */
+export function shownToUrl(shown: ReviewShown): { readonly subject: string; readonly output?: string } {
+  const output = outputOf(shown);
+  return { subject: subjectOf(shown), ...output !== undefined ? { output } : {} };
+}
+
+/** Every listed node of the Steps group in run order, a stack's sub-steps slice by slice. */
+export function stepNodes(list: StepReviewList | null): readonly StepReviewNode[] {
+  return (list?.entries ?? []).flatMap(entry => entry.type === 'node' ? [entry] : entry.slices.flatMap(slice => slice.nodes));
+}
+
+/** The step output shown, with its node. */
+export function selectedOutput(state: ReviewState): { readonly node: StepReviewNode; readonly output: StepOutputEntry | undefined } | undefined {
+  const shown = state.shown;
+  if (shown?.kind !== 'step') {
+    return undefined;
+  }
+  const node = stepNodes(state.steps).find(n => n.path === shown.path);
+  return node === undefined ? undefined : { node, output: node.outputs.find(o => o.name === shown.output) };
 }
 
 /** The PR shown, once the list is in. */
 export function selectedPr(state: ReviewState): PrSummary | undefined {
-  return state.list?.prs.find(pr => pr.id === state.pr);
+  const shown = state.shown;
+  return shown?.kind === 'pr' ? state.list?.prs.find(pr => pr.id === shown.pr) : undefined;
 }
 
-/** The PRs before and after the one shown, in the list's order (repo by repo, slices in stack order). */
-export function neighbours(state: ReviewState): { readonly prev?: PrSummary; readonly next?: PrSummary } {
-  const prs = state.list?.prs ?? [];
-  const index = prs.findIndex(pr => pr.id === state.pr);
+/**
+ * The subjects before and after the one shown, in the picker's order: every step output (run order),
+ * then the PRs (repo by repo, slices in stack order).
+ */
+export function neighbours(state: ReviewState): { readonly prev?: ReviewShown; readonly next?: ReviewShown } {
+  const all: ReviewShown[] = [
+    ...stepNodes(state.steps).flatMap(node => node.outputs.map(o => ({ kind: 'step' as const, path: node.path, output: o.name }))),
+    ...(state.list?.prs ?? []).map(pr => ({ kind: 'pr' as const, pr: pr.id })),
+  ];
+  const shown = state.shown;
+  const index = shown === null ? -1 : all.findIndex(s => sameShown(s, shown));
   if (index < 0) {
     return {};
   }
-  const prev = prs[index - 1];
-  const next = prs[index + 1];
+  const prev = all[index - 1];
+  const next = all[index + 1];
   return { ...prev !== undefined ? { prev } : {}, ...next !== undefined ? { next } : {} };
 }
 
