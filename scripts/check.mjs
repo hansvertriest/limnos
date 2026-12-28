@@ -101,6 +101,24 @@ steps:
       - { name: report, file: report.md, type: md }
 `;
 
+/** A run that stays on its first step while the check runs, for the pausing screens. */
+const SLOW = `name: check-slow
+description: One long step, so a pause stays requested while the check looks.
+inputs:
+  notes: { type: git, base: main }
+steps:
+  - id: wait
+    kind: command
+    cwd: output
+    git: { commit: none }
+    run: sleep 600
+  - id: after
+    kind: command
+    cwd: output
+    git: { commit: none }
+    run: echo done
+`;
+
 const BROKEN = `name: Broken_Pipeline
 inputs:
   app: { type: git, base: main }
@@ -150,6 +168,7 @@ async function setUpProject() {
   await mkdir(join(root, 'pipelines'));
   await writeFile(join(root, 'pipelines/check-demo.yaml'), PIPELINE);
   await writeFile(join(root, 'pipelines/broken.yaml'), BROKEN);
+  await writeFile(join(root, 'pipelines/check-slow.yaml'), SLOW);
   // `app` looks like a NestJS project, so its review runs dyffle; `notes` is plain, for the fallback.
   await makeRepo(join(root, 'app'), APP_FILES);
   await makeRepo(join(root, 'notes'), { 'README.md': '# notes\n' });
@@ -197,7 +216,47 @@ async function makeRuns(root) {
     snapshot: true,
     extraContext: { texts: ['Sessions must be revocable per device.'] },
   }), 'the rerun');
-  return { parent: parent.id, rerun: rerun.id };
+  const paused = await pausedRun(engine, root);
+  const pausing = await pausingRun(engine, root);
+  return { parent: parent.id, rerun: rerun.id, paused: paused.id, pausing: pausing.runId, stop: () => pausing.stop() };
+}
+
+/** Starts a run, once `path` starts asks it to pause; resolves with the started handle. */
+async function pauseWhen(engine, started, path, what) {
+  if (!started.ok) {
+    throw new Error(`${what}: ${started.errors.map(e => `${e.code} ${e.message}`).join('; ')}`);
+  }
+  const { handle } = started;
+  await new Promise((resolvePause, reject) => {
+    let asked = false;
+    handle.subscribe(event => {
+      if (!asked && event.type === 'StepStarted' && event.path === path) {
+        asked = true;
+        engine.pauseRun(handle.runId).then(result => (Array.isArray(result) ? reject(new Error(`${what}: ${JSON.stringify(result)}`)) : resolvePause()), reject);
+      }
+    });
+  });
+  return handle;
+}
+
+/** The demo pipeline paused halfway through its first slice: it pauses before `verify`. */
+async function pausedRun(engine, root) {
+  const what = 'the paused run';
+  const handle = await pauseWhen(engine, await engine.startRun({ pipeline: 'pipelines/check-demo.yaml', repos: { app: join(root, 'app'), notes: join(root, 'notes') } }), 'build/01-auth-api/implement', what);
+  const run = await handle.done;
+  if (run.status !== 'paused') {
+    throw new Error(`${what} ended ${run.status}; see ${join(root, 'runs', run.id, 'run.log')}`);
+  }
+  return run;
+}
+
+/** A run on a long step with a pause requested; `stop` cancels it when the check is done. */
+async function pausingRun(engine, root) {
+  const handle = await pauseWhen(engine, await engine.startRun({ pipeline: 'pipelines/check-slow.yaml', repos: { notes: join(root, 'notes') } }), 'wait', 'the pausing run');
+  return { runId: handle.runId, stop: async () => {
+    handle.cancel({ force: true });
+    await handle.done;
+  } };
 }
 
 function freePort() {
@@ -348,6 +407,9 @@ function screens(runs) {
     { name: 'run-commits', hash: `${run}?node=${encodeURIComponent(slice)}&tab=commits` },
     { name: 'run-branches', hash: `${run}?node=build&tab=br` },
     { name: 'run-slices', hash: `${run}?node=build&tab=sl` },
+    { name: 'run-paused', hash: `#/run/${runs.paused}`, ready: '.rh button.pri' },
+    { name: 'run-paused-slice', hash: `#/run/${runs.paused}?node=${encodeURIComponent('build/01-auth-api')}`, ready: '.rh button.pri' },
+    { name: 'run-pausing', hash: `#/run/${runs.pausing}`, ready: '.strip.pause' },
     { name: 'new-run', hash: '#/new?pipeline=pipelines%2Fcheck-demo.yaml' },
     {
       name: 'validate',
@@ -886,9 +948,10 @@ async function main() {
   }
   const root = await setUpProject();
   let ui;
+  let runs;
   try {
     console.log(`project: ${root}`);
-    const runs = await makeRuns(root);
+    runs = await makeRuns(root);
     console.log(`runs: ${runs.parent} (first), ${runs.rerun} (rerun from build:session-store)`);
     ui = await startUi(root);
     console.log(`ui: ${ui.url}`);
@@ -902,6 +965,7 @@ async function main() {
     }
   } finally {
     await ui?.stop();
+    await runs?.stop();
     if (keep) {
       console.log(`kept the project in ${root}`);
     } else {
