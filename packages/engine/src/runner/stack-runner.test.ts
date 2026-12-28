@@ -175,6 +175,28 @@ describe('StackRunner', () => {
     expect(statuses).toEqual(Array(6).fill('skipped'));
   });
 
+  it('cancels instead of pausing when a cancel arrives while a pause is pending between sub-steps', async () => {
+    const abort = new AbortController();
+    const steps = fakeSteps();
+    const cancelling = {
+      ...steps,
+      async run(request: NodeRequest): Promise<StepRun> {
+        const stepRun = await steps.run(request);
+        abort.abort();
+        return stepRun;
+      },
+    };
+    const s = await scope();
+    const result = await new StackRunner(cancelling, store, bus).run({
+      stack, scope: s, workspace, pipeline: { defaults: { permissionMode: 'acceptEdits' } }, order: 2, signal: abort.signal,
+      pause: { requested: () => Promise.resolve(true) },
+    });
+    expect(result.pausedBefore).toBeUndefined();
+    expect(result.stepRun).toMatchObject({ status: 'failed', error: 'slice 01-model: cancelled' });
+    const statuses = (await store.readStepRuns(runId)).filter(n => n.path.startsWith('build/01')).map(n => `${n.path} ${n.status}`);
+    expect(statuses).toEqual(['build/01-model/implement succeeded', 'build/01-model/verify skipped']);
+  });
+
   it('fails clearly when the slice list is missing or invalid', async () => {
     const { stepRun } = await run(fakeSteps(), { slices: [] });
     expect(stepRun.status).toBe('failed');

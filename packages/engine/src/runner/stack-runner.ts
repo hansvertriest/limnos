@@ -385,6 +385,14 @@ export class StackRunner {
           scope = withOutputs(scope, sub.id, kept.outputs);
           continue;
         }
+        if (request.signal?.aborted === true) {
+          // A cancel wins over a pending pause: skip the rest of the slice, don't pause before it.
+          failure = 'cancelled';
+          if (node !== undefined) {
+            await this.store.writeStepRun(runId, { ...node, status: 'skipped' });
+          }
+          continue;
+        }
         if (node !== undefined && node !== first && await this.pauses(gate)) {
           return { outputs, runs, warnings, pausedBefore: node.path };
         }
