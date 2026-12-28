@@ -1,7 +1,7 @@
 /**
  * @mechanic step-review
  * @responsibility Be the review's read model of a run's steps: which nodes and outputs the Steps group lists, each output's type, presence and hash, and how a node's output was made.
- * @hides A service over the engine's public API only (getRun, getNodes, readOutput, readContext, outputReaders) and buddy-pipeline-context. Hides walking nodes in run order with stack sub-steps under their slice, which nodes are listed (agent nodes always, for their `summary`; command nodes only when they declare outputs; stack nodes only as groups), an output's type from the snapshot's output spec, hashing an output's bytes (sha-256), the node states (didn't run, output missing, no outputs), the prompt and the agent settings from the snapshot's step definition and the pipeline's defaults (the prompt as written, unrendered: no transcript holds the one sent), the readers of each output and the PRs whose changes those readers made (from pr-review's node attribution), the context bundle, and caching per run and node state.
+ * @hides A service over the engine's public API only (getRun, getNodes, readOutput, readContext, outputReaders) and buddy-pipeline-context. Hides walking nodes in run order with stack sub-steps under their slice, which nodes are listed (agent nodes always, a step that didn't run greyed with no outputs present, for their `summary`; command nodes only when they declare outputs; stack nodes only as groups), an output's type from the snapshot's output spec, hashing an output's bytes (sha-256), the node states (didn't run, output missing, no outputs), the prompt and the agent settings from the snapshot's step definition and the pipeline's defaults (the prompt as written, unrendered: no transcript holds the one sent), the readers of each output and the PRs whose changes those readers made (from pr-review's node attribution), the context bundle, and caching per run and node state.
  * @interface list(run id) → step review list | undefined; node(run id, step-path) → step provenance | undefined; output(run id, step-path, name) → { text, type, hash } | undefined; hashOf(run id, step-path, name) → the current hash.
  * @dependsOn engine-api, buddy-pipeline-context, pr-review, output-readers, step-path-codec, ui-api-contract, step-review-list, step-provenance
  * @rejected Reading the node's output folder from disk: `runs/` is the engine's layout (r20), and readOutput already names every output.
@@ -190,7 +190,7 @@ export class StepReview {
   }
 
   private async nodeEntry(run: RunPipeline, node: StepRun, path: NodePath): Promise<StepReviewNode | undefined> {
-    if (!FINISHED.has(node.status) || node.kind === 'stack') {
+    if (node.kind === 'stack') {
       return undefined;
     }
     const specs = outputSpecs(node, definitionOf(run.pipeline, path));
@@ -198,6 +198,10 @@ export class StepReview {
       return undefined;
     }
     const outputs: StepOutputEntry[] = [];
+    if (!FINISHED.has(node.status)) {
+      // A step that didn't run (yet) is listed greyed, so the order stays readable; it has nothing to read.
+      return { type: 'node', path: node.path, label: stepPathCodec.format(path, 'user'), kind: node.kind, status: node.status, outputs: specs.map(({ name, type }) => ({ name, type, exists: false, viewed: false, comments: 0 })), fixes: 0 };
+    }
     for (const { name, type } of specs) {
       const hash = await this.hash(run.runId, { node, path }, name);
       const text = hash === undefined ? undefined : await this.engine.readOutput(run.runId, path, name);

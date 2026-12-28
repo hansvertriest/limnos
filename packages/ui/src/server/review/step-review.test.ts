@@ -49,7 +49,7 @@ describe('StepReview', () => {
 
   afterEach(() => fixture.remove());
 
-  it('lists finished agent nodes with their outputs, stacks as groups of slices, and leaves out commands without outputs', async () => {
+  it('lists agent nodes with their outputs, stacks as groups of slices, and leaves out commands without outputs', async () => {
     const list = await review.list('r');
     expect(list?.entries.map(e => e.path)).toEqual(['plan', 'slicer', 'build']);
     const plan = list?.entries[0];
@@ -65,6 +65,23 @@ describe('StepReview', () => {
       ['02-api', 'build:02', 'The API', ['build:02/implement']],
     ]);
     expect(list?.progress).toEqual({ viewed: 0, present: 5 });
+  });
+
+  it('lists a step that didn\'t run with its outputs absent, without reading them', async () => {
+    const pending: StepReviewEngine['getRun'] = async id => {
+      const found = await fixture.runEngine.getRun(id);
+      return found && { ...found, steps: found.steps.map(s => s.path === 'plan' ? { ...s, status: 'pending' as const, outputs: {} } : s) };
+    };
+    const pipelines = new RunPipelines({ ...fixture.runEngine, getRun: pending });
+    const engine: StepReviewEngine = { getRun: pending, getNodes: () => Promise.resolve([]), readOutput: (_id, step, name) => {
+      reads += key(step) === 'plan' ? 1 : 0;
+      return Promise.resolve(OUTPUTS[`${key(step)} ${name}`]);
+    }, readContext: () => Promise.resolve([]), outputReaders: () => Promise.resolve([]) };
+    const list = await new StepReview(engine, pipelines, { prSteps: () => Promise.resolve([]) }).list('r');
+    const plan = list?.entries[0];
+    expect(plan?.type === 'node' && [plan.path, plan.status, plan.outputs.map(o => [o.name, o.exists])]).toEqual(['plan', 'pending', [['plan', false], ['summary', false]]]);
+    expect(reads).toBe(0);
+    expect(list?.progress.present).toBe(3);
   });
 
   it('answers undefined for an unknown run', async () => {

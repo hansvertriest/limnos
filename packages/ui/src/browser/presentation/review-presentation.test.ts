@@ -69,6 +69,13 @@ describe('review-presentation', () => {
     expect(rows.filter(row => row.type === 'output').map(row => row.badgeClass)).toEqual(['md', 'md', 'sl', 'md', 'md']);
   });
 
+  it('greys the outputs of a step that didn\'t run, and strikes through only a missing output of one that did', () => {
+    const report = stepNode('report', { status: 'pending', outputs: [stepOutput('report', { exists: false })] });
+    const failed = stepNode('check', { status: 'failed', outputs: [stepOutput('summary', { exists: false })] });
+    const rows = stepGroups(stepList({ entries: [report, failed] })).filter(row => row.type === 'output');
+    expect(rows.map(row => row.type === 'output' && [row.path, row.exists, row.ran])).toEqual([['report', false, false], ['check', false, true]]);
+  });
+
   it('counts the outputs viewed of those present, apart from the reviewed badge', () => {
     expect(outputsProgress(stepList())).toBe('outputs 1/4 viewed');
   });

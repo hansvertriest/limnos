@@ -182,6 +182,8 @@ export interface StepOutputRow {
   readonly badgeClass: string;
   readonly viewed: boolean;
   readonly exists: boolean;
+  /** The step didn't run (yet): the row is greyed, not struck through as a missing output. */
+  readonly ran: boolean;
   /** Under a stack's slice. */
   readonly nested: boolean;
 }
@@ -207,6 +209,7 @@ function outputRow(node: StepReviewNode, output: StepOutputEntry, nested: boolea
     badgeClass: output.type === 'md' || output.type === 'summary' ? 'md' : output.type === 'slices' ? 'sl' : '',
     viewed: output.viewed,
     exists: output.exists,
+    ran: node.status !== 'pending' && node.status !== 'running' && node.status !== 'skipped',
     nested,
   };
 }
