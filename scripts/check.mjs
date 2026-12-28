@@ -11,8 +11,14 @@
 //    light, and saves screenshots to check-output/. Prints the console errors, page errors and
 //    failed requests per screen, and exits 1 if there were any.
 //
-// Options: --keep (leave the temp project and print its path), --only <screen> (one screen).
-import { execFileSync, spawn } from 'node:child_process';
+// 5. The review flow: the review of a NestJS repo (dyffle) and a plain one, a symbol, Checks, the
+//    Review Buddy (a scripted stub agent, no cost) with a fix card, its Fixes tab, and Rerun with
+//    fixes with Patch picked. The UI server runs in this process so the stubs can be injected.
+//
+// Options: --keep (leave the temp project and print its path), --only <screen> (one screen),
+// --url <ui url> --run <id> [--repo <repo>] [--plain <repo>]: shoot only the review flow of run <id>
+// on a `limnos ui` that is already running (a real buddy session: it costs, and is slow).
+import { execFileSync } from 'node:child_process';
 import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -24,13 +30,17 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const OUT = join(ROOT, 'check-output');
 const args = process.argv.slice(2);
 const keep = args.includes('--keep');
-const only = args.includes('--only') ? args[args.indexOf('--only') + 1] : undefined;
+const option = name => args.includes(name) ? args[args.indexOf(name) + 1] : undefined;
+const only = option('--only');
+// Against a running `limnos ui` (a real buddy, real speech): only the review flow of one run.
+const remote = option('--url') !== undefined ? { url: option('--url').replace(/\/?$/, '/'), run: option('--run'), repo: option('--repo') ?? 'app', plain: option('--plain') } : undefined;
 
 const PIPELINE = `name: check-demo
 description: Command steps and a stubbed slicer, for the browser check.
 inputs:
   brief: { type: text, default: "A small auth feature" }
   app:   { type: git, base: main }
+  notes: { type: git, base: main }
 steps:
   - id: scope
     kind: command
@@ -59,16 +69,23 @@ steps:
         kind: command
         cwd: app
         run: |
-          mkdir -p src
-          printf '// slice %s: %s\\n' {{slice.index}} {{slice.title}} > src/{{slice.id}}.ts
+          mkdir -p src/{{slice.id}}
+          printf "import { Injectable } from '@nestjs/common';\\n\\n// slice %s: %s\\n@Injectable()\\nexport class Slice%sService {\\n  public handle(input: string): string {\\n    return input.trim();\\n  }\\n}\\n" {{slice.index}} {{slice.title}} {{slice.index}} > src/{{slice.id}}/{{slice.id}}.service.ts
+          printf "export const SLICE_%s = '%s';\\n" {{slice.index}} {{slice.id}} >> src/app.service.ts
           echo implemented {{slice.id}} on {{slice.branch}}
       - id: verify
         kind: command
         cwd: app
         git: { commit: none }
         run: |
-          test -f src/{{slice.id}}.ts && echo ok: src/{{slice.id}}.ts exists
+          test -f src/{{slice.id}}/{{slice.id}}.service.ts && echo ok: the service exists
           echo "a warning on stderr" >&2
+
+  - id: notes
+    kind: command
+    cwd: notes
+    run: |
+      printf '# Notes\\n\\nThe auth feature is built in three slices.\\n' > NOTES.md
 
   - id: report
     kind: command
@@ -129,15 +146,30 @@ async function setUpProject() {
   await mkdir(join(root, 'pipelines'));
   await writeFile(join(root, 'pipelines/check-demo.yaml'), PIPELINE);
   await writeFile(join(root, 'pipelines/broken.yaml'), BROKEN);
-  const repo = join(root, 'app');
-  await mkdir(repo);
+  // `app` looks like a NestJS project, so its review runs dyffle; `notes` is plain, for the fallback.
+  await makeRepo(join(root, 'app'), APP_FILES);
+  await makeRepo(join(root, 'notes'), { 'README.md': '# notes\n' });
+  return root;
+}
+
+const APP_FILES = {
+  'README.md': '# app\n',
+  'package.json': JSON.stringify({ name: 'app', private: true, dependencies: { '@nestjs/common': '^11.0.0', '@nestjs/core': '^11.0.0' } }, null, 2) + '\n',
+  'tsconfig.json': JSON.stringify({ compilerOptions: { target: 'ES2022', module: 'commonjs', experimentalDecorators: true, emitDecoratorMetadata: true, strict: true } }, null, 2) + '\n',
+  'src/app.service.ts': "import { Injectable } from '@nestjs/common';\n\n@Injectable()\nexport class AppService {\n  public hello(): string {\n    return 'hello';\n  }\n}\n",
+  'src/app.module.ts': "import { Module } from '@nestjs/common';\nimport { AppService } from './app.service';\n\n@Module({ providers: [AppService] })\nexport class AppModule {}\n",
+};
+
+async function makeRepo(repo, files) {
+  for (const [path, text] of Object.entries(files)) {
+    await mkdir(dirname(join(repo, path)), { recursive: true });
+    await writeFile(join(repo, path), text);
+  }
   git(repo, 'init', '--quiet', '--initial-branch=main');
   git(repo, 'config', 'user.name', 'Check');
   git(repo, 'config', 'user.email', 'check@example.com');
-  await writeFile(join(repo, 'README.md'), '# app\n');
   git(repo, 'add', '--all');
   git(repo, 'commit', '--quiet', '-m', 'initial');
-  return root;
 }
 
 async function makeRuns(root) {
@@ -153,7 +185,7 @@ async function makeRuns(root) {
     }
     return run;
   };
-  const parent = await finish(await engine.startRun({ pipeline: 'pipelines/check-demo.yaml', repos: { app: join(root, 'app') } }), 'the first run');
+  const parent = await finish(await engine.startRun({ pipeline: 'pipelines/check-demo.yaml', repos: { app: join(root, 'app'), notes: join(root, 'notes') } }), 'the first run');
   // Run ids have minute resolution plus a random suffix, so two runs in one minute are fine.
   const rerun = await finish(await engine.rerun({
     parent: parent.id,
@@ -175,37 +207,73 @@ function freePort() {
   });
 }
 
-async function startUi(root) {
-  const port = await freePort();
-  const child = spawn(process.execPath, [join(ROOT, 'packages/cli/bin/limnos.js'), 'ui', '--no-open', '--port', String(port)], {
-    cwd: root,
-    env: { ...process.env, INIT_CWD: root },
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
-  let output = '';
-  const url = await new Promise((done, fail) => {
-    const timer = setTimeout(() => fail(new Error(`limnos ui did not start:\n${output}`)), 15000);
-    const read = chunk => {
-      output += chunk;
-      const match = /Limnos UI on (\S+)/.exec(output);
-      if (match) {
-        clearTimeout(timer);
-        done(match[1].replace(/\/?$/, '/'));
+/**
+ * Stub Review Buddy: a scripted agent, so the check costs nothing. The first turn greets; "done"
+ * finishes the review; any other message gets a short answer and one proposed fix.
+ */
+const stubBuddy = {
+  async run(turn, sink) {
+    const say = async text => {
+      for (const word of text.split(/(?<= )/)) {
+        sink.text(word);
+        await new Promise(done => setTimeout(done, 5));
       }
     };
-    child.stdout.on('data', read);
-    child.stderr.on('data', read);
-    child.once('exit', code => fail(new Error(`limnos ui exited with ${code}:\n${output}`)));
-  });
-  return { url, stop: () => new Promise(done => {
-    if (child.exitCode !== null) {
-      done();
-      return;
+    if (turn.sessionId === undefined) {
+      await say('This PR adds **three slice services** under `src/` and a constant per slice in `app.service.ts`. Start with `Slice1Service`, the others follow its shape.');
+    } else if (/\bdone\b/i.test(turn.prompt)) {
+      sink.toolUse('finish_review');
+      await turn.tools.finishReview('The services are small and alike. One fix: trim input once, at the edge.');
+    } else {
+      sink.toolUse('Read');
+      await say('`handle` trims its input, but nothing checks for an empty string. I propose a fix.');
+      sink.toolUse('propose_fix');
+      await turn.tools.proposeFix({
+        file: 'src/auth-api/auth-api.service.ts',
+        symbol: 'Slice1Service.handle',
+        line: 6,
+        problem: 'An empty or blank input passes through as an empty string.',
+        fix: 'Throw a BadRequestException when the trimmed input is empty.',
+        priority: 'must',
+      });
     }
-    child.once('exit', () => done());
-    child.kill('SIGINT');
-    setTimeout(() => child.kill('SIGKILL'), 5000).unref();
-  }) };
+    return { ok: true, sessionId: 'check-session' };
+  },
+};
+
+/** Stub speech, so the voice controls show: hears one fixed sentence, speaks a silent WAV. */
+const SILENT_WAV = (() => {
+  const samples = 1600;
+  const buffer = Buffer.alloc(44 + samples * 2);
+  buffer.write('RIFF', 0);
+  buffer.writeUInt32LE(36 + samples * 2, 4);
+  buffer.write('WAVEfmt ', 8);
+  buffer.writeUInt32LE(16, 16);
+  buffer.writeUInt16LE(1, 20);
+  buffer.writeUInt16LE(1, 22);
+  buffer.writeUInt32LE(16000, 24);
+  buffer.writeUInt32LE(32000, 28);
+  buffer.writeUInt16LE(2, 32);
+  buffer.writeUInt16LE(16, 34);
+  buffer.write('data', 36);
+  buffer.writeUInt32LE(samples * 2, 40);
+  return new Uint8Array(buffer);
+})();
+const stubTranscriber = { available: async () => true, transcribe: async () => 'What does handle do?' };
+const stubSynthesizer = { available: async () => true, speak: async () => ({ audio: SILENT_WAV, contentType: 'audio/wav' }) };
+
+/** The UI server in this process, with the stub buddy and speech (the CLI's `limnos ui` starts the same server). */
+async function startUi(root) {
+  const { startUiServer } = await import(join(ROOT, 'packages/ui/dist/index.js'));
+  const server = await startUiServer({
+    config: { projectRoot: root, runsDir: join(root, 'runs') },
+    port: await freePort(),
+    open: false,
+    buddyAgent: stubBuddy,
+    transcriber: stubTranscriber,
+    synthesizer: stubSynthesizer,
+  });
+  return { url: server.url.replace(/\/?$/, '/'), stop: () => server.close() };
 }
 
 /** The screens to shoot: a name, a hash route and an optional action before the screenshot. */
@@ -234,7 +302,126 @@ function screens(runs) {
         await page.waitForResponse(r => r.url().includes('/rerun/preview') && r.status() === 200, { timeout: 10000 });
       },
     },
+    ...reviewScreens(runs.parent),
   ];
+}
+
+/**
+ * The review flow of one run: the review screen of its NestJS PR (dyffle) and of its plain PR, a
+ * symbol, the Checks tab, the buddy with a fix card, the Fixes tab, and the fix-rerun panel with
+ * Patch picked. The buddy screens build on each other through the server's state, but each act
+ * gets there on its own, so `--only` works for any of them. Against a real buddy (`--url`) the
+ * waits are long and the fix card depends on what the agent does.
+ */
+function reviewScreens(runId, repo = 'app', plainRepo = 'notes') {
+  const review = `#/run/${runId}/review`;
+  const screensOf = [
+    { name: 'review', hash: `${review}?repo=${repo}`, act: reviewReady },
+    {
+      name: 'review-symbol',
+      hash: `${review}?repo=${repo}`,
+      act: async page => {
+        await reviewReady(page);
+        await collapseBuddy(page);
+        await page.locator('a.rvs').first().click();
+        await page.waitForSelector('.rvnav', { timeout: 10000 });
+      },
+    },
+    {
+      name: 'review-checks',
+      hash: `${review}?repo=${repo}`,
+      act: async page => {
+        await reviewReady(page);
+        await collapseBuddy(page);
+        await page.getByRole('button', { name: /^Checks/ }).click();
+      },
+    },
+    { name: 'buddy-card', hash: `${review}?repo=${repo}`, grow: false, act: async page => {
+      await reviewReady(page);
+      await ensureCard(page);
+    } },
+    { name: 'buddy-fixes', hash: `${review}?repo=${repo}`, grow: false, act: async page => {
+      await reviewReady(page);
+      await ensureLogged(page);
+      await page.locator('.bdt button', { hasText: 'Fixes' }).click();
+    } },
+    { name: 'fix-rerun', hash: `${review}?repo=${repo}`, grow: false, act: async page => {
+      await reviewReady(page);
+      await ensureDone(page);
+      await page.locator('button[data-review-done]').click();
+      await page.waitForSelector('.frp', { timeout: 10000 });
+      const preview = page.waitForResponse(r => r.url().includes('/rerun/preview') && r.status() === 200, { timeout: 30000 });
+      await page.locator('.frp button.mode', { hasText: 'Patch' }).click();
+      await preview;
+    } },
+  ];
+  if (plainRepo !== undefined) {
+    screensOf.splice(3, 0, { name: 'review-plain', hash: `${review}?repo=${plainRepo}`, act: reviewReady });
+  }
+  return screensOf;
+}
+
+const WAIT = remote ? 240000 : 30000;
+
+/** The review is loaded and dyffle is done indexing; the buddy has greeted. */
+async function reviewReady(page) {
+  await page.waitForSelector('.prts', { timeout: WAIT });
+  await page.waitForFunction(() => document.querySelector('.ixb') === null, undefined, { timeout: WAIT }); // eslint-disable-line no-undef -- runs in the browser
+  await page.waitForSelector('.bdo .bdm.b, .bdp', { timeout: WAIT });
+}
+
+async function collapseBuddy(page) {
+  const collapse = page.locator('.bdo button[aria-label="Collapse the buddy"]');
+  if (await collapse.count() > 0) {
+    await collapse.click();
+  }
+}
+
+async function openBuddy(page) {
+  if (await page.locator('.bdo').count() === 0) {
+    await page.locator('.bdp').click();
+  }
+  await page.locator('.bdt button', { hasText: 'Chat' }).click();
+}
+
+async function idle(page) {
+  await page.waitForFunction(() => !/thinking|answering/.test(document.querySelector('.bdo .bdh .kd')?.textContent ?? ''), undefined, { timeout: WAIT }); // eslint-disable-line no-undef -- runs in the browser
+}
+
+/** A fix card is waiting for an answer. */
+async function ensureCard(page) {
+  await openBuddy(page);
+  await idle(page);
+  if (await page.locator('.bdc.pending').count() > 0) {
+    return;
+  }
+  await page.locator('.bdi textarea').fill('What does Slice1Service.handle do with an empty input? If that is a problem, propose one fix with propose_fix.');
+  await page.locator('.bdi textarea').press('Enter');
+  await page.waitForSelector('.bdc.pending', { timeout: WAIT });
+  await idle(page);
+}
+
+/** At least one fix is logged. */
+async function ensureLogged(page) {
+  await openBuddy(page);
+  if (await page.locator('.bdc.logged').count() > 0 && await page.locator('.bdc.pending').count() === 0) {
+    return;
+  }
+  await ensureCard(page);
+  await page.locator('.bdc.pending button', { hasText: 'Log fix' }).last().click();
+  await page.waitForSelector('.bdc.logged', { timeout: 10000 });
+}
+
+/** The review is finished with at least one fix. */
+async function ensureDone(page) {
+  if (await page.locator('button[data-review-done="true"]').count() > 0 && !/Rerun with fixes/.test(await page.locator('button[data-review-done]').textContent())) {
+    return;
+  }
+  await ensureLogged(page);
+  await idle(page);
+  await page.locator('.bdt button', { hasText: 'Fixes' }).click();
+  await page.locator('.bdfin button', { hasText: 'Finish review' }).click();
+  await page.waitForSelector('button[data-review-done="true"]', { timeout: WAIT });
 }
 
 /**
@@ -269,17 +456,18 @@ const VIEWPORTS = [
 ];
 const THEMES = [{ name: 'dark', stored: 'basalt' }, { name: 'light', stored: 'ash' }];
 
-async function shoot(url, runs) {
+async function shoot(url, list) {
   await rm(OUT, { recursive: true, force: true });
   await mkdir(OUT, { recursive: true });
   const browser = await chromium.launch();
   const problems = [];
   try {
     for (const vp of VIEWPORTS) {
-      for (const theme of THEMES) {
+      // A real buddy is slow and costs: one theme is enough.
+      for (const theme of remote !== undefined ? THEMES.slice(0, 1) : THEMES) {
         const context = await browser.newContext({ ...vp, name: undefined, colorScheme: theme.name });
         await context.addInitScript(stored => localStorage.setItem('limnos.theme', stored), theme.stored);
-        for (const screen of screens(runs).filter(s => only === undefined || s.name === only)) {
+        for (const screen of list.filter(s => only === undefined || s.name === only)) {
           const label = `${screen.name}-${vp.name}-${theme.name}`;
           const found = [];
           const page = await context.newPage();
@@ -330,7 +518,9 @@ async function shoot(url, runs) {
           } catch (error) {
             found.push(`check: ${error instanceof Error ? error.message.split('\n')[0] : String(error)}`);
           }
-          await growToContent(page, vp.viewport).catch(error => found.push(`grow: ${error.message}`));
+          if (screen.grow !== false) {
+            await growToContent(page, vp.viewport).catch(error => found.push(`grow: ${error.message}`));
+          }
           await page.screenshot({ path: join(OUT, `${label}.png`), fullPage: true }).catch(error => found.push(`screenshot: ${error.message}`));
           page.removeAllListeners();
           await page.close();
@@ -350,6 +540,15 @@ async function shoot(url, runs) {
 }
 
 async function main() {
+  if (remote !== undefined) {
+    if (remote.run === undefined) {
+      throw new Error('--url needs --run <id>');
+    }
+    const problems = await shoot(remote.url, reviewScreens(remote.run, remote.repo, remote.plain));
+    console.log(`\nscreenshots in ${OUT}\n${problems.length} problem(s)`);
+    process.exitCode = problems.length > 0 ? 1 : 0;
+    return;
+  }
   const root = await setUpProject();
   let ui;
   try {
@@ -358,7 +557,7 @@ async function main() {
     console.log(`runs: ${runs.parent} (first), ${runs.rerun} (rerun from build:session-store)`);
     ui = await startUi(root);
     console.log(`ui: ${ui.url}`);
-    const problems = await shoot(ui.url, runs);
+    const problems = await shoot(ui.url, screens(runs));
     console.log(`\nscreenshots in ${OUT}`);
     if (problems.length > 0) {
       console.log(`${problems.length} problem(s)`);
