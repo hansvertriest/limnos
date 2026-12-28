@@ -1,4 +1,5 @@
-import { useEffect } from 'preact/hooks';
+import { useEffect, useRef } from 'preact/hooks';
+import { pageKey } from '../router/ui-router';
 import type { Route } from '../router/ui-router';
 import { api, router, runsList, theme } from '../services';
 import { Logo } from './glyph';
@@ -21,6 +22,13 @@ export function App() {
     const root = document.getElementById('lm');
     root?.classList.toggle('ash', light);
   }, [light]);
+  // A new screen or run opens at the top; a new node or tab on the same run keeps the user's place.
+  const main = useRef<HTMLElement>(null);
+  const page = pageKey(route);
+  useEffect(() => {
+    main.current?.scrollTo(0, 0);
+    window.scrollTo(0, 0);
+  }, [page]);
   const online = api.online.value;
   const nav = route.screen === 'run' || route.screen === 'rerun' ? 'runs' : route.screen;
   return (
@@ -38,7 +46,7 @@ export function App() {
         <button class="mt" title="Basalt / ash" onClick={() => theme.toggle()}>{light ? '◐ ash' : '◑ basalt'}</button>
       </header>
       <div class="body">
-        <main><Screen route={route} /></main>
+        <main ref={main}><Screen route={route} /></main>
       </div>
     </>
   );

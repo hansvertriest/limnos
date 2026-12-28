@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { HashCodec } from './ui-router';
+import { HashCodec, pageKey } from './ui-router';
 import type { Route } from './ui-router';
 
 const codec = new HashCodec();
@@ -25,5 +25,18 @@ describe('ui-router hash codec', () => {
     expect(codec.parse('')).toEqual({ screen: 'runs' });
     expect(codec.parse('#/nonsense')).toEqual({ screen: 'runs' });
     expect(codec.parse('#/run/x/rerun?mode=bogus')).toEqual({ screen: 'rerun', runId: 'x' });
+  });
+});
+
+describe('ui-router page key', () => {
+  it('stays the same when only the node or tab changes on one run', () => {
+    expect(pageKey({ screen: 'run', runId: 'a', node: 'plan', tab: 'tx' })).toBe(pageKey({ screen: 'run', runId: 'a' }));
+    expect(pageKey({ screen: 'runs', pipeline: 'p' })).toBe(pageKey({ screen: 'runs' }));
+  });
+
+  it('changes with the screen or the run', () => {
+    expect(pageKey({ screen: 'run', runId: 'a' })).not.toBe(pageKey({ screen: 'run', runId: 'b' }));
+    expect(pageKey({ screen: 'run', runId: 'a' })).not.toBe(pageKey({ screen: 'rerun', runId: 'a' }));
+    expect(pageKey({ screen: 'runs' })).not.toBe(pageKey({ screen: 'new' }));
   });
 });

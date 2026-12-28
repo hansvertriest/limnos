@@ -17,6 +17,14 @@ export type Route =
   | { readonly screen: 'validate'; readonly path?: string };
 
 /**
+ * The page a route shows: its screen and run, without the node, tab or form fields.
+ * Two routes with the same page key are the same page, so the shell keeps its scroll between them.
+ */
+export function pageKey(route: Route): string {
+  return route.screen === 'run' || route.screen === 'rerun' ? `${route.screen}/${route.runId}` : route.screen;
+}
+
+/**
  * Parses and writes `#/…` URLs:
  * `#/runs?pipeline=`, `#/run/<id>?node=&tab=`, `#/run/<id>/rerun?from=&mode=`, `#/new?pipeline=`, `#/validate?path=`.
  */
