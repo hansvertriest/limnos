@@ -106,13 +106,13 @@ export class ReviewStore {
 
   /** A step's buddy fix list changed: that step's fix count in the picker follows, for this run only. */
   public applyStepFixes(runId: string, path: string, count: number): void {
-    if (this.current.value?.runId === runId) {
+    if (this.current.peek()?.runId === runId) {
       this.dispatch({ type: 'step-fixes', path, count });
     }
   }
 
   private dispatch(action: ReviewAction): void {
-    const state = this.current.value;
+    const state = this.current.peek();
     if (state !== null) {
       this.current.value = this.reducer.reduce(state, action);
     }

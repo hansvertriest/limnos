@@ -1,3 +1,4 @@
+import { effect, signal } from '@preact/signals';
 import { describe, expect, it } from 'vitest';
 import type { RunReview, RunStreamFrame, RunView, StepReviewList } from '../../contract/ui-api-contract';
 import { ReviewStore } from './review-store';
@@ -102,6 +103,20 @@ describe('review-store', () => {
     await settle();
     expect(store.state.value?.shown).toEqual({ kind: 'pr', pr: 'frontend:2' });
     expect(api.calls).toBe(2);
+  });
+
+  it('takes a fix count from an effect without tracking its own state (no cycle)', async () => {
+    const api = new FakeApi();
+    const store = new ReviewStore(api, new ManualTimer());
+    store.open('r');
+    await settle();
+    const count = signal(3);
+    const stop = effect(() => store.applyStepFixes('r', 'scope', count.value));
+    const fixesOf = (path: string): number | undefined => store.state.value?.steps?.entries.flatMap(e => e.type === 'node' ? [e] : e.slices.flatMap(s => s.nodes)).find(n => n.path === path)?.fixes;
+    expect(fixesOf('scope')).toBe(3);
+    count.value = 5;
+    expect(fixesOf('scope')).toBe(5);
+    stop();
   });
 
   it('loads the steps with the PRs, and shows a step output by its subject key', async () => {
