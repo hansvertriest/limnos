@@ -1,24 +1,34 @@
 /**
  * @mechanic buddy-log-store
- * @responsibility Persist one PR's buddy conversation and fix list, so a reload or a server restart resumes them.
- * @hides The `<project>/.limnos/reviews/<run-id>/<pr-key>/` layout, one folder per PR under its stable key (`<repo>` for a repo's first PR, `<repo>:<n>` for a later slice's; a folder of the older one-review-per-repo layout is thus the repo's first PR's): `conversation.json` (the entries and the agent session id), `fixes.json` (the PR id, repo and title, the fixes, the done flag and the next fix number) and `fixes.md` (the markdown a rerun gets), plus `<run-id>/run-fixes.md` (every PR's list in one), each written to a temp file and renamed so a reader never sees half of one, and URL-encoding run ids and keys into folder names, and refusing a file of a newer `formatVersion`. dyffle's comments of the PR live next to them, in `dyffle/` (review-comments).
- * @interface load(runId, key) → saved buddy log (empty when there is none); saveConversation(…), saveFixes(runId, key, fixes, owner); fixesFile(runId, key) → the path of `fixes.md`; saveRunFixes(runId, markdown) → the path of `run-fixes.md`.
- * @dependsOn ui-api-contract, review-fix-list
+ * @responsibility Persist one review subject's buddy conversation and fix list, so a reload or a server restart resumes them.
+ * @hides The `<project>/.limnos/reviews/<run-id>/` layout: a folder per subject under its subject key's folder segment (review-subject): `<pr-key>/` for a PR exactly as today (`<repo>` for a repo's first PR, `<repo>:<n>` for a later slice's; a folder of the older one-review-per-repo layout is thus the repo's first PR's) and `~steps/<storage path, URL-encoded as one segment>/` for a step; in each, `conversation.json` (the entries and the agent session id), `fixes.json` (the subject, its title, the fixes, the done flag and the next fix number) and `fixes.md`, and a step's `output-review.json` beside them (step-output-review); plus `<run-id>/run-fixes.md` (every started subject's list in one); listing a run's started subjects; each written to a temp file and renamed, URL-encoding run ids and keys, and refusing a file of a newer `formatVersion`. dyffle's comments of a PR live in its `dyffle/` (review-comments).
+ * @interface load(runId, subject) → saved buddy log (empty when there is none); saveConversation(…), saveFixes(runId, subject, fixes, owner); subjects(runId) → the subjects with a saved log; folder(runId, subject); fixesFile(runId, subject) → the path of `fixes.md`; saveRunFixes(runId, markdown) → the path of `run-fixes.md`.
+ * @dependsOn ui-api-contract, review-fix-list, review-subject
  * @rejected Storing it in the run's folder: `runs/` is the engine's layout and its contract (AGENTS.md); a review is the UI's.
  */
 import { randomBytes } from 'node:crypto';
-import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import type { BuddyEntry, ReviewFix } from '../../contract/ui-api-contract.js';
+import { parseSubjectKey, subjectFolder, subjectOfFolder } from '../../contract/ui-api-contract.js';
+import type { BuddyEntry, ReviewFix, SubjectRef } from '../../contract/ui-api-contract.js';
 import { FixListMarkdown } from './fix-list.js';
 
 /** The reviews folder, relative to the project root (next to `.limnos/review-cache`). */
 export const REVIEWS_DIR = '.limnos/reviews';
 const FORMAT_VERSION = 1;
 
+/**
+ * The folder of one subject's review under `<reviews>/<run-id>/`, by its subject key: review-subject
+ * names the segments (a PR's stable key as one segment, as before; `~steps/<path>` for a step).
+ */
+export function reviewFolder(dir: string, runId: string, key: string): string {
+  const subject = parseSubjectKey(key);
+  return join(dir, encodeURIComponent(runId), ...subject === undefined ? [encodeURIComponent(key)] : subjectFolder(subject));
+}
+
 /** The folder of one PR's review (`<reviews>/<run-id>/<pr-key>/`, the PR's stable key), names URL-encoded. */
 export function prReviewFolder(dir: string, runId: string, key: string): string {
-  return join(dir, encodeURIComponent(runId), encodeURIComponent(key));
+  return reviewFolder(dir, runId, key);
 }
 
 /** Which PR a fix list is of, as `fixes.json` and `fixes.md` say it. */
@@ -47,8 +57,13 @@ export interface SavedBuddyLog {
   readonly fixes: SavedFixes;
 }
 
-/** Where buddy logs live, by run and PR key. An interface, so the buddy can be tested in memory. */
+/**
+ * Where buddy logs live, by run and subject key (a PR's stable key, or a step's `~steps/<path>`,
+ * see review-subject). An interface, so the buddy can be tested in memory.
+ */
 export interface BuddyLogStore {
+  /** The subjects of a run with a saved log (a conversation or a fix list), PRs and steps in no particular order. */
+  subjects(runId: string): Promise<SubjectRef[]>;
   load(runId: string, key: string): Promise<SavedBuddyLog>;
   saveConversation(runId: string, key: string, conversation: SavedConversation): Promise<void>;
   saveFixes(runId: string, key: string, fixes: SavedFixes, owner: FixesOwner): Promise<void>;
@@ -67,7 +82,22 @@ export class FileBuddyLogStore implements BuddyLogStore {
   constructor(public readonly dir: string) {}
 
   public folder(runId: string, key: string): string {
-    return prReviewFolder(this.dir, runId, key);
+    return reviewFolder(this.dir, runId, key);
+  }
+
+  /** Walks the run's folder two levels down (a PR's folder, `~steps/<path>`), keeping the subjects' folders that hold a log. */
+  public async subjects(runId: string): Promise<SubjectRef[]> {
+    const runDir = join(this.dir, encodeURIComponent(runId));
+    const found: SubjectRef[] = [];
+    for (const first of await folders(runDir)) {
+      for (const segments of [[first], ...(await folders(join(runDir, first))).map(second => [first, second])]) {
+        const subject = subjectOfFolder(segments);
+        if (subject !== undefined && await hasLog(join(runDir, ...segments))) {
+          found.push(subject);
+        }
+      }
+    }
+    return found;
   }
 
   public fixesFile(runId: string, key: string): string {
@@ -121,8 +151,27 @@ export class FileBuddyLogStore implements BuddyLogStore {
   }
 }
 
+const LOG_FILES = ['conversation.json', 'fixes.json'];
+
+async function folders(dir: string): Promise<string[]> {
+  try {
+    return (await readdir(dir, { withFileTypes: true })).filter(entry => entry.isDirectory()).map(entry => entry.name);
+  } catch {
+    return [];
+  }
+}
+
+async function hasLog(folder: string): Promise<boolean> {
+  try {
+    const names = await readdir(folder);
+    return LOG_FILES.some(name => names.includes(name));
+  } catch {
+    return false;
+  }
+}
+
 /** Writes to a temp file and renames it, so a reader never sees half of one. */
-async function writeAtomically(path: string, text: string): Promise<void> {
+export async function writeAtomically(path: string, text: string): Promise<void> {
   const tmp = `${path}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
   try {
     await writeFile(tmp, text.endsWith('\n') ? text : `${text}\n`);
@@ -136,6 +185,14 @@ async function writeAtomically(path: string, text: string): Promise<void> {
 /** Buddy logs in memory: for tests. */
 export class MemoryBuddyLogStore implements BuddyLogStore {
   public readonly logs = new Map<string, SavedBuddyLog>();
+
+  public subjects(runId: string): Promise<SubjectRef[]> {
+    const prefix = `${runId}/`;
+    return Promise.resolve([...this.logs.keys()]
+      .filter(id => id.startsWith(prefix))
+      .map(id => parseSubjectKey(id.slice(prefix.length)))
+      .filter(subject => subject !== undefined));
+  }
 
   public load(runId: string, key: string): Promise<SavedBuddyLog> {
     return Promise.resolve(this.logs.get(`${runId}/${key}`) ?? EMPTY_LOG);
