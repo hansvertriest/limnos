@@ -3,8 +3,8 @@
  * user's clicks to output-view-state. No I/O.
  * @mechanic output-view-store
  */
-import type { NodeOutput, StepProvenance } from '../../contract/ui-api-contract';
-import { LOADING_WORDS, loadErrorWords, outputPlan } from '../presentation/output-presentation';
+import type { NodeOutput, OutputLineComment, OutputReview, StepProvenance } from '../../contract/ui-api-contract';
+import { commentableLines, LOADING_WORDS, loadErrorWords, outputPlan, takesComments } from '../presentation/output-presentation';
 import type { OutputAvailability } from '../presentation/output-presentation';
 import type { OutputTab, OutputViewState } from './output-view-state';
 
@@ -27,7 +27,12 @@ export type OutputViewAction =
   | { readonly type: 'tab'; readonly tab: OutputTab }
   /** The viewed mark as set (by this tab, or by the picker's list). */
   | { readonly type: 'viewed'; readonly viewed: boolean }
-  | { readonly type: 'failed'; readonly message: string };
+  /** The node's output review as the server has it now (a load, a save, or the step buddy stream's `comments` frame). */
+  | { readonly type: 'review'; readonly review: OutputReview }
+  /** Starts writing a comment on a source line; null cancels it. */
+  | { readonly type: 'comment-line'; readonly line: number | null }
+  | { readonly type: 'failed'; readonly message: string }
+  | { readonly type: 'dismiss' };
 
 /** Folds output-view actions into output-view-state (a Reducer: state in, new state out). */
 export class OutputViewReducer {
@@ -51,8 +56,20 @@ export class OutputViewReducer {
         return { ...state, tab: action.tab };
       case 'viewed':
         return { ...state, viewed: action.viewed };
+      case 'review':
+        return action.review.path !== state.path ? state : {
+          ...state,
+          comments: action.review.comments,
+          overall: action.review.overall,
+          viewed: state.output !== null && action.review.viewed.includes(state.output),
+          reviewLoaded: true,
+        };
+      case 'comment-line':
+        return { ...state, commentLine: action.line === null || canComment(state, action.line) ? action.line : state.commentLine };
       case 'failed':
         return { ...state, error: action.message };
+      case 'dismiss':
+        return { ...state, error: null };
     }
   }
 }
@@ -65,6 +82,11 @@ function opened(state: OutputViewState | null, action: Extract<OutputViewAction,
     tab: sameNode ? state.tab : 'output' as const,
     provenance: sameNode ? state.provenance : null,
     provenanceError: sameNode ? state.provenanceError : null,
+    // The review is the node's: another output of it keeps its comments.
+    comments: sameNode ? state.comments : [],
+    overall: sameNode ? state.overall : '',
+    reviewLoaded: sameNode ? state.reviewLoaded : false,
+    commentLine: null,
     error: null,
   };
   if (action.availability.kind !== 'ready') {
@@ -73,4 +95,25 @@ function opened(state: OutputViewState | null, action: Extract<OutputViewAction,
   return action.content === null
     ? { ...base, status: 'loading', words: LOADING_WORDS, content: null, plan: null }
     : { ...base, status: 'ready', words: null, content: action.content, plan: outputPlan(action.content.type, action.content.text) };
+}
+
+/** Whether the output shown takes a comment on that line: an md or summary output, on a gutter anchor. */
+export function canComment(state: OutputViewState, line: number): boolean {
+  return takesOutputComments(state) && state.plan !== null && commentableLines(state.plan).includes(line);
+}
+
+/** The output shown is ready and of a type that takes line comments (md or summary). */
+export function takesOutputComments(state: OutputViewState): boolean {
+  return state.status === 'ready' && state.content !== null && takesComments(state.content.type);
+}
+
+/** The line comments of the output shown, by source line, in the order they were made. */
+export function commentsByLine(state: OutputViewState): ReadonlyMap<number, readonly OutputLineComment[]> {
+  const byLine = new Map<number, OutputLineComment[]>();
+  for (const comment of state.comments) {
+    if (comment.output === state.output) {
+      byLine.set(comment.line, [...byLine.get(comment.line) ?? [], comment]);
+    }
+  }
+  return byLine;
 }

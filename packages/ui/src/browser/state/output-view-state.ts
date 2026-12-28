@@ -4,7 +4,7 @@
  * @invariant Changed only by output-view-store's reducer.
  * @dependsOn ui-api-contract, output-presentation
  */
-import type { NodeOutput, StepProvenance } from '../../contract/ui-api-contract';
+import type { NodeOutput, OutputLineComment, StepProvenance } from '../../contract/ui-api-contract';
 import type { OutputAvailability, OutputPlan } from '../presentation/output-presentation';
 
 /** What the output pane shows: the output, or why it can't (output-presentation words the last four). */
@@ -31,6 +31,14 @@ export interface OutputViewState {
   readonly provenanceError: string | null;
   /** Marked viewed at its current hash. */
   readonly viewed: boolean;
-  /** The last call that failed (a load, a viewed mark), as one message. */
+  /** The step's line comments, on every output of the node (the pane shows the open output's); empty until the review is in. */
+  readonly comments: readonly OutputLineComment[];
+  /** The step's one overall comment ('' for none). */
+  readonly overall: string;
+  /** The output review of the node has loaded (or come in on the buddy stream). */
+  readonly reviewLoaded: boolean;
+  /** The source line a new comment is being written on (a gutter click or tap); null when none. */
+  readonly commentLine: number | null;
+  /** The last call that failed (a load, a viewed mark, a comment), as one message. */
   readonly error: string | null;
 }
