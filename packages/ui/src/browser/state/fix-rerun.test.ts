@@ -136,6 +136,24 @@ describe('fix-rerun panel', () => {
     expect(picked.point.value).toBe('report');
   });
 
+  it('computes the earliest step across the PRs of one stacked repo, not only the PR shown', async () => {
+    const gateway = new FakeGateway();
+    gateway.getRunFixes = () => Promise.resolve({
+      ...MARKDOWN,
+      prs: [
+        { pr: 'app:1', repo: 'app', title: 'app · 1. Entity', fixes: [reviewFix('f1', { steps: [step('build/01-entity/implement')] })], done: false, started: true },
+        { pr: 'app:2', repo: 'app', title: 'app · 2. API', fixes: [reviewFix('f1', { steps: [step('build/02-api/implement')] })], done: true, started: true },
+      ],
+    });
+    // Opened from PR 2, whose own fixes start at slice 02.
+    const panel = new FixRerun(gateway, 'r1', 'app:2', 'build:02', undefined, all => defaultPoint(NODES, all, 'succeeded'));
+    await panel.load();
+    expect(panel.allFixes).toHaveLength(2);
+    expect(panel.suggested).toBe('build:01');
+    expect(panel.point.value).toBe('build:01');
+    expect(panel.unfinished.map(r => r.title)).toEqual(['app · 1. Entity']);
+  });
+
   it('carries a point and note chosen before the mode, and follows later changes', async () => {
     const gateway = new FakeGateway();
     const panel = new FixRerun(gateway, 'r1', 'backend', 'build:01');
