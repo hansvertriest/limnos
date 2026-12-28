@@ -1,6 +1,6 @@
 /**
  * @entity engine-event
- * @holds A typed event: RunStarted/Finished/Failed, StepStarted/Finished/Failed/Reused, SliceStarted/Finished/Failed, BranchCreated, Committed, Replayed, Log, Message (agent text and tool activity), Warning. Each carries run id, sequence number, time and step-path; git events carry the repo name; StepFinished carries cost and turns. RunStarted carries the mode and the number of extra context entries; StepStarted carries `patch: true` for a patched node; Replayed carries repo, branch, the commits replayed and the new tip, or the conflicted files when the replay was left for the agent. A reused slice emits only the StepReused events of its nodes, no Slice events.
+ * @holds A typed event: RunStarted/Finished/Failed, PauseRequested/PauseCancelled, RunPaused/RunResumed, StepStarted/Finished/Failed/Reused, SliceStarted/Finished/Failed, BranchCreated, Committed, Replayed, Log, Message (agent text and tool activity), Warning. Each carries run id, sequence number, time and step-path; git events carry the repo name; StepFinished carries cost and turns. RunStarted carries the mode and the number of extra context entries; StepStarted carries `patch: true` for a patched node; Replayed carries repo, branch, the commits replayed and the new tip, or the conflicted files when the replay was left for the agent. A reused slice emits only the StepReused events of its nodes, no Slice events.
  * @invariant Plain data, JSON-serialisable: the same objects go to subscribers and events.jsonl.
  * @invariant Carries no presentation (no colours, no formatted text beyond the agent's own messages).
  * @dependsOn step-path, fingerprint, run
@@ -39,6 +39,14 @@ export type EventBody =
   }
   | { readonly type: 'RunFinished'; readonly durationMs: number; readonly costUsd: number }
   | { readonly type: 'RunFailed'; readonly error: string; readonly durationMs: number; readonly path?: string }
+  /** The user asked to pause: the run pauses before its next node. */
+  | { readonly type: 'PauseRequested' }
+  /** The pause request was withdrawn before the run paused. */
+  | { readonly type: 'PauseCancelled' }
+  /** The run stopped between nodes; `before` is the node it resumes with, `durationMs` how long it executed so far. */
+  | { readonly type: 'RunPaused'; readonly before: string; readonly durationMs: number }
+  /** A paused run continues in place, from `before`. */
+  | { readonly type: 'RunResumed'; readonly before: string }
   | {
     readonly type: 'StepStarted';
     readonly path: string;

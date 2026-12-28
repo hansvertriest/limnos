@@ -2,8 +2,8 @@
  * @mechanic engine-api
  * @responsibility Be the engine's whole public surface: one facade object plus the exported types.
  * @hides A Facade and composition root (Factory: `createEngine(config)`). Hides every internal class and how they're wired; nothing else is exported from the package except step-path-codec and the entity types.
- * @interface createEngine(engine-config) → Engine { loadPipeline(path) → pipeline | validation-error[]; startRun(run-request) → RunHandle | validation-error[]; rerun(rerun request, with its pipeline (current files, the parent's snapshot, another file or a folder laid out like a snapshot), its mode (reforge, or patch: each node from the point starts from its parent result) and extra context) → RunHandle | validation-error[]; planRerun(rerun request) → rerun-preview-result | the same validation-error[]; listRuns(filter) → summaries; getRun(id) → run + step-runs; getStep(id, step-path) → step-run; getNodes(id, step-path) → the step-runs at or under it; readOutput(id, step-path, name); readExtraContext(id) → its entries with their text; readTranscript(id, step-path); readLog(id, step-path, stdout | stderr) → a command's log; readContext(id, step-path) → the files the engine wrote into the node's context folder as label + path + text; listPipelines() → the project's pipeline files (`pipelines/*.yaml`), each loaded (pipeline or validation-error[]); getRunPipeline(id) → the pipeline of a run's snapshot, loaded; loadPipelineFolder(dir) → the pipeline of a folder laid out like a snapshot, loaded; getRefs(id, repo?); subscribe(listener, filter); recoverOrphanedRuns({ quietMs? }) → the runs it ended }. RunHandle { runId, subscribe(listener) (replays the run's events published before it subscribed), cancel(), done → run }. Request errors come back as validation errors before a run is created.
- * @dependsOn pipeline-loader, pipeline-validator, template-engine, input-binder, pipeline-runner, rerun-planner, step-runner, stack-runner, run-workspace, run-store, event-bus, event-journal, git-client, step-executor, agent-step-executor, command-step-executor, context-resolver, output-collector, fingerprinter, step-path-codec, engine-config, pipeline, run, step-run, refs, engine-event, validation-error, run-request, step-path, repo-binding, rerun-plan, extra-context, rerun-preview, rerun-preview-result, orphan-recovery
+ * @interface createEngine(engine-config) → Engine { loadPipeline(path) → pipeline | validation-error[]; startRun(run-request) → RunHandle | validation-error[]; rerun(rerun request, with its pipeline (current files, the parent's snapshot, another file or a folder laid out like a snapshot), its mode (reforge, or patch: each node from the point starts from its parent result) and extra context) → RunHandle | validation-error[]; planRerun(rerun request) → rerun-preview-result | the same validation-error[]; listRuns(filter) → summaries; getRun(id) → run + step-runs; getStep(id, step-path) → step-run; getNodes(id, step-path) → the step-runs at or under it; readOutput(id, step-path, name); readExtraContext(id) → its entries with their text; readTranscript(id, step-path); readLog(id, step-path, stdout | stderr) → a command's log; readContext(id, step-path) → the files the engine wrote into the node's context folder as label + path + text; listPipelines() → the project's pipeline files (`pipelines/*.yaml`), each loaded (pipeline or validation-error[]); getRunPipeline(id) → the pipeline of a run's snapshot, loaded; loadPipelineFolder(dir) → the pipeline of a folder laid out like a snapshot, loaded; getRefs(id, repo?); subscribe(listener, filter); recoverOrphanedRuns({ quietMs? }) → the runs it ended (never a paused one); pauseRun(id) / cancelPause(id) → the run | validation-error[] (a request that reaches the run's process wherever it executes); resumeRun(id) → RunHandle | validation-error[] (a paused run, continued in place) }. RunHandle { runId, subscribe(listener) (replays the run's events published before it subscribed), cancel(), done → run }. Request errors come back as validation errors before a run is created.
+ * @dependsOn run-pause, pipeline-loader, pipeline-validator, template-engine, input-binder, pipeline-runner, rerun-planner, step-runner, stack-runner, run-workspace, run-store, event-bus, event-journal, git-client, step-executor, agent-step-executor, command-step-executor, context-resolver, output-collector, fingerprinter, step-path-codec, engine-config, pipeline, run, step-run, refs, engine-event, validation-error, run-request, step-path, repo-binding, rerun-plan, extra-context, rerun-preview, rerun-preview-result, orphan-recovery
  * @rejected Exporting the classes for clients to compose: every client then depends on internals and can't survive a refactor.
  * @invariant Returns plain data or handles, never formatted text.
  * @invariant In-process only in v1; a server can wrap it later without changing it.
@@ -40,6 +40,7 @@ import { OrphanRecovery } from '../runner/orphan-recovery.js';
 import type { RecoveredRun, RecoverOptions } from '../runner/orphan-recovery.js';
 import { PipelineRunner } from '../runner/pipeline-runner.js';
 import type { PreparedRun } from '../runner/pipeline-runner.js';
+import { PauseSignals } from '../runner/pause-signal.js';
 import { StackRunner } from '../runner/stack-runner.js';
 import { StepRunner } from '../runner/step-runner.js';
 import { RunStore, SNAPSHOT_PIPELINE_FILE } from '../store/run-store.js';
@@ -65,6 +66,11 @@ export type StartResult =
 /** The result of previewing a rerun: what it would do, or every request error `rerun` would return. */
 export type PreviewResult =
   | { readonly ok: true; readonly preview: RerunPreview }
+  | { readonly ok: false; readonly errors: readonly ValidationError[] };
+
+/** The result of asking a run to pause or withdrawing that: the run as it stands, or why not. */
+export type PauseResult =
+  | { readonly ok: true; readonly run: Run }
   | { readonly ok: false; readonly errors: readonly ValidationError[] };
 
 /** A pipeline file of the project (`pipelines/*.yaml`), loaded: its path relative to the project root and the load result. */
@@ -162,6 +168,25 @@ export interface Engine {
    * terminal) or of another host are never touched. Returns the runs it ended.
    */
   recoverOrphanedRuns(options?: RecoverOptions): Promise<RecoveredRun[]>;
+  /**
+   * Asks a running run to pause: the node that runs now finishes (its commit and outputs
+   * included), and the run stops before the next node that would execute, inside a stack before
+   * its next sub-step. The run then has status `paused` with `pausedBefore`, its remaining nodes
+   * stay `pending`, and its handle's `done` resolves to it. The request is a file in the run
+   * folder, so it reaches a run executed by another process too (`limnos run` in a terminal); the
+   * executing process publishes `PauseRequested`. A run with nothing left to execute just
+   * finishes. Asking twice is fine. Errors for an unknown run or one that isn't running.
+   */
+  pauseRun(runId: string): Promise<PauseResult>;
+  /** Withdraws a pause request that the run hasn't acted on yet (`PauseCancelled`); nothing when there is none. */
+  cancelPause(runId: string): Promise<PauseResult>;
+  /**
+   * Continues a paused run in place: the same id, worktrees and branches, from its next pending
+   * node, with its own pipeline snapshot; the nodes that finished are kept. Works from any process
+   * (the run's state is all on disk); the run's owner becomes this process. A patch rerun still
+   * patches. Errors for an unknown run, one that isn't paused, or a snapshot that doesn't load.
+   */
+  resumeRun(runId: string): Promise<StartResult>;
 }
 
 /**
@@ -226,6 +251,76 @@ class LimnosEngine implements Engine {
 
   public recoverOrphanedRuns(options?: RecoverOptions): Promise<RecoveredRun[]> {
     return this.orphans.recover(options);
+  }
+
+  public async pauseRun(runId: string): Promise<PauseResult> {
+    const run = await this.running(runId, 'paused');
+    if (!run.ok) {
+      return run;
+    }
+    if (await this.store.readPauseRequest(runId) === undefined) {
+      await this.store.writePauseRequest(runId, { requestedAt: new Date().toISOString() });
+    }
+    await this.runner.nudge(runId);
+    return run;
+  }
+
+  public async cancelPause(runId: string): Promise<PauseResult> {
+    const run = await this.running(runId, 'unpaused');
+    if (!run.ok) {
+      return run;
+    }
+    await this.store.removePauseRequest(runId);
+    await this.runner.nudge(runId);
+    return run;
+  }
+
+  /** The run, if it is running; else why it can't be `what`. */
+  private async running(runId: string, what: string): Promise<PauseResult> {
+    const run = await this.readRunSafely(runId);
+    if (!run.ok) {
+      return run;
+    }
+    if (run.run.status !== 'running') {
+      return { ok: false, errors: [{ code: 'invalid-run-state', path: 'runId', message: `run ${runId} is ${run.run.status}; only a running run can be ${what}` }] };
+    }
+    return run;
+  }
+
+  private async readRunSafely(runId: string): Promise<PauseResult> {
+    let run: Run | undefined;
+    try {
+      run = await this.store.readRun(runId);
+    } catch (error) {
+      return { ok: false, errors: [{ code: 'unknown-run', path: 'runId', message: error instanceof Error ? error.message : String(error) }] };
+    }
+    return run === undefined ? { ok: false, errors: [{ code: 'unknown-run', path: 'runId', message: `there is no run \`${runId}\`` }] } : { ok: true, run };
+  }
+
+  public async resumeRun(runId: string): Promise<StartResult> {
+    const read = await this.readRunSafely(runId);
+    if (!read.ok) {
+      return read;
+    }
+    const run = read.run;
+    if (run.status !== 'paused' || this.runner.executes(runId)) {
+      return { ok: false, errors: [{ code: 'invalid-run-state', path: 'runId', message: `run ${runId} is ${run.status}; only a paused run can be resumed` }] };
+    }
+    const loaded = await this.loadPipelineFolder(this.store.snapshotDir(runId));
+    if (!loaded.ok) {
+      return loaded;
+    }
+    const refs = await this.store.readRefs(runId);
+    if (refs === undefined) {
+      return { ok: false, errors: [{ code: 'run-setup-failed', path: 'runId', message: `run ${runId} has no refs.json to resume from` }] };
+    }
+    const steps = await this.store.readStepRuns(runId);
+    const activity = await this.store.lastActivity(runId);
+    this.bus.continueAfter(runId, activity?.seq ?? 0);
+    return this.begin(async () => {
+      const treatments = await this.planner.resumeTreatments(run, steps);
+      return this.runner.resume(loaded.pipeline, run, { nodes: new Map(steps.map(step => [step.path, step])), refs, ...treatments !== undefined ? { treatments } : {} });
+    }, 'resume');
   }
 
   public async loadPipeline(path: string): Promise<LoadResult> {
@@ -299,12 +394,12 @@ class LimnosEngine implements Engine {
   }
 
   /** Creates the run and starts it; a creation failure (the runner removed the folder) comes back as an error. */
-  private async begin(create: () => Promise<PreparedRun>): Promise<StartResult> {
+  private async begin(create: () => Promise<PreparedRun>, what: 'create' | 'resume' = 'create'): Promise<StartResult> {
     let prepared: PreparedRun;
     try {
       prepared = await create();
     } catch (error) {
-      return { ok: false, errors: [{ code: 'run-setup-failed', path: '', message: `could not create the run: ${error instanceof Error ? error.message : String(error)}` }] };
+      return { ok: false, errors: [{ code: 'run-setup-failed', path: '', message: `could not ${what} the run: ${error instanceof Error ? error.message : String(error)}` }] };
     }
     return { ok: true, handle: new LiveRunHandle(prepared.runId, this.bus, signal => prepared.execute(signal)) };
   }
@@ -315,7 +410,11 @@ class LimnosEngine implements Engine {
 
   public async getRun(runId: string): Promise<RunDetails | undefined> {
     const run = await this.store.readRun(runId);
-    return run === undefined ? undefined : { run, steps: await this.store.readStepRuns(runId) };
+    if (run === undefined) {
+      return undefined;
+    }
+    const pauseRequest = run.status === 'running' ? await this.store.readPauseRequest(runId) : undefined;
+    return { run, steps: await this.store.readStepRuns(runId), ...pauseRequest !== undefined ? { pauseRequest } : {} };
   }
 
   public getStep(runId: string, step: StepPath): Promise<StepRun | undefined> {
@@ -428,11 +527,11 @@ export function createEngine(config: EngineConfig): Engine {
   const store = new RunStore(config.runsDir, now);
   const executors = new ExecutorRegistry({ agent: new AgentStepExecutor(), command: new CommandStepExecutor(), ...overrides.executors });
   /** The one wiring of a pipeline runner, for real runs and for a preview's scratch runs alike. */
-  const runnerOver = (runs: RunStore, events: EventBus, workspaces: RunWorkspaceFactory): PipelineRunner => {
+  const runnerOver = (runs: RunStore, events: EventBus, workspaces: RunWorkspaceFactory, pauses?: PauseSignals): PipelineRunner => {
     const steps = new StepRunner(executors, new ContextResolver(runs), templates, new OutputCollector(runs), new Fingerprinter(templates), runs, events, now);
-    return new PipelineRunner(runs, events, new EventJournal(events, runs), workspaces, steps, new StackRunner(steps, runs, events, now), config.projectRoot, now, processes.self);
+    return new PipelineRunner(runs, events, new EventJournal(events, runs), workspaces, steps, new StackRunner(steps, runs, events, now), config.projectRoot, now, processes.self, pauses);
   };
-  const runner = runnerOver(store, bus, new RunWorkspaceFactory(git, bus));
+  const runner = runnerOver(store, bus, new RunWorkspaceFactory(git, bus), new PauseSignals(store, bus));
   // A preview's own store, bus and workspaces: its events never reach the engine's subscribers.
   const scratch: ScratchRunnerFactory = async () => {
     const scratchStore = await store.scratch();

@@ -47,6 +47,7 @@ export type ValidationErrorCode =
   | 'not-a-repo'
   | 'unknown-ref'
   | 'unknown-run'
+  | 'invalid-run-state'
   | 'changed-step'
   | 'parent-not-reached'
   | 'repo-mismatch';

@@ -1,6 +1,6 @@
 /**
  * @entity run
- * @holds A run's record (run.json): formatVersion (2), id (`20261223-1412-a3f`), pipeline name, input values, repo bindings, parent + from + mode (reruns), extra context, to, status (running, succeeded, failed), timings, cost and token totals, warnings (e.g. changed earlier steps, dropped slices), and the owner (pid and host of the process that executes it). A list view uses a summary of it (id, pipeline, status, mode, parent, duration, cost).
+ * @holds A run's record (run.json): formatVersion (3), id (`20261223-1412-a3f`), pipeline name, input values, repo bindings, parent + from + mode (reruns), extra context, to, status (running, paused, succeeded, failed), for a paused run the node it paused before, timings, cost and token totals, warnings (e.g. changed earlier steps, dropped slices), and the owner (pid and host of the process that executes it). A list view uses a summary of it (id, pipeline, status, mode, parent, duration, cost).
  * @invariant formatVersion is written on every run; readers refuse a format they don't know.
  * @invariant A parent run is never changed by its reruns.
  * @invariant Status is written after every state change, so a crashed run is still readable.
@@ -11,10 +11,10 @@ import type { RepoBinding } from './repo-binding.js';
 import type { StepRun, TokenUsage } from './step-run.js';
 
 /** The version of the `runs/<id>/` layout this engine writes and reads. */
-export const RUN_FORMAT_VERSION = 2;
+export const RUN_FORMAT_VERSION = 3;
 
 /** Older layout versions this engine still reads (a v1 run reads as a reforge without extra context). */
-export const READABLE_FORMAT_VERSIONS: readonly number[] = [1, RUN_FORMAT_VERSION];
+export const READABLE_FORMAT_VERSIONS: readonly number[] = [1, 2, RUN_FORMAT_VERSION];
 
 export interface Run {
   readonly formatVersion: number;
@@ -35,7 +35,12 @@ export interface Run {
   readonly status: RunStatus;
   readonly startedAt: string;
   readonly finishedAt?: string;
+  /** Once finished: how long the run executed; while paused, how long it executed so far (time spent paused is not counted). */
   readonly durationMs?: number;
+  /** A paused run: the node it resumes with, in storage form (`build/02-api/implement`). */
+  readonly pausedBefore?: string;
+  /** A paused run: when it paused. */
+  readonly pausedAt?: string;
   readonly costUsd: number;
   readonly tokens: TokenUsage;
   readonly error?: string;
@@ -61,8 +66,21 @@ export interface RunOwner {
  */
 export type RerunMode = 'reforge' | 'patch';
 
-/** @entity run */
-export type RunStatus = 'running' | 'succeeded' | 'failed';
+/**
+ * `paused`: stopped between nodes at the user's request; its remaining nodes are `pending` and
+ * `resumeRun` continues it in place.
+ * @entity run
+ */
+export type RunStatus = 'running' | 'paused' | 'succeeded' | 'failed';
+
+/**
+ * A pending request to pause a running run (`pause-request.json`): the runner pauses before the
+ * next node. Written by whichever process asks, read by the one that executes the run.
+ * @entity run
+ */
+export interface PauseRequest {
+  readonly requestedAt: string;
+}
 
 /**
  * The bound value of a file or text input. A file input points at its copy in `inputs/`.
@@ -84,6 +102,10 @@ export interface RunSummary {
   readonly startedAt: string;
   readonly durationMs?: number;
   readonly costUsd: number;
+  /** A paused run: the node it resumes with. */
+  readonly pausedBefore?: string;
+  /** A running run with a pending pause request. */
+  readonly pauseRequested?: true;
 }
 
 /**
@@ -93,10 +115,12 @@ export interface RunSummary {
 export interface RunDetails {
   readonly run: Run;
   readonly steps: readonly StepRun[];
+  /** A pending pause request of a running run. */
+  readonly pauseRequest?: PauseRequest;
 }
 
 /** Narrows a run to its list view. */
-export function summarize(run: Run): RunSummary {
+export function summarize(run: Run, pauseRequested = false): RunSummary {
   return {
     id: run.id,
     pipeline: run.pipeline,
@@ -107,5 +131,7 @@ export function summarize(run: Run): RunSummary {
     startedAt: run.startedAt,
     ...run.durationMs !== undefined ? { durationMs: run.durationMs } : {},
     costUsd: run.costUsd,
+    ...run.pausedBefore !== undefined ? { pausedBefore: run.pausedBefore } : {},
+    ...pauseRequested && run.status === 'running' ? { pauseRequested: true as const } : {},
   };
 }

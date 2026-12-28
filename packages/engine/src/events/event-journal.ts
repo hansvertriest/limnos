@@ -68,6 +68,14 @@ function logLine(event: EngineEvent): string | undefined {
       return `run started: pipeline ${event.pipeline}, repos ${event.repos.join(', ')}${event.parent !== undefined ? `, ${event.mode ?? 'reforge'} of ${event.parent} from ${event.from ?? '?'}` : ''}${event.extraContext > 0 ? `, ${event.extraContext} extra context entr${event.extraContext === 1 ? 'y' : 'ies'}` : ''}`;
     case 'RunFinished':
       return `run succeeded in ${event.durationMs} ms`;
+    case 'PauseRequested':
+      return 'pause requested: the run pauses before its next node';
+    case 'PauseCancelled':
+      return 'pause request withdrawn';
+    case 'RunPaused':
+      return `run paused before ${event.before} after ${event.durationMs} ms`;
+    case 'RunResumed':
+      return `run resumed from ${event.before}`;
     case 'RunFailed':
       return `run failed${event.path !== undefined ? ` at ${event.path}` : ''}: ${event.error}`;
     case 'StepStarted':

@@ -2,7 +2,7 @@
  * @mechanic event-bus
  * @responsibility Deliver typed engine events from the components that cause them to any number of subscribers.
  * @hides An Observer. Hides subscriber bookkeeping, per-run filtering, sequence numbers and isolating a throwing subscriber so it can't break a run.
- * @interface publish(engine-event); subscribe(listener, { runId? }) → unsubscribe.
+ * @interface publish(engine-event); subscribe(listener, { runId? }) → unsubscribe; continueAfter(run id, seq) for a run taken up from disk.
  * @dependsOn engine-event
  * @rejected Callbacks passed down through every runner: each new consumer changes every signature.
  */
@@ -47,6 +47,14 @@ export class EventBus implements EventPublisher, EventSource {
       }
     }
     return event;
+  }
+
+  /**
+   * Numbers a run's next event after `seq`: a run taken up from disk (a resumed one) continues its
+   * `events.jsonl`. Never numbers backwards.
+   */
+  public continueAfter(runId: string, seq: number): void {
+    this.sequences.set(runId, Math.max(this.sequences.get(runId) ?? 0, seq));
   }
 
   public subscribe(listener: EventListener, filter: EventFilter = {}): () => void {

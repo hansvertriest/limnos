@@ -2,7 +2,7 @@
  * @mechanic rerun-planner
  * @responsibility Decide what a rerun reuses and where it starts.
  * @hides A service. Hides loading the parent, choosing current files vs the parent's snapshot vs a folder laid out like one (`pipelineDir`), resolving `from` (step or step:slice) against both pipelines and the reused slice list, the structural checks (from exists in both, reused ids kept, parent reached the point, same repos), replaying the reused nodes' commits into the branch tips to restore, carrying the parent's input values with the overrides, the mode, the treatment of each node from the point (run in a reforge; in a patch, patch when the parent has a succeeded result for it, else fresh) with its previous result (outputs, its own commit range per repo derived from the recorded SHAs by walking the parent's branches, and fingerprint), keyed by slice id so a changed slice list still finds it, and binding the extra context (the parent's entries inherited, the new texts and files checked to exist inside the project; the new entries belong to the run being created; a patch must add at least one). Fingerprints are compared later, by step-runner, as each node is reused.
- * @interface plan(rerun request) → the plan (with mode, extra context, treatments and previous results), the pipeline to use and the run's input values, or validation errors.
+ * @interface plan(rerun request) → the plan (with mode, extra context, treatments and previous results), the pipeline to use and the run's input values, or validation errors; resumeTreatments(paused rerun, its nodes) → the treatments it resumes with.
  * @dependsOn engine-config, extra-context, run-store, pipeline-loader, pipeline-schema, pipeline, step-path-codec, rerun-plan, run-request, run, step-run, refs, slice, validation-error, repo-binding, step-definition, step-path
  * @rejected Copying the parent run folder and deleting from the point on: it mutates history-shaped data by hand and can't compare fingerprints.
  */
@@ -169,6 +169,27 @@ export class RerunPlanner {
       treatments: mode === 'patch' ? treatments(parent, nodes, new Set(reused.map(node => node.path)), appliesTo) : new NodeTreatments(mode),
     };
     return { ok: true, value: { plan, pipeline, pipelineRoot, pipelineFile: request.snapshot === true ? parent.pipelineFile : pipeline.sourceFile, inputs, origins } };
+  }
+
+  /**
+   * The treatments a paused rerun resumes with: a patch's previous results from its parent, as
+   * `plan` gave them (the nodes this run reused are not among them); a reforge runs every node.
+   */
+  public async resumeTreatments(run: Run, nodes: readonly StepRun[]): Promise<NodeTreatments | undefined> {
+    if (run.parent === undefined || run.mode === undefined) {
+      return undefined;
+    }
+    if (run.mode !== 'patch') {
+      return new NodeTreatments(run.mode);
+    }
+    const parent = await this.store.readRun(run.parent);
+    if (parent === undefined) {
+      throw new Error(`the parent run ${run.parent} is gone, so the patch can't go on`);
+    }
+    const refs = await this.store.readRefs(parent.id);
+    const appliesTo = (slice: string): string[] => Object.keys(parent.repos).filter(repo => refs?.[repo]?.slices[slice] !== undefined);
+    const reused = new Set(nodes.filter(node => node.status === 'reused').map(node => node.path));
+    return treatments(parent, await this.store.readStepRuns(parent.id), reused, appliesTo);
   }
 
   /**

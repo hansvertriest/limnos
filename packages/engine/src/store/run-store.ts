@@ -1,8 +1,8 @@
 /**
  * @mechanic run-store
  * @responsibility Be the only reader and writer of the documented `runs/<id>/` layout.
- * @hides A repository (Repository pattern) over the file system. Hides the folder layout, file names, formatVersion, run-id generation, atomic writes (write-then-rename so a crash never leaves a half file), the pipeline/context/input snapshot, the `extra-context/` folder (per run that added entries, its texts as `note.md` and copies of its files), transcript appends, copying a reused node from a parent run, seeding a patched node's output dir with copies of its previous outputs, and scratch stores (a temporary folder for dry runs that reads existing runs from the real one). Layout version 2: it writes 2 and still reads 1, a v1 run reading as a reforge without extra context.
- * @interface createRun() → run id + folders; snapshot(pipeline files, inputs, root); snapshotExtraContext(bound entries) → stored entries; readExtraContext(id) → entries with their text; write/read run, step-run, refs; nodeDirs(step-path) → output and context dirs; appendTranscript / appendLog / appendEvent; copyNode(parent, run, step-path) → the node's state with its paths moved into the run; seedOutputs(previous result, run, step-path) → copies of a patched node's previous outputs in its output dir; listRuns(filter) → summaries; readOutput, readTranscript; readLog(id, step-path, stream) → a command's stdout or stderr; readContext(id, step-path) → the files in the node's context folder with their labels; scratch() → a scratch store and its dispose().
+ * @hides A repository (Repository pattern) over the file system. Hides the folder layout, file names, formatVersion, run-id generation, atomic writes (write-then-rename so a crash never leaves a half file), the pipeline/context/input snapshot, the `extra-context/` folder (per run that added entries, its texts as `note.md` and copies of its files), transcript appends, copying a reused node from a parent run, seeding a patched node's output dir with copies of its previous outputs, and scratch stores (a temporary folder for dry runs that reads existing runs from the real one). the pause request file, Layout version 3: it writes 3 and still reads 1 and 2, a v1 run reading as a reforge without extra context.
+ * @interface createRun() → run id + folders; write/read/removePauseRequest(id); snapshot(pipeline files, inputs, root); snapshotExtraContext(bound entries) → stored entries; readExtraContext(id) → entries with their text; write/read run, step-run, refs; nodeDirs(step-path) → output and context dirs; appendTranscript / appendLog / appendEvent; copyNode(parent, run, step-path) → the node's state with its paths moved into the run; seedOutputs(previous result, run, step-path) → copies of a patched node's previous outputs in its output dir; listRuns(filter) → summaries; readOutput, readTranscript; readLog(id, step-path, stream) → a command's stdout or stderr; readContext(id, step-path) → the files in the node's context folder with their labels; scratch() → a scratch store and its dispose().
  * @dependsOn run, step-run, refs, step-path-codec, pipeline, engine-event, validation-error, extra-context
  * @rejected Each component writing its own files: the layout is a public contract, and scattered writers break it silently.
  * @invariant The layout it writes is exactly the documented one; a layout change bumps formatVersion.
@@ -17,7 +17,7 @@ import type { Pipeline } from '../pipeline/pipeline.js';
 import type { BoundExtraContext, ExtraContextEntry, ExtraContextItem } from '../run/extra-context.js';
 import type { Refs } from '../run/refs.js';
 import { READABLE_FORMAT_VERSIONS, RUN_FORMAT_VERSION, summarize } from '../run/run.js';
-import type { InputValue, Run, RunSummary } from '../run/run.js';
+import type { InputValue, PauseRequest, Run, RunSummary } from '../run/run.js';
 import type { StepRun } from '../run/step-run.js';
 import { stepPathCodec } from '../step-path/step-path-codec.js';
 
@@ -64,6 +64,7 @@ export class UnknownFormatError extends Error {}
 const RUN_FILE = 'run.json';
 const EVENTS_FILE = 'events.jsonl';
 const REFS_FILE = 'refs.json';
+const PAUSE_REQUEST_FILE = 'pause-request.json';
 const STATUS_FILE = 'status.json';
 const TRANSCRIPT_FILE = 'transcript.jsonl';
 const STEPS_DIR = 'steps';
@@ -265,7 +266,7 @@ export class RunStore {
       return undefined;
     }
     if (!READABLE_FORMAT_VERSIONS.includes(run.formatVersion)) {
-      throw new UnknownFormatError(`run ${id} has format version ${String(run.formatVersion)}; this engine reads versions ${READABLE_FORMAT_VERSIONS.join(' and ')}`);
+      throw new UnknownFormatError(`run ${id} has format version ${String(run.formatVersion)}; this engine reads versions ${READABLE_FORMAT_VERSIONS.join(', ')}`);
     }
     return upgrade(run);
   }
@@ -291,7 +292,27 @@ export class RunStore {
     }
     // Newest first by start time: run ids sort by minute only, so two runs in one minute would tie.
     runs.sort((x, y) => Date.parse(y.startedAt) - Date.parse(x.startedAt) || y.id.localeCompare(x.id));
-    return runs.slice(0, filter.limit ?? runs.length).map(summarize);
+    const summaries: RunSummary[] = [];
+    for (const run of runs.slice(0, filter.limit ?? runs.length)) {
+      summaries.push(summarize(run, run.status === 'running' && await this.readPauseRequest(run.id) !== undefined));
+    }
+    return summaries;
+  }
+
+  // ---- pause requests ------------------------------------------------------------------------
+
+  /** Asks the process that executes the run to pause before its next node. */
+  public async writePauseRequest(id: string, request: PauseRequest): Promise<void> {
+    await writeJsonAtomic(join(this.runDir(id), PAUSE_REQUEST_FILE), request);
+  }
+
+  public async readPauseRequest(id: string): Promise<PauseRequest | undefined> {
+    return RunStore.isRunId(id) ? readJson<PauseRequest>(join(this.runDir(id), PAUSE_REQUEST_FILE)) : undefined;
+  }
+
+  /** Withdraws a pause request, or clears it once the run paused or ended; nothing when there is none. */
+  public async removePauseRequest(id: string): Promise<void> {
+    await rm(join(this.runDir(id), PAUSE_REQUEST_FILE), { force: true });
   }
 
   // ---- refs ----------------------------------------------------------------------------------

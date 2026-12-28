@@ -1,4 +1,4 @@
-# Run storage layout (`formatVersion` 2)
+# Run storage layout (`formatVersion` 3)
 
 Every run lives in its own folder, `runs/<id>/`. This layout is a **client contract**: any client
 (the CLI, a UI, a dyffle exporter, a script) may read it without going through the engine. The
@@ -8,7 +8,10 @@ A change to this layout bumps `formatVersion` (in `run.json`, `RUN_FORMAT_VERSIO
 `run/run.ts`) and updates this document. The engine refuses to read a run with a version it doesn't
 know, and clients should do the same.
 
-The engine writes version 2 and still reads version 1. A v1 run reads as a v2 run without extra
+The engine writes version 3 and still reads versions 1 and 2. What v3 added: the run status
+`paused` with the `run.json` fields `pausedBefore` and `pausedAt`, the `pause-request.json` file
+and the events `PauseRequested`, `PauseCancelled`, `RunPaused` and `RunResumed`. A v2 run reads as
+it is (it never pauses). Version 2 A v1 run reads as a v2 run without extra
 context (`extraContext: []`), and a v1 rerun reads as `mode: reforge`. What v2 added: the
 `extra-context/` folder and the `run.json` fields `mode` and `extraContext`. Patch mode added only
 optional fields (`patchedFrom`, `replayed` and `resolvedConflicts` in `status.json`, the fingerprint
@@ -26,6 +29,7 @@ that doesn't know them can ignore them. The same goes for `owner` in `run.json`.
 runs/<id>/
   run.json             the run record
   refs.json            branch state per repo
+  pause-request.json   only while a pause is requested (below)
   events.jsonl         every event, one JSON object per line
   run.log              a plain, human-readable log
   pipeline/            snapshot of the pipeline and the files it references
@@ -73,11 +77,35 @@ runs/<id>/
   `events.jsonl` gets a `StepFailed` per failed node and a `RunFailed`, numbered after its last
   event. A run whose owner is alive, or ran on another host, is never touched.
 
+## Pausing: `pause-request.json`
+
+Any process may ask a running run to pause by writing `pause-request.json` (`{ "requestedAt":
+<ISO> }`) in its folder, and withdraw the request by removing it (`limnos pause` / the UI's Pause
+do this through the engine). The process that executes the run reads it before each node that
+would execute, and about once a second while a node runs, and publishes `PauseRequested` (and
+`PauseCancelled` when it disappears again): only the executing process writes `events.jsonl`.
+
+- The node that runs when the request comes finishes normally, commit and outputs included. The
+  run then stops before the next node that would execute: a top-level step, or inside a stack the
+  next sub-step (of the same slice or the next one), which is the finest point where everything
+  before it is committed. It never pauses before a reused node (a rerun's nodes before its point).
+- The paused run gets `status: paused`, `pausedBefore` (the node it resumes with, storage form) and
+  `pausedAt`; its remaining nodes stay `pending`. A stack paused half-way is `pending` again, with
+  its finished sub-nodes `succeeded`. Then `RunPaused` is published and the request file removed.
+- A run that has nothing left to execute (the request came during its last step, or after its
+  `to` step) finishes normally; a cancel wins over a pending request. Either way the file is removed.
+- A paused run is not orphaned: recovery only ends `running` runs.
+- Resuming (`resumeRun`, from any process) continues the run in place: `status` back to `running`,
+  `pausedBefore`/`pausedAt` removed, `owner` set to the resuming process, `RunResumed` published
+  with the next `seq`, and the walk goes on from the next pending node with the run's own
+  `pipeline/` snapshot, its worktrees and the branches in `refs.json`. `durationMs` leaves out the
+  time spent paused.
+
 ## `run.json`
 
 | Field | Type | Meaning |
 |---|---|---|
-| `formatVersion` | number | `2` |
+| `formatVersion` | number | `3` |
 | `id` | string | The run id |
 | `pipeline` | string | The pipeline's `name` |
 | `pipelineFile` | string | Absolute path of the pipeline file the run started from (the snapshot is in `pipeline/`) |
@@ -88,9 +116,11 @@ runs/<id>/
 | `mode` | `reforge` \| `patch`? | Reruns: how the nodes from the point run again (`reforge`: from scratch) |
 | `extraContext` | array | The user's extra context, inherited entries first (below); `[]` for none |
 | `to` | string? | The step the run stops after |
-| `status` | `running` \| `succeeded` \| `failed` | |
+| `status` | `running` \| `paused` \| `succeeded` \| `failed` | `paused`: stopped between nodes at the user's request (see Pausing) |
 | `startedAt`, `finishedAt` | ISO string | `finishedAt` once finished |
-| `durationMs` | number? | Once finished |
+| `durationMs` | number? | Once finished, or while paused: how long the run executed, time spent paused not counted |
+| `pausedBefore` | string? | `paused`: the node it resumes with, storage form (`write-b`, `build/02-api/check`) |
+| `pausedAt` | ISO string? | `paused`: when it paused |
 | `costUsd` | number | Total agent cost of the nodes this run executed (reused nodes count 0) |
 | `tokens` | `{ input, output }` | Token totals, same rule |
 | `error` | string? | Why the run failed; `the run was cancelled` after a cancel (Ctrl-C) |
@@ -221,6 +251,10 @@ Every event the run published, in order. Each line is one object with the envelo
 | `RunStarted` | `pipeline`, `repos` (names), `parent?`, `from?`, `mode?` (`reforge` \| `patch`, reruns), `extraContext` (how many entries, inherited included) |
 | `RunFinished` | `durationMs`, `costUsd` |
 | `RunFailed` | `error`, `durationMs`, `path?` (the failed node) |
+| `PauseRequested` | (none): a pause was requested; the run pauses before its next node |
+| `PauseCancelled` | (none): the request was withdrawn before the run paused |
+| `RunPaused` | `before` (the node it resumes with), `durationMs` (executed so far) |
+| `RunResumed` | `before` (the node it continues from) |
 | `StepStarted` | `path`, `kind`, `patch?` (`true` for a patched node) |
 | `StepFinished` | `path`, `durationMs`, `outputs`, `costUsd?`, `turns?` |
 | `StepFailed` | `path`, `error`, `durationMs` |

@@ -176,6 +176,29 @@ export class RunWorkspace {
     return this.tips();
   }
 
+  /**
+   * Takes up a paused run's workspace as it was left: the worktrees and branches exist, and
+   * `refs.json` says where each branch is. Each repo's head is its last slice branch (slice keys
+   * sort in stack order) or its run branch; the worktree is checked out on it, in case it moved.
+   */
+  public async resume(refs: Refs): Promise<void> {
+    this.refuseInScratch('resume');
+    for (const binding of this.bindings) {
+      const repo = refs[binding.name];
+      if (repo === undefined) {
+        throw new Error(`no recorded branches for repo \`${binding.name}\``);
+      }
+      this.refs.set(binding.name, repo);
+      const last = Object.keys(repo.slices).sort().at(-1);
+      const head = last !== undefined ? { branch: repo.slices[last]?.branch ?? this.sliceBranchName(last), slice: last } : { branch: binding.branch };
+      this.heads.set(binding.name, head);
+      const git = this.git(binding.worktree);
+      if (await git.currentBranch() !== head.branch) {
+        await git.checkout(head.branch);
+      }
+    }
+  }
+
   private async prepareScratch(restore?: RestorePoint): Promise<Refs> {
     const worktrees: RepoBinding[] = [];
     try {

@@ -1,9 +1,9 @@
 /**
  * @mechanic stack-runner
  * @responsibility Run a stack node: expand `foreach` over the slice list and run its sub-steps once per slice, each slice on its own stacked branch.
- * @hides A service. Hides reading the validated slice list, slice keys, the sub-nodes' run order, which repos a slice applies to, opening the slice branch per repo, the slice's execution scope (slice, position, branch, the slice list and the earlier slices' outputs), restricting commits to the slice's repos, stopping at the first failed node (the rest are skipped), the stack's aggregated outputs (each output as the list across slices), and in a rerun reusing the slices before the point (their branches were restored, their nodes are copied through step-runner) or the whole stack when the point is after it; a dry mode for rerun previews that reuses the slices before the point and stops before the first slice that would run; and in a patch, matching the slice list as it is now against the parent's by slice id (a kept slice is patched, a new one runs fresh, a dropped one is left out with a warning), opening each slice branch on the patched head of the slice before it, so every later slice is restacked by its sub-nodes replaying their own commits, only in the repos the slice lists now (a range in a dropped repo is left out with a warning).
- * @interface run({ stack, scope, workspace, pipeline, order, reused?, treatments?, dry? }) → the stack's step-run, its aggregated outputs and the reuse and slice-list warnings; the sub-nodes are recorded through run-store.
- * @dependsOn step-runner, run-workspace, run-store, step-path-codec, event-bus, execution-scope, slice, step-run, step-path, pipeline, pipeline-schema, step-definition, validation-error, rerun-plan
+ * @hides A service. Hides reading the validated slice list, slice keys, the sub-nodes' run order, which repos a slice applies to, opening the slice branch per repo, the slice's execution scope (slice, position, branch, the slice list and the earlier slices' outputs), restricting commits to the slice's repos, stopping at the first failed node (the rest are skipped), the stack's aggregated outputs (each output as the list across slices), and in a rerun reusing the slices before the point (their branches were restored, their nodes are copied through step-runner) or the whole stack when the point is after it; a dry mode for rerun previews that reuses the slices before the point and stops before the first slice that would run; pausing before the next sub-node that would run (between sub-steps and between slices, never before a reused one) and taking up a paused stack where it stopped (its finished slices and sub-nodes are kept as they are, a half-done slice continues on its open branch); and in a patch, matching the slice list as it is now against the parent's by slice id (a kept slice is patched, a new one runs fresh, a dropped one is left out with a warning), opening each slice branch on the patched head of the slice before it, so every later slice is restacked by its sub-nodes replaying their own commits, only in the repos the slice lists now (a range in a dropped repo is left out with a warning).
+ * @interface run({ stack, scope, workspace, pipeline, order, reused?, treatments?, dry?, pause?, resumed? }) → the stack's step-run, its aggregated outputs and the reuse and slice-list warnings, and `pausedBefore` when it paused (the stack is then `pending` again); the sub-nodes are recorded through run-store.
+ * @dependsOn step-runner, run-pause, run-workspace, run-store, step-path-codec, event-bus, execution-scope, slice, step-run, step-path, pipeline, pipeline-schema, step-definition, validation-error, rerun-plan
  * @rejected A generic `foreach` in the pipeline runner: stacking branches per repo is not generic iteration, and mixing it in makes the runner own git.
  * @invariant Every state change is written through run-store before its event is published (r8).
  */
@@ -20,6 +20,7 @@ import type { NodePath, SlicePosition } from '../step-path/step-path.js';
 import type { RunWorkspace } from '../workspace/run-workspace.js';
 import type { NodeWorkspace, StepRunner } from './step-runner.js';
 import type { NodeTreatments } from '../rerun/rerun-plan.js';
+import type { PauseSignal } from './pause-signal.js';
 
 /** The part of run-store the stack runner uses. */
 export type StackStore = Pick<RunStore, 'writeStepRun' | 'readRunFile' | 'copyNode'>;
@@ -49,6 +50,13 @@ export interface StackRequest {
    * slice that would run. Nothing executes, no slice branch is opened, and the stack stays pending.
    */
   readonly dry?: boolean;
+  /** Asked before each sub-node that would run, except the stack's first: whether to pause instead. */
+  readonly pause?: Pick<PauseSignal, 'requested'>;
+  /**
+   * A paused run resuming: this run's own nodes by storage path. Nodes that finished (succeeded or
+   * reused) are kept as they are; a stack that finished is kept whole.
+   */
+  readonly resumed?: ReadonlyMap<string, StepRun>;
 }
 
 export interface StackResult {
@@ -57,6 +65,10 @@ export interface StackResult {
   readonly outputs: NodeOutputs;
   /** Reused nodes whose fingerprint changed. */
   readonly warnings: readonly string[];
+  /** The stack paused: the sub-node it resumes with, in storage form. */
+  readonly pausedBefore?: string;
+  /** Resuming: the stack had finished before the pause, so it is kept as it was (its cost is counted already). */
+  readonly kept?: true;
 }
 
 /** One slice to run, with everything its nodes need. */
@@ -72,6 +84,13 @@ interface SliceOutcome {
   readonly runs: readonly StepRun[];
   readonly error?: string;
   readonly warnings?: readonly string[];
+  /** The slice paused before this sub-node. */
+  readonly pausedBefore?: string;
+}
+
+/** A node that finished before a pause; resuming keeps it. */
+function finished(node: StepRun | undefined): node is StepRun & { readonly status: 'succeeded' | 'reused' } {
+  return node?.status === 'succeeded' || node?.status === 'reused';
 }
 
 export class StackRunner {
@@ -93,10 +112,16 @@ export class StackRunner {
     if (request.dry === true) {
       return this.dryRun(request, path);
     }
+    const resumedStack = request.resumed?.get(path);
+    if (finished(resumedStack)) {
+      return this.keepStack(request, resumedStack);
+    }
     const started = this.now();
     const treatment = request.treatments?.of({ step: stack.id });
     const patchedFrom = treatment?.treatment === 'patch' ? treatment.previous?.run : undefined;
-    const running: StepRun = { path, kind: 'stack', status: 'running', order, startedAt: started.toISOString(), outputs: {}, commits: {}, ...patchedFrom !== undefined ? { patchedFrom } : {} };
+    const running: StepRun = {
+      path, kind: 'stack', status: 'running', order, startedAt: resumedStack?.startedAt ?? started.toISOString(), outputs: {}, commits: {}, ...patchedFrom !== undefined ? { patchedFrom } : {},
+    };
     await this.store.writeStepRun(runId, running);
     this.events.publish({ runId, type: 'StepStarted', path, kind: 'stack', ...patchedFrom !== undefined ? { patch: true as const } : {} });
 
@@ -107,8 +132,11 @@ export class StackRunner {
     const jobs = await this.plan(request, list.slices);
     const previous: SliceOutcome['outputs'][] = [];
     const runs: StepRun[] = [];
-    const warnings: string[] = this.dropped(request, list.slices);
+    // A resumed stack already warned about its dropped slices.
+    const warnings: string[] = request.resumed === undefined ? this.dropped(request, list.slices) : [];
     let error: string | undefined;
+    // The pipeline runner asked just before the stack, so the first sub-node that runs isn't asked again.
+    const gate = { pause: request.pause, asked: true };
     for (const job of jobs) {
       if (error !== undefined) {
         for (const node of job.nodes) {
@@ -117,12 +145,21 @@ export class StackRunner {
         continue;
       }
       const reused = request.reused;
-      const outcome = reused !== undefined && job.nodes.every(node => reused.nodes.has(node.path))
-        ? await this.reuseSlice(request, reused, job, list.file, previous)
-        : await this.runSlice(request, job, list.file, previous);
+      const resumed = request.resumed;
+      const outcome = resumed !== undefined && job.nodes.every(node => finished(resumed.get(node.path)))
+        ? this.keepSlice(stack, job)
+        : reused !== undefined && job.nodes.every(node => reused.nodes.has(node.path))
+          ? await this.reuseSlice(request, reused, job, list.file, previous)
+          : await this.runSlice(request, job, list.file, previous, gate);
       runs.push(...outcome.runs);
       warnings.push(...outcome.warnings ?? []);
       previous.push(outcome.outputs);
+      if (outcome.pausedBefore !== undefined) {
+        // Paused between nodes: the stack is pending again, and so is everything after the point.
+        const pending: StepRun = { ...running, status: 'pending' };
+        await this.store.writeStepRun(runId, pending);
+        return { stepRun: pending, outputs: {}, warnings, pausedBefore: outcome.pausedBefore };
+      }
       if (outcome.error !== undefined) {
         error = `slice ${stepPathCodec.sliceKey(job.position)}: ${outcome.error}`;
       }
@@ -148,6 +185,25 @@ export class StackRunner {
       this.events.publish({ runId: scope.runId, type: 'Warning', path, message });
       return message;
     });
+  }
+
+  /** Resuming after the stack: it finished before the pause, so its sub-nodes give its outputs as they are. */
+  private async keepStack(request: StackRequest, stepRun: StepRun): Promise<StackResult> {
+    const list = await this.sliceList(request);
+    if (!list.ok) {
+      throw new Error(`resuming after \`${request.stack.id}\`: ${list.error}`);
+    }
+    const previous = (await this.plan(request, list.slices)).map(job => this.keepSlice(request.stack, job).outputs);
+    return { stepRun, outputs: aggregate(request.stack, previous), warnings: [], kept: true };
+  }
+
+  /** A slice that finished before the pause: its nodes stay as they are; those it executed count towards the stack's totals. */
+  private keepSlice(stack: DeepReadonly<StackStep>, job: SliceJob): SliceOutcome {
+    const outputs: Record<string, Readonly<Record<string, string>>> = {};
+    for (const [j, sub] of stack.steps.entries()) {
+      outputs[sub.id] = job.nodes[j]?.outputs ?? {};
+    }
+    return { outputs, runs: job.nodes.filter(node => node.status === 'succeeded') };
   }
 
   /** The point is after the stack: the stack node and every slice are reused, nothing runs. */
@@ -244,7 +300,7 @@ export class StackRunner {
   }
 
   /** Writes a pending status for every slice × sub-step, so the whole tree is visible from the start. */
-  private async plan({ stack, scope, order }: StackRequest, slices: readonly Slice[]): Promise<SliceJob[]> {
+  private async plan({ stack, scope, order, resumed }: StackRequest, slices: readonly Slice[]): Promise<SliceJob[]> {
     const positions = stepPathCodec.positions(slices);
     const count = slices.length * stack.steps.length;
     const jobs: SliceJob[] = [];
@@ -256,6 +312,12 @@ export class StackRunner {
         k++;
         const node: NodePath = { step: stack.id, slice: position, subStep: sub.id };
         const pending: StepRun = { path: stepPathCodec.format(node, 'storage'), kind: sub.kind, status: 'pending', order: order + k / (count + 1), outputs: {}, commits: {} };
+        // Resuming: a node that finished before the pause stays as it is.
+        const kept = resumed?.get(pending.path);
+        if (finished(kept)) {
+          nodes.push(kept);
+          continue;
+        }
         await this.store.writeStepRun(scope.runId, pending);
         nodes.push(pending);
       }
@@ -264,8 +326,14 @@ export class StackRunner {
     return jobs;
   }
 
-  /** Opens the slice's branch and runs its sub-steps in order, stopping at the first failure. */
-  private async runSlice(request: StackRequest, job: SliceJob, slicesFile: string, previous: readonly SliceOutcome['outputs'][]): Promise<SliceOutcome> {
+  /**
+   * Opens the slice's branch and runs its sub-steps in order, stopping at the first failure, or
+   * pausing before a sub-step when the gate says so. A slice that was paused half-way continues on
+   * its open branch with the sub-steps that finished kept.
+   */
+  private async runSlice(
+    request: StackRequest, job: SliceJob, slicesFile: string, previous: readonly SliceOutcome['outputs'][], gate: { readonly pause?: Pick<PauseSignal, 'requested'> | undefined; asked: boolean },
+  ): Promise<SliceOutcome> {
     const { stack, workspace, pipeline } = request;
     const runId = request.scope.runId;
     const sliceNode = { step: stack.id, slice: job.position };
@@ -277,14 +345,22 @@ export class StackRunner {
       }
       return { outputs: {}, runs: [], error: 'cancelled' };
     }
+    const resumed = request.resumed;
+    const halfDone = resumed !== undefined && job.nodes.some(node => finished(resumed.get(node.path)));
+    const first = job.nodes.find(node => !finished(resumed?.get(node.path)));
+    if (first !== undefined && await this.pauses(gate)) {
+      return { outputs: {}, runs: [], pausedBefore: first.path };
+    }
     const started = this.now();
-    this.events.publish({ runId, type: 'SliceStarted', path, title: job.slice.title });
+    if (!halfDone) {
+      this.events.publish({ runId, type: 'SliceStarted', path, title: job.slice.title });
+    }
     const outputs: Record<string, Readonly<Record<string, string>>> = {};
     const runs: StepRun[] = [];
     const warnings: string[] = [];
     let failure: string | undefined;
     try {
-      const branch = await workspace.openSlice(sliceNode, job.slice.repos);
+      const branch = halfDone ? workspace.sliceBranch(sliceNode) : await workspace.openSlice(sliceNode, job.slice.repos);
       // Sub-steps commit on the slice branch, and only in the repos the slice lists.
       const sliceWorkspace: NodeWorkspace = {
         commitStep: (node, policy) => workspace.commitStep(node, policy, branch.repos),
@@ -299,6 +375,18 @@ export class StackRunner {
             await this.store.writeStepRun(runId, { ...node, status: 'skipped' });
           }
           continue;
+        }
+        const kept = node === undefined ? undefined : resumed?.get(node.path);
+        if (finished(kept)) {
+          if (kept.status === 'succeeded') {
+            runs.push(kept);
+          }
+          outputs[sub.id] = kept.outputs;
+          scope = withOutputs(scope, sub.id, kept.outputs);
+          continue;
+        }
+        if (node !== undefined && node !== first && await this.pauses(gate)) {
+          return { outputs, runs, warnings, pausedBefore: node.path };
         }
         const subNode = { ...sliceNode, subStep: sub.id };
         const treatment = request.treatments?.of(subNode);
@@ -328,6 +416,15 @@ export class StackRunner {
     }
     this.events.publish({ runId, type: 'SliceFinished', path, durationMs: this.now().getTime() - started.getTime() });
     return { outputs, runs, warnings };
+  }
+
+  /** Whether to pause before the next sub-node that would run; the first one after the stack started is not asked. */
+  private async pauses(gate: { readonly pause?: Pick<PauseSignal, 'requested'> | undefined; asked: boolean }): Promise<boolean> {
+    if (gate.asked) {
+      gate.asked = false;
+      return false;
+    }
+    return await gate.pause?.requested() === true;
   }
 
   /**
