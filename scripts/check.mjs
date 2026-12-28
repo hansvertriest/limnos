@@ -17,6 +17,11 @@
 //    map), the Review Buddy (a scripted stub agent, no cost) over it with the count of the user's
 //    dyffle comments, a fix card, its Fixes tab and Finish review, and Rerun with fixes with every
 //    PR's fixes and Patch picked. The UI server runs in this process so the stubs can be injected.
+// 6. The step-output review: the picker's Steps group, an md output with a line comment (kept over
+//    a reload, another edited and removed), the Viewed tick and the picker's count, a slices output,
+//    How it was made, a step that didn't run (the paused run's `report`), the step's buddy ("About:
+//    the whole step") with a logged output fix, and Rerun with fixes from the step with a `## Step`
+//    section in its note.
 //
 // Options: --keep (leave the temp project and print its path), --only <screen> (one screen),
 // --url <ui url> --run <id> [--pr <pr>] [--second <pr>] [--plain <pr>]: shoot only the review flow of run <id>
@@ -352,6 +357,9 @@ const PIPELINE_FIX = (() => {
   };
 })();
 
+/** The output fix the stub buddy proposes in a step's review: a line of the `scope` step's `scope` output. */
+const STEP_FIX = { output: 'scope', line: 3, problem: 'The scope names no non-goals, so every slice may grow.', fix: 'Add an "Out of scope" list to the scope.', priority: 'must' };
+
 /**
  * Stub Review Buddy: a scripted agent, so the check costs nothing. The first turn greets; "done"
  * finishes the review; a message about the pipeline gets a pipeline fix; any other message gets a
@@ -365,7 +373,23 @@ const stubBuddy = {
         await new Promise(done => setTimeout(done, 5));
       }
     };
+    // A step's buddy works in the node's output folder under `runs/`; a PR's in a checkout of its head.
+    const step = /[\\/]runs[\\/]/.test(turn.cwd);
     const repo = existsSync(join(turn.cwd, 'NOTES.md')) ? 'notes' : 'app';
+    if (step) {
+      if (turn.sessionId === undefined) {
+        await say('This step wrote **the scope**: three bullets, one per part of the feature.');
+      } else if (/\bdone\b/i.test(turn.prompt)) {
+        sink.toolUse('finish_review');
+        await turn.tools.finishReview('The scope is short. One fix: say what is out of scope.');
+      } else {
+        sink.toolUse('Read');
+        await say('The scope lists what to build but never what to leave out. I propose a fix.');
+        sink.toolUse('propose_fix');
+        await turn.tools.proposeFix(STEP_FIX);
+      }
+      return { ok: true, sessionId: 'check-step-session' };
+    }
     if (turn.sessionId === undefined) {
       await say(repo === 'app'
         ? 'This PR adds **a slice service** under `src/` and a constant for it in `app.service.ts`. Start with its `handle`.'
@@ -472,6 +496,7 @@ function screens(runs) {
       },
     },
     ...reviewScreens(runs.parent),
+    ...stepScreens(runs.parent, runs.paused),
     ...pipelineScreens(runs.rerun),
   ];
 }
@@ -519,6 +544,156 @@ function pipelineScreens(runId, pr = 'app:1') {
       await page.waitForSelector('.frp .pv, .frp table', { timeout: 10000 }).catch(() => undefined);
     } },
   ];
+}
+
+/** A step's review: its subject key is `~steps/<storage path>`, with the output shown. */
+function stepReview(runId, path, output) {
+  return `#/run/${runId}/review?${new URLSearchParams({ subject: `~steps/${path}`, output }).toString()}`;
+}
+
+/**
+ * The step-output review: the Steps group of the picker, an md output with a saved line comment
+ * (it survives a reload; another is edited and removed), the Viewed tick and the picker's count, a
+ * slices output, the How it was made tab, a step of the paused run that didn't run, the step's
+ * buddy with a logged output fix, and Rerun with fixes opened from the step with a `## Step` section.
+ */
+function stepScreens(runId, pausedId) {
+  const scope = stepReview(runId, 'scope', 'scope');
+  return [
+    { name: 'step-picker', hash: scope, act: async page => {
+      await stepReady(page, 'scope');
+      const rows = await page.locator('.rvk [data-group="steps"] a.oi').count();
+      if (rows < 3) {
+        throw new Error(`the Steps group lists ${rows} outputs, expected scope, slice's and report`);
+      }
+      if (await page.locator('.rvk [data-group="steps"] a.oi.on').count() !== 1) {
+        throw new Error('the Steps group marks no output as shown');
+      }
+    } },
+    { name: 'step-md-comment', hash: scope, act: async page => {
+      await stepReady(page, 'scope');
+      await stepComment(page);
+    } },
+    { name: 'step-viewed', hash: scope, act: async page => {
+      await stepReady(page, 'scope');
+      const count = page.locator('.rvk .stg .cnt');
+      const before = await count.textContent();
+      const pressed = await page.locator('.ovv').getAttribute('aria-pressed');
+      await page.locator('.ovv').click();
+      await page.waitForFunction(was => document.querySelector('.rvk .stg .cnt')?.textContent !== was, before, { timeout: 5000 }).catch(async () => { // eslint-disable-line no-undef -- runs in the browser
+        throw new Error(`the picker still says "${before}" after Viewed was toggled (was ${pressed})`);
+      });
+      if (await page.locator('.ovv').getAttribute('aria-pressed') === pressed) {
+        throw new Error('the Viewed toggle did not change');
+      }
+    } },
+    { name: 'step-slices', hash: stepReview(runId, 'slice', 'slices'), act: async page => {
+      await stepReady(page, 'slice');
+      await page.waitForSelector('.ovw .ovs[data-slice]', { timeout: 5000 }).catch(() => {
+        throw new Error('the slices output shows no slice cards');
+      });
+    } },
+    { name: 'step-making', hash: scope, act: async page => {
+      await stepReady(page, 'scope');
+      await page.locator('.ovtb button', { hasText: 'How it was made' }).click();
+      await page.waitForSelector('.ovw .ovm section, .ovw .ovban', { timeout: 10000 });
+      if (await page.locator('.ovw .ovban').count() > 0) {
+        throw new Error(`How it was made failed: ${await page.locator('.ovw .ovban').textContent()}`);
+      }
+    } },
+    { name: 'step-didnt-run', hash: stepReview(pausedId, 'report', 'report'), act: async page => {
+      await stepReady(page, 'report');
+      await page.waitForSelector('.ovw .ovb .empty, .ovw .ovb [class*="empty"]', { timeout: 5000 }).catch(() => undefined);
+    } },
+    { name: 'step-buddy-fix', hash: scope, grow: false, act: async page => {
+      await stepReady(page, 'scope');
+      await openBuddy(page);
+      const about = await page.locator('.bdo').textContent();
+      if (!about.includes('About: the whole step')) {
+        throw new Error('the step buddy does not say "About: the whole step"');
+      }
+      await ensureStepLogged(page);
+    } },
+    { name: 'step-fix-rerun', hash: scope, grow: false, act: async page => {
+      await stepReady(page, 'scope');
+      await ensureStepLogged(page);
+      await ensureDone(page);
+      await page.locator('button[data-review-done]').click();
+      await page.waitForSelector('.frp textarea', { timeout: 10000 });
+      await page.waitForFunction(() => /## Step/.test(document.querySelector('.frp textarea')?.value ?? ''), undefined, { timeout: WAIT }).catch(async () => { // eslint-disable-line no-undef -- runs in the browser
+        throw new Error(`the rerun panel's note has no "## Step" section: ${(await page.locator('.frp textarea').inputValue()).slice(0, 300)}`);
+      });
+      if (!(await page.locator('.frp textarea').inputValue()).includes(STEP_FIX.fix)) {
+        throw new Error('the rerun panel\'s note lacks the step fix');
+      }
+      await page.waitForSelector('.frp .pv, .frp table', { timeout: 10000 }).catch(() => undefined);
+    } },
+  ];
+}
+
+/** A step's output is shown: the picker marks it, the output pane has loaded, and the buddy is there. */
+async function stepReady(page, path) {
+  await page.waitForSelector(`.rvm.ovw[data-step="${path}"]`, { timeout: WAIT });
+  await page.waitForFunction(() => document.querySelector('.ovw .ovb') !== null && document.querySelector('.ovw .ovb .sk') === null, undefined, { timeout: WAIT }); // eslint-disable-line no-undef -- runs in the browser
+  await page.waitForSelector('.bdo, .bdp', { timeout: WAIT });
+}
+
+const STEP_COMMENT = 'Name the non-goals here.';
+
+/**
+ * A line comment on line 3 of the scope, saved and shown, still there after a reload; and one on
+ * line 5 that is edited and then removed.
+ */
+async function stepComment(page) {
+  const saved = page.locator('.ovw .ovcmi', { hasText: STEP_COMMENT });
+  if (await saved.count() === 0) {
+    await addStepComment(page, 3, STEP_COMMENT);
+  }
+  await page.reload();
+  await stepReady(page, 'scope');
+  await saved.first().waitFor({ timeout: 10000 }).catch(() => {
+    throw new Error('the line comment is gone after a reload');
+  });
+  const draft = 'A comment to edit.';
+  await addStepComment(page, 5, draft);
+  const item = page.locator('.ovw .ovcmi', { hasText: draft });
+  await item.locator('button', { hasText: 'edit' }).click();
+  await page.locator('.ovw textarea[aria-label="Edit comment"]').fill('An edited comment.');
+  await page.locator('.ovw .ovcf button', { hasText: 'Save' }).click();
+  const edited = page.locator('.ovw .ovcmi', { hasText: 'An edited comment.' });
+  await edited.waitFor({ timeout: 5000 }).catch(() => {
+    throw new Error('the edited comment does not show its new text');
+  });
+  await edited.locator('button', { hasText: 'remove' }).click();
+  await edited.waitFor({ state: 'detached', timeout: 5000 }).catch(() => {
+    throw new Error('the removed comment still shows');
+  });
+}
+
+async function addStepComment(page, line, text) {
+  await page.locator(`.ovw button.ovnc[data-line="${line}"]`).click();
+  await page.locator(`.ovw textarea[aria-label="Comment on line ${line}"]`).fill(text);
+  await page.locator('.ovw .ovcf button', { hasText: 'Comment' }).click();
+  await page.locator('.ovw .ovcmi', { hasText: text }).first().waitFor({ timeout: 5000 }).catch(() => {
+    throw new Error(`the comment on line ${line} does not show after Comment`);
+  });
+}
+
+/** The step's buddy has a logged fix: it proposes one when asked, and Log fix logs it. */
+async function ensureStepLogged(page) {
+  await openBuddy(page);
+  await idle(page);
+  if (await page.locator('.bdc.logged').count() > 0 && await page.locator('.bdc.pending').count() === 0) {
+    return;
+  }
+  if (await page.locator('.bdc.pending').count() === 0) {
+    await page.locator('.bdi textarea').fill('Is anything missing from the scope? Propose one fix.');
+    await page.locator('.bdi textarea').press('Enter');
+    await page.waitForSelector('.bdc.pending', { timeout: WAIT });
+    await idle(page);
+  }
+  await page.locator('.bdc.pending button', { hasText: 'Log fix' }).last().click();
+  await page.waitForSelector('.bdc.logged', { timeout: 10000 });
 }
 
 /** The buddy has proposed a pipeline fix (its card shows the diff), pending or already answered. */
