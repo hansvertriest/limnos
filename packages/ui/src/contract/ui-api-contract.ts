@@ -695,7 +695,7 @@ export interface ProvenanceContextFile {
 
 /**
  * @entity step-provenance
- * @holds How one node's outputs were made, for the How it was made tab and the step buddy: the prompt as sent, the instructions file (path and text), the context bundle (label, path, and the text of files the engine wrote), model, tools, permission mode and max turns, cost, turns and duration, per output the later nodes that read it and how (context or template) with the PR ids whose changes they made, and the transcript's address.
+ * @holds How one node's outputs were made, for the How it was made tab and the step buddy: the prompt as written in the pipeline snapshot (unrendered, so marked as written), the instructions file (path and text), the context bundle (label, path, and the text of files the engine wrote), model, tools, permission mode and max turns, cost, turns and duration, per output the later nodes that read it and how (context or template) with the PR ids whose changes they made, and the transcript's address.
  * @invariant Read through the engine's public API only; nothing in it is written by the UI.
  * @dependsOn ui-api-contract, step-run, step-path
  */
@@ -705,8 +705,13 @@ export interface StepProvenance {
   readonly label: string;
   readonly kind: 'agent' | 'command';
   readonly status: StepRun['status'];
-  /** The prompt as sent (agent), from its transcript; absent until known. */
+  /**
+   * The prompt (agent) as the step definition in the run's snapshot writes it, its `{{…}}` not
+   * rendered: the transcript doesn't hold the prompt as sent. Always with `promptAsWritten`.
+   */
   readonly prompt?: string;
+  /** Says `prompt` is the prompt as written, not as sent. */
+  readonly promptAsWritten?: true;
   /** The command as written in the pipeline (command). */
   readonly command?: string;
   /** The instructions file: as written in the pipeline, and its text as the run used it. */

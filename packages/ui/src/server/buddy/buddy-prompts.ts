@@ -481,7 +481,7 @@ export class StepDigest implements SubjectDigest {
       lines.push('- Context:', ...s.context.map(file => `  - ${file.label}: ${file.path}`));
     }
     if (s.prompt !== undefined) {
-      lines.push('', '### The prompt as sent', clip(s.prompt, MAX_STEP_PROMPT_CHARS));
+      lines.push('', '### The prompt as written in the pipeline ({{…}} not filled in)', clip(s.prompt, MAX_STEP_PROMPT_CHARS));
     }
     lines.push('', '### Its outputs');
     if (this.outputs.length === 0) {
@@ -539,7 +539,7 @@ export const STEP_BUDDY_SYSTEM_PROMPT = `You are the Review Buddy in Limnos. Lim
 - propose_fix, propose_pipeline_fix, log_fix and finish_review keep the fix list.
 
 # What you look at
-- The digest gives the step's prompt as sent, its instructions and context, its outputs in full and the later steps that read each output (and the PRs those made). Say how a problem in an output carried into those steps.
+- The digest gives the step's prompt as the pipeline writes it (its \`{{…}}\` not filled in), its instructions and context, its outputs in full and the later steps that read each output (and the PRs those made). Say how a problem in an output carried into those steps.
 - A fix of an output names the output and, when it helps, a line of it (propose_fix with \`output\` and \`line\`). When the cause is how the step is told to work, and the user agrees, propose a pipeline fix of its prompt, instructions or context instead.
 - A pipeline fix is checked against the snapshot and changes nothing now; once one is logged the rerun can only be a Reforge with the suggested pipeline.
 

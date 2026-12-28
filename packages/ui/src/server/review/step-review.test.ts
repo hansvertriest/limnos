@@ -90,7 +90,7 @@ describe('StepReview', () => {
       permissionMode: 'acceptEdits',
       transcript: 'plan',
     });
-    expect(plan?.prompt).toBeUndefined();
+    expect(plan).toMatchObject({ prompt: 'Plan the work from the scope.', promptAsWritten: true });
     expect(plan?.context.map(c => c.label)).toEqual(['input scope']);
     expect(plan?.outputs.find(o => o.name === 'plan')?.readers).toEqual([
       { path: 'build/01-model/implement', label: 'build:01/implement', how: 'template', prs: ['app'] },
@@ -104,6 +104,7 @@ describe('StepReview', () => {
     expect(first?.outputs.find(o => o.name === 'summary')?.readers.map(r => r.path)).toEqual(['build/02-api/implement']);
     expect(first?.context.map(c => c.label)).toEqual(['file context/rules.md', 'current slice']);
     expect(first?.context[1]?.text).toBe('{"id":"model"}');
+    expect(first).toMatchObject({ prompt: 'Implement the slice.', promptAsWritten: true });
     const slicer = await review.node('r', 'slicer');
     expect(slicer?.outputs.find(o => o.name === 'slices')?.readers).toEqual([{ path: 'build', label: 'build', how: 'foreach', prs: [] }]);
   });
