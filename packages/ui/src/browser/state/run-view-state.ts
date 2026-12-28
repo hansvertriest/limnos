@@ -1,6 +1,6 @@
 /**
  * @entity run-view-state
- * @holds The browser's state of one open run: the run record, its nodes by step-path in run order with live extras (message count, started at, last event at), refs per repo, owned flag, warnings, the last applied sequence number, the selected node and tab, and the follow flag.
+ * @holds The browser's state of one open run: the run record, its nodes by step-path in run order with live extras (message count, started at, last event at), refs per repo, owned flag, warnings, the pending pause request (plain, or its `after` target) as the snapshot gives it and `PauseRequested` / `PauseCancelled` change it, the last applied sequence number, the selected node and tab, and the follow flag.
  * @invariant Changed only by run-view-store's reducer.
  * @invariant A snapshot always replaces node state; events older than the last applied sequence number are ignored.
  * @dependsOn ui-api-contract
@@ -40,6 +40,8 @@ export interface RunViewState {
   readonly owned: boolean;
   /** A running run that was asked to pause: it pauses after its current step. */
   readonly pauseRequested: boolean;
+  /** A running run's pending target chosen at launch (`build:02`): it pauses once that node has finished; null without one. */
+  readonly pauseAfter: string | null;
   readonly warnings: readonly WarningView[];
   /** Slice titles by slice path (`build/02-auth-api`), from SliceStarted. */
   readonly sliceTitles: Readonly<Record<string, string>>;

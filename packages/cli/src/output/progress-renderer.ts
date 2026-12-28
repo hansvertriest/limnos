@@ -1,7 +1,7 @@
 /**
  * @mechanic progress-renderer
  * @responsibility Render a live run's events as terminal progress.
- * @hides An Observer on a RunHandle. Hides the pause lines (requested, withdrawn, paused before a node with how to resume or rerun from there, resumed), TTY colours, indentation by step-path, quiet/default/verbose levels (verbose streams command output and agent messages), reused nodes dimmed and changed-step warnings with their components, and the final line; patched nodes marked, replayed commits per repo, and a replay conflict handed to the agent (repo, files).
+ * @hides An Observer on a RunHandle. Hides the pause lines (requested, a target as "will pause after <step[:slice]>" (r28), withdrawn, paused before a node with how to resume or rerun from there, resumed), TTY colours, indentation by step-path, quiet/default/verbose levels (verbose streams command output and agent messages), reused nodes dimmed and changed-step warnings with their components, and the final line; patched nodes marked, replayed commits per repo, and a replay conflict handed to the agent (repo, files).
  * @interface attach(RunHandle, level) → detach.
  * @dependsOn engine-api, engine-event, step-path-codec
  * @rejected Printing from inside the engine: rejected by the engine ↔ client contract.
@@ -43,7 +43,9 @@ export class ProgressRenderer {
       case 'RunFailed':
         return [`${this.paint('red', '✗')} run ${event.runId} failed${event.path !== undefined ? ` at ${event.path}` : ''} after ${seconds(event.durationMs)}: ${event.error}`];
       case 'PauseRequested':
-        return [`${this.paint('yellow', '‖')} pause requested: the current step finishes, then run ${event.runId} pauses`];
+        return event.after !== undefined
+          ? [`${this.paint('yellow', '‖')} will pause after ${event.after}`]
+          : [`${this.paint('yellow', '‖')} pause requested: the current step finishes, then run ${event.runId} pauses`];
       case 'PauseCancelled':
         return [`${this.paint('dim', '‖ pause request withdrawn: the run goes on')}`];
       case 'RunPaused': {

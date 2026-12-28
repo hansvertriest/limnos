@@ -28,6 +28,7 @@ export class RunViewReducer {
       refs: view.refs,
       owned: view.owned,
       pauseRequested: view.pauseRequested,
+      pauseAfter: view.pauseAfter ?? null,
       warnings: [],
       sliceTitles: {},
       live: {},
@@ -74,6 +75,7 @@ export class RunViewReducer {
       refs: view.refs,
       owned: view.owned,
       pauseRequested: view.pauseRequested,
+      pauseAfter: view.pauseAfter ?? null,
       warnings,
       lastSeq: seq > 0 ? seq : state.lastSeq,
       lastEventAt: activity > state.lastEventAt ? activity : state.lastEventAt,
@@ -104,15 +106,16 @@ export class RunViewReducer {
       case 'SliceFailed':
         return next;
       case 'RunFinished':
-        return { ...next, pauseRequested: false, run: { ...next.run, status: 'succeeded', durationMs: event.durationMs, costUsd: event.costUsd, finishedAt: event.time } };
+        return { ...next, pauseRequested: false, pauseAfter: null, run: { ...next.run, status: 'succeeded', durationMs: event.durationMs, costUsd: event.costUsd, finishedAt: event.time } };
       case 'RunFailed':
-        return { ...next, pauseRequested: false, run: { ...next.run, status: 'failed', error: event.error, durationMs: event.durationMs, finishedAt: event.time } };
+        return { ...next, pauseRequested: false, pauseAfter: null, run: { ...next.run, status: 'failed', error: event.error, durationMs: event.durationMs, finishedAt: event.time } };
       case 'PauseRequested':
-        return { ...next, pauseRequested: true };
+        // A target chosen at launch is not a Pause now: the run goes on until the target finished.
+        return event.after === undefined ? { ...next, pauseRequested: true, pauseAfter: null } : { ...next, pauseRequested: false, pauseAfter: event.after };
       case 'PauseCancelled':
-        return { ...next, pauseRequested: false };
+        return { ...next, pauseRequested: false, pauseAfter: null };
       case 'RunPaused':
-        return { ...next, pauseRequested: false, run: { ...next.run, status: 'paused', pausedBefore: event.before, pausedAt: event.time, durationMs: event.durationMs } };
+        return { ...next, pauseRequested: false, pauseAfter: null, run: { ...next.run, status: 'paused', pausedBefore: event.before, pausedAt: event.time, durationMs: event.durationMs } };
       case 'RunResumed': {
         const { pausedBefore: _before, pausedAt: _at, ...run } = next.run;
         return { ...next, run: { ...run, status: 'running' } };

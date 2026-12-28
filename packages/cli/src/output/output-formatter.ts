@@ -1,7 +1,7 @@
 /**
  * @mechanic output-formatter
  * @responsibility Render the engine's returned data for the terminal or as JSON.
- * @hides Strategy: a text formatter and a JSON formatter (`--json`). Hides tables, a paused run (paused before which node, how to resume or rerun from there) and a pending pause request, the step/slice tree, durations and cost formatting, validation errors with their YAML paths, a run's mode and extra context (in `show`, and marked in `list`), a patched marker on nodes with the commits they replayed and the conflicts they resolved, and a rerun preview (`rerun --dry-run`: per node reuse / run / patch / fresh / skip, the restore tips, the commits a patch replays, warnings).
+ * @hides Strategy: a text formatter and a JSON formatter (`--json`). Hides tables, a paused run (paused before which node, how to resume or rerun from there) and a pending pause request (plain: 'pausing'; a target: 'will pause after <step[:slice]>', r28), the step/slice tree, durations and cost formatting, validation errors with their YAML paths, a run's mode and extra context (in `show`, and marked in `list`), a patched marker on nodes with the commits they replayed and the conflicts they resolved, and a rerun preview (`rerun --dry-run`: per node reuse / run / patch / fresh / skip, the restore tips, the commits a patch replays, warnings, the pause target and the row it pauses after).
  * @interface format(validation-errors | run summaries | run + step-runs | refs | output | rerun-preview-result) → string.
  * @dependsOn engine-api, pipeline, validation-error, run, step-run, refs, step-path-codec, progress-renderer, rerun-preview-result
  * @rejected Formatting inside each command: list and show would format runs differently and --json would be re-implemented five times.
@@ -63,14 +63,16 @@ export class TextFormatter implements OutputFormatter {
 
   public run({ run, steps, pauseRequest }: RunDetails, refs: Refs | undefined, repo?: string): string {
     const lines = [
-      `run ${run.id}  ${run.pipeline}  ${runStatus({ ...run, ...pauseRequest !== undefined ? { pauseRequested: true } : {} })}`,
+      `run ${run.id}  ${run.pipeline}  ${runStatus({ ...run, ...pauseRequest === undefined ? {} : pauseRequest.after === undefined ? { pauseRequested: true } : { pauseAfter: pauseRequest.after } })}`,
       `  started ${run.startedAt}${run.durationMs !== undefined ? `  ${run.status === 'paused' ? 'ran' : 'took'} ${seconds(run.durationMs)}` : ''}  cost ${cost(run.costUsd)}`,
     ];
     if (run.status === 'paused' && run.pausedBefore !== undefined) {
       const point = pausePoint(run.pausedBefore);
       lines.push(`  paused ${run.pausedAt ?? ''}: resume with \`limnos resume ${run.id}\`, or edit the pipeline and \`limnos rerun ${run.id} --from ${point.from}\``);
     }
-    if (pauseRequest !== undefined) {
+    if (pauseRequest?.after !== undefined) {
+      lines.push(`  will pause after ${pauseRequest.after} (\`limnos pause ${run.id} --cancel\` withdraws it, \`limnos pause ${run.id}\` pauses after the current step instead)`);
+    } else if (pauseRequest !== undefined) {
       lines.push(`  pause requested ${pauseRequest.requestedAt}: pauses after the current step (\`limnos pause ${run.id} --cancel\` withdraws it)`);
     }
     if (run.parent !== undefined) {
@@ -150,6 +152,9 @@ export class TextFormatter implements OutputFormatter {
     if (preview.to !== undefined) {
       lines.push(`  stops after ${preview.to}`);
     }
+    if (preview.pauseAfter !== undefined) {
+      lines.push(`  will pause after ${preview.pauseAfter}`);
+    }
     for (const warning of preview.warnings) {
       lines.push(`  warning: ${warning}`);
     }
@@ -157,7 +162,7 @@ export class TextFormatter implements OutputFormatter {
     for (const node of preview.nodes) {
       const indent = '  '.repeat(node.path.split('/').length);
       const from = node.reusedFrom !== undefined ? ` from ${node.reusedFrom}` : '';
-      lines.push(`${indent}${ACTION_MARK[node.action]} ${node.path}  ${node.kind}  ${node.action}${from}`);
+      lines.push(`${indent}${ACTION_MARK[node.action]} ${node.path}  ${node.kind}  ${node.action}${from}${node.pausesAfter === true ? '  ‖ pauses after' : ''}`);
       if (node.slicesRegenerated === true) {
         lines.push(`${indent}    slices: made again by an earlier step, unknown until it has run`);
       }
@@ -323,12 +328,15 @@ const ACTION_MARK: Readonly<Record<PreviewAction, string>> = {
   reuse: '=', run: '▸', patch: '~', fresh: '+', skip: '-',
 };
 
-/** A run's status for people: `paused before write-b`, `running, pausing`, or the status. */
-function runStatus(run: { readonly status: RunSummary['status']; readonly pausedBefore?: string; readonly pauseRequested?: true }): string {
+/** A run's status for people: `paused before write-b`, `running, pausing`, `running, will pause after build:02`, or the status. */
+function runStatus(run: { readonly status: RunSummary['status']; readonly pausedBefore?: string; readonly pauseRequested?: true; readonly pauseAfter?: string }): string {
   if (run.status === 'paused') {
     return run.pausedBefore !== undefined ? `paused before ${pausePoint(run.pausedBefore).label}` : 'paused';
   }
-  return run.status === 'running' && run.pauseRequested === true ? 'running, pausing' : run.status;
+  if (run.status === 'running' && run.pauseRequested === true) {
+    return 'running, pausing';
+  }
+  return run.status === 'running' && run.pauseAfter !== undefined ? `running, will pause after ${run.pauseAfter}` : run.status;
 }
 
 const MARK: Readonly<Record<StepRun['status'], string>> = {

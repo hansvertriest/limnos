@@ -1,7 +1,7 @@
 /**
  * @mechanic run-view-store
  * @responsibility Fold a run's snapshot and live events into the one state every part of the run view reads.
- * @hides A reducer behind a small reactive store (Preact signals). Hides how each engine-event changes nodes (status, run order of new sub-nodes, live message count and elapsed time while a step runs, StepReused, patch marks, warnings, commits per repo), applying a fresh snapshot over the state, the selected node and tab, and follow mode: the selection follows the running node until the user clicks another node.
+ * @hides A reducer behind a small reactive store (Preact signals). Hides how each engine-event changes nodes (status, run order of new sub-nodes, live message count and elapsed time while a step runs, StepReused, patch marks, warnings, commits per repo, the pending pause request: plain or a target chosen at launch), applying a fresh snapshot over the state, the selected node and tab, and follow mode: the selection follows the running node until the user clicks another node.
  * @interface open(runId, selection) → the `state` and `phase` signals; select(path, tab?), setTab(tab), setFollow(on); close(). RunsListStore holds the run list and the live cards' views.
  * @dependsOn ui-api-client, ui-api-contract, run-view-state, node-presentation
  * @rejected Each component (timeline, header, detail, strata) subscribing to events and updating itself: event knowledge is copied into four places and they disagree mid-run.

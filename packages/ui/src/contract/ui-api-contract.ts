@@ -100,8 +100,10 @@ export interface RunView {
   readonly nodes: readonly NodeView[];
   readonly refs: Refs | null;
   readonly owned: boolean;
-  /** A running run that was asked to pause and hasn't yet: it pauses after its current step. */
+  /** A running run that was asked to pause and hasn't yet: it pauses after its current step. A target chosen at launch is `pauseAfter`, not this. */
   readonly pauseRequested: boolean;
+  /** A running run's pending target chosen at launch (canonical user form, `build:02`): it pauses once that node has finished. */
+  readonly pauseAfter?: string;
 }
 
 /** One pipeline file of the project (`GET pipelines`, `POST validate`). */
@@ -135,6 +137,8 @@ export interface StartRunBody {
   readonly inputs?: Readonly<Record<string, string>>;
   readonly repos?: Readonly<Record<string, string>>;
   readonly to?: string;
+  /** Pause once this node has finished (`step[:slice]`), checked by the engine. */
+  readonly pauseAfter?: string;
 }
 
 /**
@@ -151,6 +155,8 @@ export interface RerunBody {
   readonly pipelineDir?: string;
   readonly inputs?: Readonly<Record<string, string>>;
   readonly to?: string;
+  /** Pause once this node has finished (`step[:slice]`), at or after `from` and before `to`. */
+  readonly pauseAfter?: string;
   readonly contextTexts?: readonly string[];
   readonly contextFiles?: readonly string[];
 }

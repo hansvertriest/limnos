@@ -2,7 +2,7 @@
  * @mechanic ui-http-api
  * @responsibility Translate HTTP/JSON requests into engine-api calls and engine results into the wire contract.
  * @hides A thin router (a route table over Node `http`). Hides the URL scheme, JSON (de)serialisation, multipart rerun bodies, step-paths in URLs in their storage form via step-path-codec, mapping validation-error[] to 422 and unknown runs or nodes to 404, staging uploaded extra-context files inside the project root before calling rerun or planRerun (deleted once the engine has copied them), and the localhost guard: requests whose Host or Origin is not the server's own are refused, so no web page can start a paid run.
- * @interface handle(request, response, url) → whether it was an API route. Routes (all JSON, under `/api`): GET pipelines; POST validate {path}; POST runs {run request} → {runId}; GET runs?pipeline&limit; GET runs/:id → run view; GET runs/:id/pipeline; GET runs/:id/extra-context; GET runs/:id/review → the run's PRs; GET runs/:id/review/:pr → one PR's review (`:pr` is the PR id, `<repo>` or `<repo>:<n>`, URL-encoded); the PR's Review Buddy under runs/:id/review/:pr/buddy: GET → buddy view, POST start, POST messages {text, context? {file?, symbol?, comment? (a dyffle comment id), finding?}, voice?} → 202, POST stop, POST finish (Finish review: declines pending cards, marks the review done), POST proposals/:pid {decision}, PATCH and DELETE fixes/:fid (a pipeline fix's `pipeline` {target?, step?, diff?} is checked again), POST fixes/:fid/save (Save to project file: a pipeline fix's change into the project's pipeline or context file) → {file}, GET fixes.md → {markdown, file?}; GET runs/:id/fixes → every PR's fix list in one markdown {runId, markdown, file?, prs}; GET runs/:id/nodes/:path/(output/:name | transcript | logs/:stream | context); POST runs/:id/rerun/preview and POST runs/:id/rerun (JSON, or multipart: request + files) → preview | {runId}; POST runs/:id/cancel {force?} (a run this server follows, through its handle: force kills the current step at once, like a second Ctrl-C; otherwise a paused run, through engine.cancelRun); POST runs/:id/pause {cancel?} (the run pauses after its current step, wherever it runs; `cancel` withdraws the request) → {runId, pauseRequested}; POST runs/:id/resume (a paused run continues in place, followed live by this server) → {runId}.
+ * @interface handle(request, response, url) → whether it was an API route. Routes (all JSON, under `/api`): GET pipelines; POST validate {path}; POST runs {run request, `pauseAfter`?} → {runId}; GET runs?pipeline&limit; GET runs/:id → run view; GET runs/:id/pipeline; GET runs/:id/extra-context; GET runs/:id/review → the run's PRs; GET runs/:id/review/:pr → one PR's review (`:pr` is the PR id, `<repo>` or `<repo>:<n>`, URL-encoded); the PR's Review Buddy under runs/:id/review/:pr/buddy: GET → buddy view, POST start, POST messages {text, context? {file?, symbol?, comment? (a dyffle comment id), finding?}, voice?} → 202, POST stop, POST finish (Finish review: declines pending cards, marks the review done), POST proposals/:pid {decision}, PATCH and DELETE fixes/:fid (a pipeline fix's `pipeline` {target?, step?, diff?} is checked again), POST fixes/:fid/save (Save to project file: a pipeline fix's change into the project's pipeline or context file) → {file}, GET fixes.md → {markdown, file?}; GET runs/:id/fixes → every PR's fix list in one markdown {runId, markdown, file?, prs}; GET runs/:id/nodes/:path/(output/:name | transcript | logs/:stream | context); POST runs/:id/rerun/preview and POST runs/:id/rerun (JSON, or multipart: request + files; `pauseAfter`? as written, checked by the engine) → preview | {runId}; POST runs/:id/cancel {force?} (a run this server follows, through its handle: force kills the current step at once, like a second Ctrl-C; otherwise a paused run, through engine.cancelRun); POST runs/:id/pause {cancel?} (the run pauses after its current step, wherever it runs; `cancel` withdraws the request) → {runId, pauseRequested}; POST runs/:id/resume (a paused run continues in place, followed live by this server) → {runId}.
  * @dependsOn engine-api, step-path-codec, live-run-registry, pr-review, review-buddy, ui-api-contract, validation-error, run-request, rerun-preview-result
  * @rejected Letting the server read `runs/` files directly for what engine-api lacks: it would be a second reader of the run-store layout (r20).
  * @invariant Holds no state and makes no decisions: one engine call (or registry, review or buddy call) per route.
@@ -156,6 +156,7 @@ export class UiHttpApi {
   private async startRun({ request }: RouteRequest): Promise<Reply> {
     const body = await readJson(request);
     const to = stringField(body, 'to', false);
+    const pauseAfter = stringField(body, 'pauseAfter', false);
     const inputs = recordField(body, 'inputs');
     const repos = recordField(body, 'repos');
     const started = await this.engine.startRun({
@@ -163,6 +164,7 @@ export class UiHttpApi {
       ...inputs !== undefined ? { inputs } : {},
       ...repos !== undefined ? { repos } : {},
       ...to !== undefined ? { to } : {},
+      ...pauseAfter !== undefined ? { pauseAfter } : {},
     });
     if (!started.ok) {
       return invalid(started.errors);
@@ -467,6 +469,7 @@ function rerunRequest(parent: string, from: StepPath, body: Record<string, unkno
   const pipeline = stringField(body, 'pipeline', false);
   const pipelineDir = stringField(body, 'pipelineDir', false);
   const to = stringField(body, 'to', false);
+  const pauseAfter = stringField(body, 'pauseAfter', false);
   const inputs = recordField(body, 'inputs');
   const texts = stringList(body, 'contextTexts');
   const files: ExtraContextFile[] = [...stringList(body, 'contextFiles'), ...uploaded];
@@ -478,6 +481,7 @@ function rerunRequest(parent: string, from: StepPath, body: Record<string, unkno
     ...pipeline !== undefined ? { pipeline } : {},
     ...pipelineDir !== undefined ? { pipelineDir } : {},
     ...to !== undefined ? { to } : {},
+    ...pauseAfter !== undefined ? { pauseAfter } : {},
     ...inputs !== undefined ? { inputs } : {},
     ...texts.length > 0 || files.length > 0 ? { extraContext: { ...texts.length > 0 ? { texts } : {}, ...files.length > 0 ? { files } : {} } } : {},
   };

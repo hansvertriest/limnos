@@ -11,6 +11,7 @@ import { EXIT_FAILED, EXIT_OK } from './support/command.js';
 import { CancelCommand } from './commands/cancel-command.js';
 import { ListCommand } from './commands/list-command.js';
 import { PauseCommand } from './commands/pause-command.js';
+import { RerunCommand } from './commands/rerun-command.js';
 import { ResumeCommand } from './commands/resume-command.js';
 import { RunCommand } from './commands/run-command.js';
 import { ShowCommand } from './commands/show-command.js';
@@ -39,7 +40,7 @@ async function repo(name: string): Promise<void> {
 /** One CLI invocation, as if typed in its own terminal. */
 async function cli(...argv: string[]): Promise<{ code: number; out: string }> {
   let out = '';
-  const app = new CliApp([new RunCommand(), new PauseCommand(), new ResumeCommand(), new CancelCommand(), new ListCommand(), new ShowCommand()], {
+  const app = new CliApp([new RunCommand(), new RerunCommand(), new PauseCommand(), new ResumeCommand(), new CancelCommand(), new ListCommand(), new ShowCommand()], {
     cwd: root, out: t => (out += `${t}\n`), err: t => (out += `${t}\n`), interrupts: () => () => undefined,
   });
   return { code: await app.main(argv), out };
@@ -135,5 +136,39 @@ describe('limnos pause and resume', () => {
     expect(await cli('pause', id)).toEqual({ code: EXIT_FAILED, out: `limnos pause: run ${id} is succeeded; only a running run can be paused\n` });
     expect(await cli('resume', id)).toEqual({ code: EXIT_FAILED, out: `limnos resume: run ${id} is succeeded; only a paused run can be resumed\n` });
     expect((await cli('pause', 'nope')).code).toBe(EXIT_FAILED);
+  });
+});
+
+describe('limnos run and rerun --pause-after', () => {
+  it('names the target in show, list and the progress, then pauses after it', async () => {
+    const running = cli('run', 'pipelines/slow.yaml', '--repo', 'a=a', '--repo', 'b=b', '--pause-after', 'write-b');
+    const id = await whenListing();
+    const show = (await cli('show', id)).out;
+    expect(show).toContain(`run ${id}  slow  running, will pause after write-b`);
+    expect(show).toContain('will pause after write-b (`limnos pause');
+    expect((await cli('list')).out).toContain('running, will pause after write-b');
+
+    const run = await running;
+    expect(run.code).toBe(EXIT_OK);
+    expect(run.out).toContain('will pause after write-b');
+    expect(run.out).toContain(`run ${id} paused before check`);
+
+    // A rerun pauses after its point; a target before it is refused.
+    const refused = await cli('rerun', id, '--from', 'write-b', '--pause-after', 'list');
+    expect(refused.code).toBe(EXIT_FAILED);
+    expect(refused.out).toContain('pauseAfter');
+    const preview = await cli('rerun', id, '--from', 'write-b', '--pause-after', 'write-b', '--dry-run');
+    expect(preview.out).toContain('will pause after write-b');
+    expect(preview.out).toMatch(/write-b {2}command {2}run {2}‖ pauses after/);
+    const rerun = await cli('rerun', id, '--from', 'write-b', '--pause-after', 'write-b');
+    expect(rerun.code).toBe(EXIT_OK);
+    expect(rerun.out).toMatch(/paused before check/);
+  });
+
+  it('refuses a target the engine rejects, before a run exists', async () => {
+    const run = await cli('run', 'pipelines/slow.yaml', '--repo', 'a=a', '--repo', 'b=b', '--to', 'list', '--pause-after', 'check');
+    expect(run.code).toBe(EXIT_FAILED);
+    expect(run.out).toContain('pauseAfter');
+    expect(await readdir(join(root, 'runs')).catch(() => [])).toEqual([]);
   });
 });

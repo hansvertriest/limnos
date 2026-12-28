@@ -23,7 +23,9 @@ export class RunViewReader {
       nodes: details.steps.map((node): NodeView => ({ ...node, label: userLabel(node.path) })),
       refs: refs ?? null,
       owned: this.registry.isOwned(runId),
-      pauseRequested: details.pauseRequest !== undefined,
+      // A target chosen at launch is not a pending Pause now: the run goes on until it is reached.
+      pauseRequested: details.pauseRequest !== undefined && details.pauseRequest.after === undefined,
+      ...details.pauseRequest?.after !== undefined ? { pauseAfter: details.pauseRequest.after } : {},
     };
   }
 }
