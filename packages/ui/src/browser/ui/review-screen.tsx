@@ -255,7 +255,7 @@ function Picker({ state, view }: { readonly state: ReviewState; readonly view: V
         )}
         {groups.map(group => (
           <optgroup key={group.repo} label={group.repo}>
-            {group.prs.map(pr => <option key={pr.id} value={String(options.findIndex(o => o.kind === 'pr' && o.pr === pr.id))}>{pr.repo} · {prName(pr, group.prs.length)}</option>)}
+            {group.prs.map(pr => <option key={pr.id} data-pr={pr.id} value={String(options.findIndex(o => o.kind === 'pr' && o.pr === pr.id))}>{pr.repo} · {prName(pr, group.prs.length)}</option>)}
           </optgroup>
         ))}
       </select>
@@ -312,10 +312,10 @@ function StepsGroup({ state, view }: { readonly state: ReviewState; readonly vie
             return (
               <a
                 key={`o:${row.path}:${row.output}`}
-                class={`oi${row.nested ? ' d2' : ''}${on ? ' on' : ''}${row.viewed ? ' vw' : ''}${row.exists ? '' : ' gone'}`}
+                class={`oi${row.nested ? ' d2' : ''}${on ? ' on' : ''}${row.viewed ? ' vw' : ''}${row.exists ? '' : row.ran ? ' gone' : ' nr'}`}
                 href={router.href(to(state.runId, target, view))}
                 aria-current={on ? 'page' : undefined}
-                title={row.exists ? stepOutputName(row.path, row.output) : `${stepOutputName(row.path, row.output)}: not written`}
+                title={row.exists ? stepOutputName(row.path, row.output) : `${stepOutputName(row.path, row.output)}: ${row.ran ? 'not written' : "the step didn't run"}`}
               >
                 <span class={`ty ${row.badgeClass}`}>{row.badge}</span>
                 <span class="n">{row.name}</span>

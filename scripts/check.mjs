@@ -846,11 +846,12 @@ async function pickPr(page, pr) {
     if (await page.locator('.rvk .rvkl').isVisible()) {
       throw new Error('the phone picker shows both the select and the list');
     }
-    await select.selectOption(pr);
+    // The select's values are option indices; a PR's option carries its id.
+    await select.selectOption(await select.locator(`option[data-pr="${pr}"]`).getAttribute('value'));
   } else {
     await page.locator(`.rvk .rvki[data-pr="${pr}"]`).click();
   }
-  await page.waitForFunction(id => new URLSearchParams(location.hash.split('?')[1] ?? '').get('pr') === id, pr, { timeout: 5000 }); // eslint-disable-line no-undef -- runs in the browser
+  await page.waitForFunction(id => new URLSearchParams(location.hash.split('?')[1] ?? '').get('subject') === id, pr, { timeout: 5000 }); // eslint-disable-line no-undef -- runs in the browser
 }
 
 /** PR 2 is compared with PR 1's head: its frame lists its own slice's files, not PR 1's. */
