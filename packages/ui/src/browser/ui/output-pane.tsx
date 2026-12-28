@@ -1,6 +1,7 @@
 import { Fragment } from 'preact';
 import type { ComponentChildren } from 'preact';
-import { useEffect, useState } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
+import type { OutputLineComment } from '../../contract/ui-api-contract';
 import { formatUsd } from '../presentation/node-presentation';
 import { inlineSpans, outputFacts, provenanceSections } from '../presentation/output-presentation';
 import type { JsonNode, MarkdownRow, OutputPlan, ProvenanceSection, SliceCard } from '../presentation/output-presentation';
@@ -8,6 +9,7 @@ import { plural, prName, stepOutputName } from '../presentation/review-presentat
 import { outputView, router } from '../services';
 import { selectedOutput, shownToUrl, stepNodes } from '../state/review-reducer';
 import type { ReviewShown, ReviewState } from '../state/review-state';
+import { canComment, commentsByLine, takesOutputComments } from '../state/output-view-reducer';
 import type { OutputViewState } from '../state/output-view-state';
 import { Empty, Skeleton } from './glyph';
 
@@ -18,7 +20,8 @@ function reviewHref(runId: string, shown: ReviewShown): string {
 
 /**
  * The step output shown in the review: its header (Viewed toggle, ask buddy), and two tabs, the
- * output rendered by type and How it was made.
+ * output rendered by type (with its line comments on md and summary, and the step's overall
+ * comment) and How it was made.
  */
 export function OutputPane({ state }: { readonly state: ReviewState }) {
   const picked = selectedOutput(state);
@@ -81,11 +84,7 @@ function OutputHead({ state, view }: { readonly state: ReviewState; readonly vie
         >
           {viewed ? '✓ Viewed' : 'Viewed'}
         </button>
-        <button
-          class="sec"
-          title="The step's Review Buddy opens here in a later step."
-          onClick={() => router.navigate({ screen: 'review', runId: state.runId, ...shownToUrl({ kind: 'step', path: node.path, ...output !== undefined ? { output: output.name } : {} }) })}
-        >
+        <button class="sec" title="Ask the step's Review Buddy about this output." disabled={view === null} onClick={() => outputView.ask()}>
           ask buddy
         </button>
       </div>
@@ -95,7 +94,12 @@ function OutputHead({ state, view }: { readonly state: ReviewState; readonly vie
         {run !== '' && <> · {run}</>}
         {provenance?.reusedFrom !== undefined && <> · reused from {provenance.reusedFrom}</>}
       </div>
-      {view?.error !== null && view?.error !== undefined && <div class="ovx">{view.error}</div>}
+      {view?.error !== null && view?.error !== undefined && (
+        <div class="ovx" role="alert">
+          <span>{view.error}</span>
+          <button class="ovxx" aria-label="Dismiss" onClick={() => outputView.dismiss()}>×</button>
+        </div>
+      )}
     </div>
   );
 }
@@ -114,16 +118,18 @@ function OutputTab({ view }: { readonly view: OutputViewState }) {
         </div>
       );
     case 'ready':
-      return view.plan === null ? null : <PlanView plan={view.plan} />;
-    default:
+      return view.plan === null ? null : <><PlanView plan={view.plan} view={view} /><OverallComment view={view} /></>;
+    case 'didnt-run':
       return <Empty title={view.words?.title ?? ''}>{view.words?.text}</Empty>;
+    default:
+      return <><Empty title={view.words?.title ?? ''}>{view.words?.text}</Empty><OverallComment view={view} /></>;
   }
 }
 
-function PlanView({ plan }: { readonly plan: OutputPlan }) {
+function PlanView({ plan, view }: { readonly plan: OutputPlan; readonly view: OutputViewState }) {
   switch (plan.kind) {
     case 'markdown':
-      return <MarkdownView plan={plan} />;
+      return <MarkdownView plan={plan} view={view} />;
     case 'slices':
       return <SlicesView cards={plan.cards} tree={plan.tree} />;
     case 'json':
@@ -140,13 +146,159 @@ function PlanView({ plan }: { readonly plan: OutputPlan }) {
   }
 }
 
-/** One gutter row: the source line number (the comment anchor) and its content. */
-function Line({ line, kind, children }: { readonly line: number; readonly kind?: string; readonly children: ComponentChildren }) {
+/** What a gutter row needs to take comments: the output view, and its comments by line. */
+interface Comments {
+  readonly view: OutputViewState;
+  readonly byLine: ReadonlyMap<number, readonly OutputLineComment[]>;
+}
+
+/**
+ * One gutter row: the source line number (the comment anchor) and its content; where the output
+ * takes comments, the number opens a composer, and the line's comments follow it.
+ */
+function Line({ line, kind, comments, children }: { readonly line: number; readonly kind?: string; readonly comments?: Comments | undefined; readonly children: ComponentChildren }) {
+  const commentable = comments !== undefined && canComment(comments.view, line);
+  const thread = comments?.byLine.get(line) ?? [];
+  const composing = comments?.view.commentLine === line;
   return (
     <>
-      <span class="ovno" id={`L${line}`} data-line={line}>{line}</span>
-      <div class={`ovc${kind !== undefined ? ` k-${kind}` : ''}`}>{children}</div>
+      {commentable
+        ? <button class="ovno ovnc" id={`L${line}`} data-line={line} title={`Comment on line ${line}`} aria-label={`Comment on line ${line}`} onClick={() => outputView.startComment(line)}>{line}</button>
+        : <span class="ovno" id={`L${line}`} data-line={line}>{line}</span>}
+      <div class={`ovc${kind !== undefined ? ` k-${kind}` : ''}${thread.length > 0 || composing ? ' cm' : ''}`}>{children}</div>
+      {(thread.length > 0 || composing) && (
+        <div class="ovcm" data-comments={line}>
+          {thread.map(comment => <LineComment key={comment.id} comment={comment} />)}
+          {composing && <Composer line={line} />}
+        </div>
+      )}
     </>
+  );
+}
+
+/** Ctrl/Cmd+Enter saves, Escape cancels: the keys of every comment field here. */
+function keys(save: () => void, cancel: () => void) {
+  return (event: KeyboardEvent): void => {
+    if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
+      event.preventDefault();
+      save();
+    } else if (event.key === 'Escape') {
+      event.preventDefault();
+      cancel();
+    }
+  };
+}
+
+/** A new comment on a line; it stays open with its text when the save fails. */
+function Composer({ line }: { readonly line: number }) {
+  const [text, setText] = useState('');
+  const [saving, setSaving] = useState(false);
+  const field = useRef<HTMLTextAreaElement>(null);
+  useEffect(() => field.current?.focus(), []);
+  const save = (): void => {
+    if (saving || text.trim() === '') {
+      return;
+    }
+    setSaving(true);
+    void outputView.saveComment(text).finally(() => setSaving(false));
+  };
+  return (
+    <div class="ovcf">
+      <textarea
+        ref={field}
+        rows={2}
+        placeholder={`Comment on line ${line}`}
+        aria-label={`Comment on line ${line}`}
+        value={text}
+        onInput={event => setText(event.currentTarget.value)}
+        onKeyDown={keys(save, () => outputView.cancelComment())}
+      />
+      <div class="ovca">
+        <button class="pri" disabled={saving || text.trim() === ''} onClick={save}>{saving ? 'Saving…' : 'Comment'}</button>
+        <button class="sec" onClick={() => outputView.cancelComment()}>Cancel</button>
+      </div>
+    </div>
+  );
+}
+
+/** One saved line comment: its text, and edit, remove and ask buddy. */
+function LineComment({ comment }: { readonly comment: OutputLineComment }) {
+  const [editing, setEditing] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const run = (write: () => Promise<boolean>, after?: () => void): void => {
+    setBusy(true);
+    void write().then(ok => {
+      if (ok) {
+        after?.();
+      }
+    }).finally(() => setBusy(false));
+  };
+  if (editing !== null) {
+    const save = (): void => {
+      if (editing.trim() === comment.text) {
+        setEditing(null);
+        return;
+      }
+      run(() => outputView.editComment(comment.id, editing), () => setEditing(null));
+    };
+    return (
+      <div class="ovcf" data-comment={comment.id}>
+        <textarea rows={2} aria-label="Edit comment" value={editing} onInput={event => setEditing(event.currentTarget.value)} onKeyDown={keys(save, () => setEditing(null))} />
+        <div class="ovca">
+          <button class="pri" disabled={busy || editing.trim() === ''} onClick={save}>Save</button>
+          <button class="sec" onClick={() => setEditing(null)}>Cancel</button>
+        </div>
+      </div>
+    );
+  }
+  return (
+    <div class="ovcmi" data-comment={comment.id}>
+      <div class="ovct">{comment.text}</div>
+      <div class="ovca">
+        <button class="lnk" disabled={busy} onClick={() => setEditing(comment.text)}>edit</button>
+        <button class="lnk" disabled={busy} onClick={() => run(() => outputView.removeComment(comment.id))}>remove</button>
+        <button class="lnk" onClick={() => outputView.ask(comment.line, comment.id)}>ask buddy</button>
+      </div>
+    </div>
+  );
+}
+
+/** The step's one overall comment, below the output; saved on Save, Ctrl/Cmd+Enter or leaving the field. */
+function OverallComment({ view }: { readonly view: OutputViewState }) {
+  const [text, setText] = useState(view.overall);
+  const [saving, setSaving] = useState(false);
+  // A save here, or one relayed from another tab, replaces what the field holds.
+  useEffect(() => setText(view.overall), [view.overall, view.path]);
+  if (!view.reviewLoaded) {
+    return null;
+  }
+  const dirty = text.trim() !== view.overall;
+  const save = (): void => {
+    if (!dirty || saving) {
+      return;
+    }
+    setSaving(true);
+    void outputView.setOverall(text).finally(() => setSaving(false));
+  };
+  return (
+    <section class="ovov" aria-label="Overall comment">
+      <h3>Overall comment <span class="nt">on the step, not one line</span></h3>
+      <textarea
+        rows={3}
+        placeholder="What do you think of this step's outputs as a whole?"
+        aria-label="Overall comment on the step"
+        value={text}
+        onInput={event => setText(event.currentTarget.value)}
+        onBlur={save}
+        onKeyDown={keys(save, () => setText(view.overall))}
+      />
+      {dirty && (
+        <div class="ovca">
+          <button class="pri" disabled={saving} onClick={save}>{saving ? 'Saving…' : 'Save'}</button>
+          <button class="sec" onClick={() => setText(view.overall)}>Discard</button>
+        </div>
+      )}
+    </section>
   );
 }
 
@@ -169,7 +321,8 @@ function Inline({ text }: { readonly text: string }) {
   );
 }
 
-function MarkdownView({ plan }: { readonly plan: Extract<OutputPlan, { kind: 'markdown' }> }) {
+function MarkdownView({ plan, view }: { readonly plan: Extract<OutputPlan, { kind: 'markdown' }>; readonly view: OutputViewState }) {
+  const comments = takesOutputComments(view) ? { view, byLine: commentsByLine(view) } : undefined;
   const jump = (line: number): void => {
     document.getElementById(`L${line}`)?.scrollIntoView({ block: 'start', behavior: 'smooth' });
   };
@@ -181,7 +334,7 @@ function MarkdownView({ plan }: { readonly plan: Extract<OutputPlan, { kind: 'ma
         </nav>
       )}
       <div class="ovl ovmd">
-        {plan.rows.map(row => <Line key={row.line} line={row.line} kind={row.kind}><MarkdownRowView row={row} /></Line>)}
+        {plan.rows.map(row => <Line key={row.line} line={row.line} kind={row.kind} comments={comments}><MarkdownRowView row={row} /></Line>)}
       </div>
     </>
   );
