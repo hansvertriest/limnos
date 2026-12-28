@@ -16,6 +16,11 @@ describe('applyUnifiedDiff', () => {
     expect(applyUnifiedDiff('', diff, 'context/new.md')).toBe('Rule.\nAnother.\n');
   });
 
+  it('refuses a new-file diff on a text that is already there, instead of prepending to it', () => {
+    const diff = '--- /dev/null\n+++ b/context/new.md\n@@ -0,0 +1,1 @@\n+Rule.\n';
+    expect(() => applyUnifiedDiff('Old rule.\n', diff, 'context/new.md')).toThrow(/already exists/);
+  });
+
   it('refuses a stale diff, another file\'s diff, and one without hunks', () => {
     expect(() => applyUnifiedDiff(TEXT, '@@ -2,1 +2,1 @@\n-deux\n+2\n', 'x')).toThrow(DiffRejected);
     expect(() => applyUnifiedDiff(TEXT, '--- a/y\n+++ b/y\n@@ -1 +1 @@\n-one\n+1\n', 'x')).toThrow(/not of x/);

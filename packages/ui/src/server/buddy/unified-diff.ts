@@ -16,11 +16,14 @@ const HUNK_HEADER = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/;
  * Applies a unified diff of one file to its text. Hunks are found by their context and removed
  * lines, at the line their header names or the nearest place after the previous hunk, so a diff
  * made against an earlier version still applies when lines moved, and is refused when the lines it
- * changes are no longer there. `--- /dev/null` (or a hunk from line 0) makes a new file from ''.
- * Throws {@link DiffRejected}.
+ * changes are no longer there. `--- /dev/null` makes a new file from '', and is refused on a text that
+ * isn't empty: it would prepend to a file that already exists. Throws {@link DiffRejected}.
  */
 export function applyUnifiedDiff(text: string, diff: string, target: string): string {
   const hunks = parseDiff(diff, target);
+  if (createsFile(diff) && text !== '') {
+    throw new DiffRejected(`the diff makes ${target} as a new file (\`--- /dev/null\`), but ${target} already exists`);
+  }
   const endsWithNewline = text === '' || text.endsWith('\n');
   const lines = text === '' ? [] : text.replace(/\n$/, '').split('\n').map(line => line.replace(/\r$/, ''));
   const out: string[] = [];
