@@ -39,6 +39,22 @@ describe('pauseTarget.check', () => {
     expect(pauseTarget.check('plan', pipeline, { to: 'build' }).ok).toBe(true);
   });
 
+  it('treats the last step as `to` when none is given: refused, and so is the last slice of a final stack once its list is known', () => {
+    expect(error(pauseTarget.check('review', pipeline))).toBe('pauseAfter invalid-value');
+    const last = pauseTarget.check('review', pipeline);
+    expect(last.ok ? '' : last.errors[0]?.message).toContain('the last step (`review`)');
+    expect(pauseTarget.check('build', pipeline).ok).toBe(true);
+    const final = { name: 'demo', steps: pipeline.steps.slice(0, 2) } as unknown as Pick<Pipeline, 'name' | 'steps'>;
+    const known = { stack: 'build', list: slices };
+    expect(error(pauseTarget.check('build', final))).toBe('pauseAfter invalid-value');
+    expect(error(pauseTarget.check('build:3', final, { from: { step: 'build' }, slices: known }))).toBe('pauseAfter invalid-value');
+    expect(error(pauseTarget.check('build:ui', final, { from: { step: 'build' }, slices: known }))).toBe('pauseAfter invalid-value');
+    expect(error(pauseTarget.check('build:3', pipeline, { to: 'build', slices: known }))).toBe('pauseAfter invalid-value');
+    expect(pauseTarget.check('build:2', final, { slices: known }).ok).toBe(true);
+    // An unknown list can't say which slice is last: accepted at creation.
+    expect(pauseTarget.check('build:3', final).ok).toBe(true);
+  });
+
   it('accepts a target at or after `from` and refuses one before it', () => {
     const from = { step: 'build', slice: { index: 2, total: 3, id: 'api' } };
     const known = { stack: 'build', list: slices };

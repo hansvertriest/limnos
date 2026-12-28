@@ -171,4 +171,18 @@ describe('limnos run and rerun --pause-after', () => {
     expect(run.out).toContain('pauseAfter');
     expect(await readdir(join(root, 'runs')).catch(() => [])).toEqual([]);
   });
+
+  it('refuses the last step without --to, and a rerun after it, since the run ends there', async () => {
+    const run = await cli('run', 'pipelines/slow.yaml', '--repo', 'a=a', '--repo', 'b=b', '--pause-after', 'check');
+    expect(run.code).toBe(EXIT_FAILED);
+    expect(run.out).toContain('the last step (`check`)');
+    expect(await readdir(join(root, 'runs')).catch(() => [])).toEqual([]);
+
+    const done = await cli('run', 'pipelines/slow.yaml', '--repo', 'a=a', '--repo', 'b=b');
+    expect(done.code).toBe(EXIT_OK);
+    const [id] = await readdir(join(root, 'runs'));
+    const rerun = await cli('rerun', id ?? '', '--from', 'write-b', '--pause-after', 'check', '--dry-run');
+    expect(rerun.code).toBe(EXIT_FAILED);
+    expect(rerun.out).toContain('the last step (`check`)');
+  });
 });

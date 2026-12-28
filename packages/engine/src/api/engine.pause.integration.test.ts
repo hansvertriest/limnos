@@ -456,12 +456,12 @@ describe('pausing after a chosen step', () => {
     expect(byId).toMatchObject({ status: 'paused', pausedBefore: 'build/02-api/implement' });
   });
 
-  it('finishes when the target is the last node', async () => {
+  it('refuses the last step without `to`, as it refuses `to`: the run would end there, not pause', async () => {
     const engine = engineAs();
-    const { run, events } = await follow(handleOf(await launch(engine, 'check')));
-    expect(run.status).toBe('succeeded');
-    expect(pauses(events)).toEqual(['PauseRequested check']);
-    expect(existsSync(join(project, 'runs', run.id, 'pause-request.json'))).toBe(false);
+    const result = await launch(engine, 'check');
+    expect(codes(result)).toEqual(['invalid-value pauseAfter']);
+    expect(result.ok ? '' : result.errors[0]?.message).toContain('the last step (`check`)');
+    expect(await engine.listRuns()).toEqual([]);
   });
 
   it('refuses a target equal to or after `to`, an unknown step and a sub-step, before creating a run', async () => {

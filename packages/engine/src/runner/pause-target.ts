@@ -55,13 +55,19 @@ export class PauseTarget {
       }
       sliceIndex = resolved.value.slice?.index;
     }
-    if (bounds.to !== undefined) {
-      const to = pipeline.steps.findIndex(s => s.id === bounds.to);
+    // Without `to` the run stops after its last step, so that step is the run's end the same way.
+    const last = pipeline.steps.at(-1)?.id;
+    const end = bounds.to ?? last;
+    const named = bounds.to !== undefined ? `\`to\` (\`${bounds.to}\`)` : `the last step (\`${last}\`)`;
+    if (end !== undefined) {
+      const to = pipeline.steps.findIndex(s => s.id === end);
       if (to >= 0 && index > to) {
-        return fail('invalid-value', `\`${text}\` comes after \`to\` (\`${bounds.to}\`): the run stops before it`);
+        return fail('invalid-value', `\`${text}\` comes after ${named}: the run stops before it`);
       }
-      if (index === to && target.slice === undefined) {
-        return fail('invalid-value', `\`${text}\` is \`to\`: the run stops after it, so there is nothing to pause before`);
+      const lastSlice = target.slice !== undefined && sliceIndex !== undefined && sliceIndex === bounds.slices?.list.length;
+      if (index === to && (target.slice === undefined || lastSlice)) {
+        const what = target.slice === undefined ? `is ${named}` : `is the last slice of ${named}`;
+        return fail('invalid-value', `\`${text}\` ${what}: the run stops after it, so there is nothing to pause before`);
       }
     }
     const from = bounds.from;
