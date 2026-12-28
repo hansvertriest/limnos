@@ -2,19 +2,13 @@
 import type { BuddyContext, BuddyEntry, BuddyFrame, BuddyStatus, BuddyView, FixDraft, FixPatch, ReviewFix } from '../../contract/ui-api-contract.js';
 import type { BuddyLogStore, SavedBuddyLog } from './buddy-log-store.js';
 import { FixList, FixRejected, where } from './fix-list.js';
-import type { FixLocator } from './fix-list.js';
+import type { FixStepLocator } from './fix-list.js';
+import type { SubjectName } from './subject-sources.js';
 
 export type BuddyListener = (frame: BuddyFrame) => void;
 
-/** The PR a buddy reviews, as it is named now: its id, repo and title (they change when the repo's first slice branch appears). */
-export interface BuddyPrName {
-  readonly id: string;
-  readonly repo: string;
-  readonly title: string;
-}
-
 /**
- * One PR's buddy: its conversation, fix list and live state, and who listens (Observer). Every
+ * One review subject's buddy (a PR's or a step's): its conversation, fix list and live state, and who listens (Observer). Every
  * change is saved and sent to the listeners as a frame; the reply streaming in is a draft entry
  * until a tool call or the end of the turn closes it.
  */
@@ -38,26 +32,26 @@ export class BuddySession {
   /** The running turn's abort, while one runs. */
   public turn: AbortController | undefined;
 
-  /** `key`: the PR's stable key, what its log is stored under; `name`: how the PR is named now. */
+  /** `key`: the subject key, what its log is stored under; `name`: how its source names the subject now. */
   constructor(
     public readonly runId: string,
     public readonly key: string,
-    private name: BuddyPrName,
+    private name: SubjectName,
     saved: SavedBuddyLog,
     private readonly store: BuddyLogStore,
     private readonly clock: () => Date,
   ) {
     this.entries = [...saved.conversation.entries];
     this.sessionId = saved.conversation.sessionId;
-    this.list = new FixList({ pr: name.id, repo: name.repo }, saved.fixes.fixes, Math.max(saved.fixes.nextFix, 1));
+    this.list = new FixList({ pr: name.pr, repo: name.repo }, saved.fixes.fixes, Math.max(saved.fixes.nextFix, 1));
     this.doneAt = saved.fixes.done ? saved.fixes.doneAt ?? '' : undefined;
     this.nextEntry = nextNumber(this.entries.filter(e => e.kind !== 'proposal').map(e => e.id), 'e');
     this.nextProposal = nextNumber(this.entries.filter(e => e.kind === 'proposal').map(e => e.id), 'p');
   }
 
-  /** The PR's id now. */
+  /** The PR's id now ('' for a step). */
   public get pr(): string {
-    return this.name.id;
+    return this.name.pr;
   }
 
   public get repo(): string {
@@ -69,12 +63,12 @@ export class BuddySession {
   }
 
   /** Follows the PR's name: a repo's first PR is `<repo>` until its slice branch exists, then `<repo>:<n>`. Its fixes are stamped with the new id. */
-  public rename(name: BuddyPrName): void {
-    if (name.id === this.name.id && name.repo === this.name.repo && name.title === this.name.title) {
+  public rename(name: SubjectName): void {
+    if (name.pr === this.name.pr && name.repo === this.name.repo && name.title === this.name.title) {
       return;
     }
     this.name = name;
-    this.list = new FixList({ pr: name.id, repo: name.repo }, this.list.fixes, this.list.next);
+    this.list = new FixList({ pr: name.pr, repo: name.repo }, this.list.fixes, this.list.next);
     this.saveFixes();
   }
 
@@ -102,9 +96,8 @@ export class BuddySession {
     const draft = this.draft;
     return {
       runId: this.runId,
-      // Sessions are PR subjects until subject-sources lands; then the source names the subject.
-      subject: { kind: 'pr', pr: this.key, id: this.name.id },
-      pr: this.name.id,
+      subject: this.name.subject,
+      pr: this.name.pr,
       repo: this.name.repo,
       title: this.name.title,
       status: this.statusValue,
@@ -116,7 +109,7 @@ export class BuddySession {
     };
   }
 
-  /** How many dyffle comments the user has on this PR now; listeners hear when it changed. */
+  /** How many line comments the user has on this subject now; listeners hear when it changed. */
   public setComments(count: number): void {
     if (count !== this.commentCount) {
       this.commentCount = count;
@@ -206,7 +199,7 @@ export class BuddySession {
   }
 
   /** Logs a pending proposal as a fix; a logged one answers the fix it became. `by`: the user's Log fix button, or the agent after the user agreed in words. */
-  public logProposal(id: string, locator: FixLocator, by: 'user' | 'buddy'): ReviewFix {
+  public logProposal(id: string, locator: FixStepLocator, by: 'user' | 'buddy'): ReviewFix {
     const proposal = this.proposal(id);
     if (proposal === undefined) {
       throw new FixRejected(`no proposal ${id}`);
@@ -241,14 +234,14 @@ export class BuddySession {
   }
 
   /** A fix the agent logs without a card, after the user agreed in words. */
-  public logDraft(draft: FixDraft, locator: FixLocator): ReviewFix {
+  public logDraft(draft: FixDraft, locator: FixStepLocator): ReviewFix {
     this.closeDraft();
     const fix = this.addFix(draft, locator);
     this.push({ kind: 'note', id: this.entryId(), at: this.now(), text: `Logged fix #${this.list.numberOf(fix.id)}: ${where(fix)}` });
     return fix;
   }
 
-  public updateFix(id: string, patch: FixPatch, locator: FixLocator): ReviewFix {
+  public updateFix(id: string, patch: FixPatch, locator: FixStepLocator): ReviewFix {
     const { list, fix } = this.list.update(id, patch, locator, this.now());
     this.list = list;
     this.notes.push(`The user edited fix #${list.numberOf(id)}; it now reads: [${fix.priority}] ${where(fix)}: ${fix.problem} → ${fix.fix}`);
@@ -300,7 +293,7 @@ export class BuddySession {
     return this.saving;
   }
 
-  private addFix(draft: FixDraft, locator: FixLocator): ReviewFix {
+  private addFix(draft: FixDraft, locator: FixStepLocator): ReviewFix {
     const { list, fix } = this.list.add(draft, locator, this.now());
     this.list = list;
     this.fixesChanged();
@@ -314,7 +307,7 @@ export class BuddySession {
 
   private saveFixes(): void {
     const fixes = { fixes: this.list.fixes, done: this.done, ...this.doneAt !== undefined ? { doneAt: this.doneAt } : {}, nextFix: this.list.next };
-    const owner = { pr: this.name.id, repo: this.name.repo, title: this.name.title };
+    const owner = { pr: this.name.pr, repo: this.name.repo, title: this.name.title };
     void this.enqueue(() => this.store.saveFixes(this.runId, this.key, fixes, owner));
   }
 

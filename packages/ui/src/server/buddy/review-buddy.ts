@@ -3,65 +3,26 @@
  * @responsibility Run the Review Buddy of one PR (run + PR id): its conversation and agreed fix list, one agent turn at a time, with every change streamed to whoever listens.
  * @hides A Facade over buddy sessions, the agent, the read-only code checkouts, the run's pipeline and the log store. Hides loading a session once and keeping it, the greeting turn, building each prompt (the PR digest and the run's pipeline digest on a session's first turn, then what the message is about (a dyffle comment it names), the user's dyffle comments whenever they changed, the fix list and what the user decided in the UI since the last turn), the fix tools (propose, log, finish, show a file's diff, a step's transcript) and their rules, what the agent may read besides the checkout (the run's pipeline snapshot, inputs and outputs), finishing a review the same way from the button and from the agent, the read-only checkout of the PR head (at a stable path, so a session resumes after a restart), keeping each PR's session and log under its stable key while following its id (a repo's first PR is `<repo>` until its slice branch exists, then `<repo>:<n>`), one turn at a time per PR, stopping a turn, saving after every change, and the buddy's wording (BuddyPrompts).
  * @interface view, start, send, stop, decide, finish, updateFix, removeFix, fixesMarkdown, runFixes (every started subject's list of a run: a section per step in run order, then per PR), subscribe (run id, PR id, …) → buddy view | a result, or undefined for an unknown run or PR; commentsSaved(run, key) after dyffle's page saved the PR's comments; idle(run, pr) waits for the running turn; close().
- * @dependsOn ui-api-contract, buddy-agent, buddy-log-store, review-fix-list, buddy-pipeline-context
+ * @dependsOn ui-api-contract, buddy-agent, buddy-log-store, review-fix-list, buddy-pipeline-context, subject-sources
  * @rejected The buddy offering or starting a rerun: a rerun costs money and is the user's call in the UI, after the review.
  * @invariant Only agreed fixes are in the list: a proposal becomes a fix by the user's Log fix, or by log_fix after the user agreed in words.
  */
-import { stepPathCodec } from '@limnos/engine';
 import { subjectKey } from '../../contract/ui-api-contract.js';
-import type { BuddyContext, BuddyView, FixDraft, FixPatch, FixesMarkdown, PipelineChange, PrReview, ReviewFix, RunFixes, RunFixesStep, SuggestedPipeline } from '../../contract/ui-api-contract.js';
+import type { BuddyContext, BuddyView, FixDraft, FixPatch, FixesMarkdown, ReviewFix, RunFixes, RunFixesStep, SubjectRef, SuggestedPipeline } from '../../contract/ui-api-contract.js';
 import type { BuddyAgent, BuddyToolset } from './buddy-agent.js';
 import type { BuddyLogStore } from './buddy-log-store.js';
-import { BUDDY_SYSTEM_PROMPT, BuddyPrompts, PrDigest } from './buddy-prompts.js';
+import { BuddyPrompts } from './buddy-prompts.js';
+import type { SubjectDigest } from './buddy-prompts.js';
 import { BuddySession } from './buddy-session.js';
-import type { BuddyListener, BuddyPrName } from './buddy-session.js';
+import type { BuddyListener } from './buddy-session.js';
 import type { CodeCheckouts } from './code-checkouts.js';
-import { FixListMarkdown, FixLocator, FixRejected } from './fix-list.js';
+import { FixListMarkdown, FixRejected } from './fix-list.js';
+import type { FixStepLocator } from './fix-list.js';
 import type { RunPipeline } from './run-pipeline.js';
+import { SubjectSources } from './subject-sources.js';
+import type { BuddyPrSource, SubjectSource } from './subject-sources.js';
 
-/** One PR as the buddy needs it: how it is named now, its stable key and its repo's source folder. */
-export interface BuddyPr extends BuddyPrName {
-  /** What its log is stored under: stable for the whole run, while its id may change once. */
-  readonly key: string;
-  readonly repoDir: string;
-}
-
-/** Where a PR's review data and source repo come from (the review service and the engine). */
-export interface BuddyPrSource {
-  review(runId: string, pr: string): Promise<PrReview | undefined>;
-  /** A PR by its id (or its key); undefined for an unknown run or PR. */
-  pr(runId: string, id: string): Promise<BuddyPr | undefined>;
-  /** The PR ids of a run, in its order; undefined for an unknown run. */
-  prs(runId: string): Promise<readonly string[] | undefined>;
-  /** The user's dyffle comments on a PR (by its key): as text for the prompt ('' for none) and how many line comments. */
-  comments(runId: string, key: string): BuddyComments;
-  /** The run's pipeline as it ran (RunPipelines); without it the buddy knows only the PR. */
-  readonly pipelines?: BuddyPipelines;
-  /** Checks and applies pipeline fixes (SuggestedPipelines); without it (or the pipeline) a pipeline fix is refused. */
-  readonly pipelineFixes?: BuddyPipelineFixes;
-}
-
-/** What the buddy does with pipeline fixes: check one, build the run's suggested pipeline, save one into the project. */
-export interface BuddyPipelineFixes {
-  /** Throws FixRejected with the reason when the change doesn't apply to the snapshot or breaks the pipeline. */
-  check(run: RunPipeline, change: PipelineChange): Promise<void>;
-  build(run: RunPipeline, fixes: readonly ReviewFix[]): Promise<SuggestedPipeline>;
-  /** The project file written, relative to the project root; throws FixRejected. */
-  saveToProject(run: RunPipeline, change: PipelineChange): Promise<string>;
-}
-
-/** Where the buddy reads its run's pipeline: the digest's facts, what it may read, a step's transcript. */
-export interface BuddyPipelines {
-  load(runId: string): Promise<RunPipeline | undefined>;
-  readRoots(run: RunPipeline): string[];
-  transcript(runId: string, step: string): Promise<string>;
-}
-
-/** A PR's dyffle comments as the buddy reads them. */
-export interface BuddyComments {
-  readonly text: string;
-  readonly count: number;
-}
+export type { BuddyComments, BuddyPipelineFixes, BuddyPipelines, BuddyPr, BuddyPrSource } from './subject-sources.js';
 
 export type SendResult =
   | { readonly kind: 'accepted'; readonly view: BuddyView }
@@ -81,37 +42,43 @@ export class ReviewBuddy {
   private readonly running = new Map<string, Promise<void>>();
   private readonly prompts = new BuddyPrompts();
   private readonly markdown = new FixListMarkdown();
+  private readonly subjects: SubjectSources;
   private closed = false;
 
+  /** `source`: the PRs and the run's pipeline; `checkouts`: where a PR's buddy reads its head. */
   constructor(
     private readonly source: BuddyPrSource,
     private readonly agent: BuddyAgent,
     private readonly store: BuddyLogStore,
-    private readonly checkouts: CodeCheckouts,
+    checkouts: CodeCheckouts,
     private readonly clock: () => Date = () => new Date(),
-  ) {}
-
-  public async view(runId: string, repo: string): Promise<BuddyView | undefined> {
-    return (await this.session(runId, repo))?.view();
+  ) {
+    this.subjects = new SubjectSources({ pr: source, checkouts });
   }
 
-  /** Greets with a summary of the PR, once: a no-op when the conversation has started or a turn runs. */
-  public async start(runId: string, repo: string): Promise<BuddyView | undefined> {
-    const session = await this.session(runId, repo);
-    if (session === undefined) {
+  public async view(runId: string, subject: string): Promise<BuddyView | undefined> {
+    return (await this.session(runId, subject))?.view();
+  }
+
+  /** Greets with a summary of the subject, once: a no-op when the conversation has started or a turn runs. */
+  public async start(runId: string, subject: string): Promise<BuddyView | undefined> {
+    const opened = await this.open(runId, subject);
+    if (opened === undefined) {
       return undefined;
     }
+    const { session, source } = opened;
     if (!session.hasStarted && !session.busy) {
-      this.begin(session, { kind: 'greeting' });
+      this.begin(session, source, { kind: 'greeting' });
     }
     return session.view();
   }
 
-  public async send(runId: string, repo: string, text: string, context: BuddyContext | undefined, voice = false): Promise<SendResult | undefined> {
-    const session = await this.session(runId, repo);
-    if (session === undefined) {
+  public async send(runId: string, subject: string, text: string, context: BuddyContext | undefined, voice = false): Promise<SendResult | undefined> {
+    const opened = await this.open(runId, subject);
+    if (opened === undefined) {
       return undefined;
     }
+    const { session, source } = opened;
     if (text.trim() === '') {
       return { kind: 'empty' };
     }
@@ -119,14 +86,15 @@ export class ReviewBuddy {
       return { kind: 'busy' };
     }
     const reopened = session.done;
-    session.addUser(text.trim(), context, voice);
-    this.begin(session, { kind: 'message', text, context, reopened });
+    const about = source.checkContext(context);
+    session.addUser(text.trim(), about, voice);
+    this.begin(session, source, { kind: 'message', text, context: about, reopened });
     return { kind: 'accepted', view: session.view() };
   }
 
   /** Stops the running turn, if any. */
-  public async stop(runId: string, repo: string): Promise<BuddyView | undefined> {
-    const session = await this.session(runId, repo);
+  public async stop(runId: string, subject: string): Promise<BuddyView | undefined> {
+    const session = await this.session(runId, subject);
     session?.turn?.abort();
     if (session !== undefined) {
       await this.running.get(sessionKey(runId, session.key));
@@ -135,8 +103,8 @@ export class ReviewBuddy {
   }
 
   /** The user's answer to a fix card. */
-  public async decide(runId: string, repo: string, proposal: string, decision: 'log' | 'decline'): Promise<ChangeResult | undefined> {
-    return this.change(runId, repo, async session => {
+  public async decide(runId: string, subject: string, proposal: string, decision: 'log' | 'decline'): Promise<ChangeResult | undefined> {
+    return this.change(runId, subject, async (session, source) => {
       if (decision === 'log') {
         const draft = session.proposal(proposal)?.draft;
         if (draft !== undefined && session.proposal(proposal)?.state === 'pending') {
@@ -149,7 +117,7 @@ export class ReviewBuddy {
             throw error;
           }
         }
-        session.logProposal(proposal, await this.locator(runId, repo), 'user');
+        session.logProposal(proposal, await this.locator(runId, source), 'user');
       } else {
         session.declineProposal(proposal);
       }
@@ -161,8 +129,8 @@ export class ReviewBuddy {
    * turn is stopped first, pending cards are declined, and the done entry shows the whole fix list.
    * Finishing a review that is already done changes nothing.
    */
-  public async finish(runId: string, repo: string): Promise<ChangeResult | undefined> {
-    const session = await this.session(runId, repo);
+  public async finish(runId: string, subject: string): Promise<ChangeResult | undefined> {
+    const session = await this.session(runId, subject);
     if (session === undefined) {
       return undefined;
     }
@@ -176,19 +144,19 @@ export class ReviewBuddy {
     return { kind: 'ok', view: session.view() };
   }
 
-  public async updateFix(runId: string, repo: string, fix: string, patch: FixPatch): Promise<ChangeResult | undefined> {
-    return this.change(runId, repo, async session => {
+  public async updateFix(runId: string, subject: string, fix: string, patch: FixPatch): Promise<ChangeResult | undefined> {
+    return this.change(runId, subject, async (session, source) => {
       const current = session.fixes.find(f => f.id === fix);
       if (current?.pipeline !== undefined && patch.pipeline !== undefined) {
         await this.checkPipeline(runId, { ...current, pipeline: { ...current.pipeline, ...definedOnly(patch.pipeline) } });
       }
-      session.updateFix(fix, patch, await this.locator(runId, repo));
+      session.updateFix(fix, patch, await this.locator(runId, source));
     });
   }
 
   /** Save to project file: writes a pipeline fix's change into the project's pipeline or context file. */
-  public async saveFixToProject(runId: string, repo: string, fix: string): Promise<{ readonly kind: 'saved'; readonly file: string } | { readonly kind: 'rejected'; readonly message: string } | undefined> {
-    const session = await this.session(runId, repo);
+  public async saveFixToProject(runId: string, subject: string, fix: string): Promise<{ readonly kind: 'saved'; readonly file: string } | { readonly kind: 'rejected'; readonly message: string } | undefined> {
+    const session = await this.session(runId, subject);
     if (session === undefined) {
       return undefined;
     }
@@ -210,16 +178,16 @@ export class ReviewBuddy {
     }
   }
 
-  public async removeFix(runId: string, repo: string, fix: string): Promise<ChangeResult | undefined> {
-    return this.change(runId, repo, session => {
+  public async removeFix(runId: string, subject: string, fix: string): Promise<ChangeResult | undefined> {
+    return this.change(runId, subject, session => {
       session.removeFix(fix);
       return Promise.resolve();
     });
   }
 
   /** The fix list as the markdown a rerun gets (what `fixes.md` holds), with that file's path when there is one. */
-  public async fixesMarkdown(runId: string, repo: string): Promise<FixesMarkdown | undefined> {
-    const session = await this.session(runId, repo);
+  public async fixesMarkdown(runId: string, subject: string): Promise<FixesMarkdown | undefined> {
+    const session = await this.session(runId, subject);
     if (session === undefined) {
       return undefined;
     }
@@ -228,29 +196,28 @@ export class ReviewBuddy {
     return { markdown: this.markdown.render({ runId, title: session.title, fixes: view.fixes, done: view.done }), ...file !== undefined ? { file } : {} };
   }
 
-  /** Every PR's fix list of a run, in one markdown with a section per PR (written to `run-fixes.md`): what Rerun with fixes gets. */
+  /** Every started subject's fix list of a run, in one markdown (written to `run-fixes.md`): a section per step in run order, then per PR. What Rerun with fixes gets. */
   public async runFixes(runId: string): Promise<RunFixes | undefined> {
-    const ids = await this.source.prs(runId);
-    if (ids === undefined) {
+    const listed = await this.subjects.runSubjects(runId, await this.store.subjects(runId));
+    if (listed === undefined) {
       return undefined;
     }
     const prs = [];
-    for (const id of ids) {
-      const session = await this.session(runId, id);
+    for (const subject of listed.prs) {
+      const session = await this.session(runId, subjectKey(subject));
       if (session !== undefined) {
         prs.push({ pr: session.pr, repo: session.repo, title: session.title, fixes: session.fixes, done: session.done, started: session.hasStarted });
       }
     }
-    const steps = await this.stepFixes(runId);
+    const steps = await this.stepFixes(runId, listed.steps);
     const markdown = this.markdown.renderRun({ runId, prs, steps: steps.map(step => ({ title: step.label, fixes: step.fixes, done: step.done })) });
     const file = await this.store.saveRunFixes?.(runId, markdown);
     const suggestedPipeline = await this.suggestedPipeline(runId, [...steps, ...prs].flatMap(list => list.fixes));
     return { runId, markdown, prs, steps, ...file !== undefined ? { file } : {}, ...suggestedPipeline !== undefined ? { suggestedPipeline } : {} };
   }
 
-  /** The fix list of every step whose review started (a conversation or a fix), in run order. */
-  private async stepFixes(runId: string): Promise<RunFixesStep[]> {
-    const paths = (await this.store.subjects(runId)).flatMap(subject => (subject.kind === 'step' ? [subject.path] : []));
+  /** The fix list of every step whose review started (a conversation or a fix), in run order, as saved. */
+  private async stepFixes(runId: string, paths: readonly string[]): Promise<RunFixesStep[]> {
     if (paths.length === 0) {
       return [];
     }
@@ -258,10 +225,12 @@ export class ReviewBuddy {
     const rank = (path: string): number => (order.includes(path) ? order.indexOf(path) : order.length);
     const steps: RunFixesStep[] = [];
     for (const path of [...paths].sort((a, b) => rank(a) - rank(b) || a.localeCompare(b))) {
-      const saved = await this.store.load(runId, subjectKey({ kind: 'step', path }));
+      const key = subjectKey({ kind: 'step', path });
+      await (await this.loaded(runId, key))?.flushed();
+      const saved = await this.store.load(runId, key);
       const started = saved.conversation.entries.length > 0;
       if (started || saved.fixes.fixes.length > 0) {
-        steps.push({ path, label: stepLabel(path), fixes: saved.fixes.fixes, done: saved.fixes.done, started });
+        steps.push({ path, label: this.subjects.stepLabel(path), fixes: saved.fixes.fixes, done: saved.fixes.done, started });
       }
     }
     return steps;
@@ -279,16 +248,21 @@ export class ReviewBuddy {
     return this.source.pipelineFixes.build(run, fixes);
   }
 
-  /** The user saved their dyffle comments of a PR (by its key): a loaded buddy tells its listeners the new count. The next turn reads the text. */
+  /** The user saved their comments of a subject (by its key): a loaded buddy tells its listeners the new count. The next turn reads the text. */
   public async commentsSaved(runId: string, key: string): Promise<void> {
-    const loading = this.sessions.get(sessionKey(runId, key));
-    const session = loading === undefined ? undefined : await loading.catch(() => undefined);
-    session?.setComments(this.source.comments(runId, key).count);
+    const session = await this.loaded(runId, key);
+    if (session === undefined) {
+      return;
+    }
+    const source = await this.sourceOf(runId, key);
+    if (source !== undefined) {
+      session.setComments((await source.comments()).count);
+    }
   }
 
-  /** Follows a PR's buddy; undefined for an unknown run or repo. */
-  public async subscribe(runId: string, repo: string, listener: BuddyListener): Promise<{ readonly view: BuddyView; readonly stop: () => void } | undefined> {
-    const session = await this.session(runId, repo);
+  /** Follows a subject's buddy; undefined for an unknown run or subject. */
+  public async subscribe(runId: string, subject: string, listener: BuddyListener): Promise<{ readonly view: BuddyView; readonly stop: () => void } | undefined> {
+    const session = await this.session(runId, subject);
     if (session === undefined) {
       return undefined;
     }
@@ -296,8 +270,8 @@ export class ReviewBuddy {
   }
 
   /** Waits for the running turn and the saves (tests, shutdown). */
-  public async idle(runId: string, pr: string): Promise<void> {
-    const session = await this.session(runId, pr);
+  public async idle(runId: string, subject: string): Promise<void> {
+    const session = await this.session(runId, subject);
     if (session === undefined) {
       return;
     }
@@ -315,43 +289,60 @@ export class ReviewBuddy {
     for (const pending of this.sessions.values()) {
       await (await pending.catch(() => undefined))?.flushed();
     }
-    await this.checkouts.close();
+    await this.subjects.close();
   }
 
-  /** The session of a PR by its id (or key), loaded once and kept under the PR's key; it takes the PR's name as it is now. */
-  private async session(runId: string, pr: string): Promise<BuddySession | undefined> {
-    const found = await this.source.pr(runId, pr);
-    if (found === undefined) {
+  private async session(runId: string, subject: string): Promise<BuddySession | undefined> {
+    return (await this.open(runId, subject))?.session;
+  }
+
+  /**
+   * The session of a subject (by its key, or a PR by its id), loaded once and kept under its subject
+   * key, with the subject's source as it is now; the session takes the subject's name from it.
+   */
+  private async open(runId: string, subject: string): Promise<{ readonly session: BuddySession; readonly source: SubjectSource } | undefined> {
+    const source = await this.sourceOf(runId, subject);
+    if (source === undefined) {
       return undefined;
     }
-    const name: BuddyPrName = { id: found.id, repo: found.repo, title: found.title };
-    const id = sessionKey(runId, found.key);
+    const id = sessionKey(runId, source.key);
     let loading = this.sessions.get(id);
     if (loading === undefined) {
-      loading = this.store.load(runId, found.key).then(saved => new BuddySession(runId, found.key, name, saved, this.store, this.clock));
+      loading = this.store.load(runId, source.key).then(saved => new BuddySession(runId, source.key, source.name, saved, this.store, this.clock));
       this.sessions.set(id, loading);
       loading.catch(() => this.sessions.delete(id));
     }
     const session = await loading;
-    session.rename(name);
-    session.setComments(this.source.comments(runId, found.key).count);
-    return session;
+    session.rename(source.name);
+    session.setComments((await source.comments()).count);
+    return { session, source };
   }
 
-  private async change(runId: string, repo: string, apply: (session: BuddySession) => Promise<void>): Promise<ChangeResult | undefined> {
-    const session = await this.session(runId, repo);
-    if (session === undefined) {
+  /** A loaded session by its subject key; undefined when none is loaded. */
+  private async loaded(runId: string, key: string): Promise<BuddySession | undefined> {
+    const loading = this.sessions.get(sessionKey(runId, key));
+    return loading === undefined ? undefined : loading.catch(() => undefined);
+  }
+
+  private sourceOf(runId: string, subject: string): Promise<SubjectSource | undefined> {
+    const ref = subjectOf(subject);
+    return ref === undefined ? Promise.resolve(undefined) : this.subjects.sourceFor(runId, ref);
+  }
+
+  private async change(runId: string, subject: string, apply: (session: BuddySession, source: SubjectSource) => Promise<void>): Promise<ChangeResult | undefined> {
+    const opened = await this.open(runId, subject);
+    if (opened === undefined) {
       return undefined;
     }
     try {
-      await apply(session);
+      await apply(opened.session, opened.source);
     } catch (error) {
       if (error instanceof FixRejected) {
         return { kind: 'rejected', message: error.message };
       }
       throw error;
     }
-    return { kind: 'ok', view: session.view() };
+    return { kind: 'ok', view: opened.session.view() };
   }
 
   /** The one way a review is finished, by the button or by the agent's finish_review tool. */
@@ -359,16 +350,16 @@ export class ReviewBuddy {
     session.finish(summary.trim() !== '' ? summary : this.prompts.finishSummary(session.fixes), by);
   }
 
-  private async locator(runId: string, repo: string): Promise<FixLocator> {
-    return new FixLocator(await this.source.review(runId, repo), (await this.pipeline(runId))?.pipeline);
+  private async locator(runId: string, source: SubjectSource): Promise<FixStepLocator> {
+    return source.locator(await this.pipeline(runId));
   }
 
-  private begin(session: BuddySession, turn: Turn): void {
+  private begin(session: BuddySession, source: SubjectSource, turn: Turn): void {
     const abort = new AbortController();
     session.turn = abort;
     session.setStatus('thinking');
     const id = sessionKey(session.runId, session.key);
-    const running = this.runTurn(session, turn, abort).then(async outcome => {
+    const running = this.runTurn(session, source, turn, abort).then(async outcome => {
       await session.saveConversation();
       // Free before the status says so, so a message sent on `idle` is never refused as busy.
       session.turn = undefined;
@@ -379,25 +370,24 @@ export class ReviewBuddy {
   }
 
   /** Runs one turn; answers the status it ends in. Never throws. */
-  private async runTurn(session: BuddySession, turn: Turn, abort: AbortController): Promise<{ readonly status: 'idle' | 'error'; readonly error?: string }> {
+  private async runTurn(session: BuddySession, source: SubjectSource, turn: Turn, abort: AbortController): Promise<{ readonly status: 'idle' | 'error'; readonly error?: string }> {
     const notes = session.takeNotes();
     try {
       if (this.closed) {
         throw new Error('the server is shutting down');
       }
-      const review = await this.source.review(session.runId, session.pr);
-      const pr = await this.source.pr(session.runId, session.pr);
-      if (review === undefined || pr === undefined) {
-        throw new Error(`the review of ${session.title} in run ${session.runId} is gone`);
-      }
-      const cwd = await this.checkouts.at(pr.repoDir, review.summary.headSha);
       const run = this.source.pipelines !== undefined ? await this.pipeline(session.runId) : undefined;
+      const [digest, cwd, readRoots, comments, locator] = await Promise.all([
+        source.digest(run), source.workFolder(), source.readRoots(run), source.comments(), source.locator(run),
+      ]);
+      if (abort.signal.aborted) {
+        // Stopped (or closing) before the agent started: nothing to wait for.
+        return { status: 'idle' };
+      }
       const first = session.sessionId === undefined;
-      const comments = this.source.comments(session.runId, session.key);
       session.setComments(comments.count);
       // The comments go in once, then again only when the user changed them (a fresh session hears them anew).
       const changed = first || comments.text !== (session.sentComments ?? '');
-      const digest = new PrDigest(review, this.prompts);
       const prompt = turn.kind === 'greeting'
         ? this.prompts.greeting(digest, comments.text, run)
         : this.prompts.message({
@@ -405,13 +395,13 @@ export class ReviewBuddy {
           comments: comments.text, commentsChanged: changed, ...run !== undefined ? { run } : {},
         });
       const result = await this.agent.run({
-        systemPrompt: BUDDY_SYSTEM_PROMPT,
+        systemPrompt: source.systemPrompt,
         prompt,
         cwd,
-        ...run !== undefined && this.source.pipelines !== undefined ? { readRoots: this.source.pipelines.readRoots(run) } : {},
+        ...readRoots !== undefined ? { readRoots } : {},
         ...session.sessionId !== undefined ? { sessionId: session.sessionId } : {},
         recap: this.prompts.recap(digest, session.history, run),
-        tools: this.toolset(session, review, run),
+        tools: this.toolset(session, digest, locator),
       }, {
         text: delta => session.appendText(delta),
         toolUse: () => {
@@ -438,8 +428,7 @@ export class ReviewBuddy {
     }
   }
 
-  private toolset(session: BuddySession, review: PrReview, run: RunPipeline | undefined): BuddyToolset {
-    const locator = new FixLocator(review, run?.pipeline);
+  private toolset(session: BuddySession, digest: SubjectDigest, locator: FixStepLocator): BuddyToolset {
     return {
       proposeFix: (draft: FixDraft) => guarded(async () => {
         const clean = session.checkDraft(checkedDraft(draft));
@@ -468,7 +457,7 @@ export class ReviewBuddy {
         this.finishSession(session, summary, 'buddy');
         return Promise.resolve(`The review is finished with ${session.fixes.length} fix(es). The UI shows the fix list under your summary: don't repeat it.`);
       }),
-      showDiff: file => Promise.resolve(this.prompts.diff(review, file)),
+      showDiff: file => Promise.resolve(digest.diff(file)),
       stepTranscript: step => this.source.pipelines?.transcript(session.runId, step) ?? Promise.resolve('The run\'s transcripts are not available.'),
     };
   }
@@ -485,7 +474,7 @@ export class ReviewBuddy {
     await this.source.pipelineFixes.check(run, draft.pipeline);
   }
 
-  /** The run's pipeline, or undefined when it can't be read (the buddy then knows only the PR). */
+  /** The run's pipeline, or undefined when it can't be read (the buddy then knows only the subject). */
   private async pipeline(runId: string): Promise<RunPipeline | undefined> {
     try {
       return await this.source.pipelines?.load(runId);
@@ -519,12 +508,11 @@ function checkedDraft(draft: FixDraft): FixDraft {
   return draft;
 }
 
-/** A step's user form (`build:02/implement`) from its storage path; the path itself when it doesn't parse. */
-function stepLabel(path: string): string {
-  const parsed = stepPathCodec.parseStorage(path);
-  return parsed.ok ? stepPathCodec.format(parsed.value, 'user') : path;
+/** A PR by its id or key (commit 1: PR subjects only). */
+function subjectOf(subject: string): SubjectRef | undefined {
+  return subject === '' ? undefined : { kind: 'pr', pr: subject };
 }
 
-function sessionKey(runId: string, prKey: string): string {
-  return `${runId}\0${prKey}`;
+function sessionKey(runId: string, key: string): string {
+  return `${runId}\0${key}`;
 }
