@@ -460,3 +460,11 @@ font-family:var(--sans);font-size:13px;line-height:1.4;color:var(--tx);backgroun
   #lm .frs{padding:0;align-items:flex-end}
   #lm .frp{max-height:92vh;border-radius:12px 12px 0 0}
 }
+/* A unified diff (pipeline fixes, the suggested pipeline): added in bronze, removed in red. */
+#lm pre.dfb{font-family:var(--mono);font-size:11px;line-height:1.5;margin:4px 0;padding:6px 8px;background:var(--bg);border:1px solid var(--ln);border-radius:4px;white-space:pre-wrap;word-break:break-word;max-height:240px;overflow:auto;color:var(--dm)}
+#lm pre.dfb .dff{color:var(--ft)}
+#lm pre.dfb .dfh{color:var(--tm)}
+#lm pre.dfb .dfa{color:var(--ok);background:color-mix(in srgb,var(--ok) 12%,transparent)}
+#lm pre.dfb .dfd{color:var(--fl);background:color-mix(in srgb,var(--fl) 12%,transparent)}
+#lm .bdkd{font-size:10px;text-transform:uppercase;letter-spacing:.06em;border:1px solid var(--tm);color:var(--tm);border-radius:3px;padding:0 4px}
+#lm .bdcerr{color:var(--fl);font-size:11.5px}

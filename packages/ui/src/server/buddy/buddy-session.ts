@@ -174,6 +174,21 @@ export class BuddySession {
     }
   }
 
+  /** The draft as the list would store it, or FixRejected (incomplete, or a twin of a logged fix). */
+  public checkDraft(draft: FixDraft): FixDraft {
+    return this.list.check(draft);
+  }
+
+  /** Log fix was refused for a pending card (a pipeline fix that doesn't apply or breaks the pipeline): the card shows why, and the agent hears it. */
+  public refuseProposal(id: string, reason: string): void {
+    const proposal = this.proposal(id);
+    if (proposal === undefined) {
+      return;
+    }
+    this.replace({ ...proposal, error: reason });
+    this.notes.push(`The user pressed Log fix on ${id}, but it was refused: ${reason}. Propose a corrected one if it is still worth doing.`);
+  }
+
   /** Shows a fix card; a draft the list would refuse (a twin of a logged fix) never becomes one, so Log fix can't fail. */
   public propose(draft: FixDraft): string {
     this.list.check(draft);
@@ -203,7 +218,8 @@ export class BuddySession {
       throw new FixRejected(`proposal ${id} is already ${proposal.state}`);
     }
     const fix = this.addFix(proposal.draft, locator);
-    this.replace({ ...proposal, state: 'logged', fixId: fix.id });
+    const { error: _error, ...card } = proposal;
+    this.replace({ ...card, state: 'logged', fixId: fix.id });
     if (by === 'user') {
       this.notes.push(`The user pressed Log fix on ${id}: it is fix #${this.list.numberOf(fix.id)}.`);
     }

@@ -3,7 +3,7 @@
  * @responsibility Start and stop the local UI: build one engine, serve the browser bundle and mount the API and event stream on one localhost port.
  * @hides A composition root (Node `http`, no framework). Hides sweeping what an earlier server left (dyffle trees of dead servers, old temp checkouts, runs its killed process left `running`, through the engine's recoverOrphanedRuns) at start, building the engine from the config the CLI hands over, binding to 127.0.0.1 by default or to the opt-in `host` (e.g. 0.0.0.0 for the LAN, which also lets the guard accept the machine's LAN IPv4 addresses, hostname and `<hostname>.local`), port choice and fallback to the next free port, opening the browser, serving the prebuilt static bundle with no CDN, the localhost guard in front of every request (speech routes included) except dyffle's pages, which the review viewer guards with its token and the Host check, building the speech adapters from the speech settings it is given, and shutdown: close() cancels the runs this server owns through live-run-registry, waits for them to end, stops the Review Buddy's turns (its checkouts under `.limnos/review-checkouts` stay, for resume), stops the dyffle worker and removes this server's dyffle trees, then closes the streams and the server.
  * @interface startUiServer({ config, host?, port?, open?, staticDir?, pollMs?, heartbeatMs?, speech? }) → { url, port, lanUrls?, close() }. Called by the CLI's `ui` command.
- * @dependsOn engine-api, ui-http-api, run-event-stream, live-run-registry, pr-review, review-viewer, review-comments, review-buddy, buddy-pipeline-context, buddy-agent, buddy-log-store, buddy-event-stream, event-mux, speech-adapters, speech-http-api, speech-settings
+ * @dependsOn engine-api, ui-http-api, run-event-stream, live-run-registry, pr-review, review-viewer, review-comments, review-buddy, buddy-pipeline-context, suggested-pipeline, buddy-agent, buddy-log-store, buddy-event-stream, event-mux, speech-adapters, speech-http-api, speech-settings
  * @rejected A dev server (Vite) or Express in production: a second toolchain and dependency tree for a single-user localhost tool that serves one bundle and a dozen routes.
  */
 import { spawn } from 'node:child_process';
@@ -21,6 +21,7 @@ import { FileBuddyLogStore, REVIEWS_DIR } from './buddy/buddy-log-store.js';
 import { HeadCheckouts, REVIEW_CHECKOUTS_DIR } from './buddy/code-checkouts.js';
 import { ReviewBuddy } from './buddy/review-buddy.js';
 import { RunPipelines } from './buddy/run-pipeline.js';
+import { SuggestedPipelines } from './buddy/suggested-pipeline.js';
 import { LiveRunRegistry } from './live-run-registry.js';
 import { EventMux } from './event-mux.js';
 import { RunEventStream } from './run-event-stream.js';
@@ -105,6 +106,7 @@ export async function startUiServer(options: UiServerOptions): Promise<UiServer>
       prs: async runId => (await reviews.prs(runId))?.map(pr => pr.id),
       comments: (runId, key) => ({ text: comments.promptText(runId, key), count: comments.comments(runId, key).comments.length }),
       pipelines: new RunPipelines(engine),
+      pipelineFixes: new SuggestedPipelines(engine, options.config.projectRoot),
     },
     options.buddyAgent ?? new SdkBuddyAgent(),
     new FileBuddyLogStore(join(options.config.projectRoot, REVIEWS_DIR)),

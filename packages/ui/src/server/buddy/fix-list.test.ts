@@ -119,3 +119,37 @@ describe('FixListMarkdown', () => {
     expect(markdown).toContain('#### 1. `a.ts`');
   });
 });
+
+describe('pipeline fixes', () => {
+  const change = { target: 'context/implement.md', step: 'build', diff: '--- a/context/implement.md\n+++ b/context/implement.md\n@@ -1 +1,2 @@\n Implement.\n+Add tests.' };
+  const draft = { kind: 'pipeline' as const, pipeline: change, file: 'ignored.ts', problem: 'No tests were asked for', fix: 'Ask for tests', priority: 'must' as const };
+
+  it('keeps the change, drops a location and ties no node', () => {
+    const { fix } = new FixList(OWNER, []).add(draft, locator, AT);
+    expect(fix).toMatchObject({ kind: 'pipeline', pipeline: { ...change, diff: `${change.diff}\n` }, steps: [] });
+    expect(fix.file).toBeUndefined();
+  });
+
+  it('refuses one without a target, step or diff, or with a target outside the folder', () => {
+    const list = new FixList(OWNER, []);
+    expect(() => list.add({ ...draft, pipeline: { ...change, diff: ' ' } }, locator, AT)).toThrow(/needs its target file/);
+    expect(() => list.add({ ...draft, pipeline: { ...change, target: '../x.md' } }, locator, AT)).toThrow(/inside the pipeline folder/);
+  });
+
+  it('edits its change; a code fix has none to edit', () => {
+    const { list, fix } = new FixList(OWNER, []).add(draft, locator, AT);
+    expect(list.update(fix.id, { pipeline: { step: 'plan' } }, locator, AT).fix.pipeline).toMatchObject({ step: 'plan', target: change.target });
+    const code = list.add({ problem: 'p', fix: 'f', priority: 'nice' }, locator, AT);
+    expect(() => code.list.update(code.fix.id, { pipeline: { step: 'plan' } }, locator, AT)).toThrow(/code fix/);
+  });
+
+  it('renders them in their own section of fixes.md, apart from the code fixes', () => {
+    const one = new FixList(OWNER, []).add({ problem: 'Code', fix: 'Fix code', priority: 'must' }, locator, AT).list;
+    const both = one.add(draft, locator, AT).list;
+    const markdown = new FixListMarkdown().render({ runId: 'r1', title: 'backend', fixes: both.fixes, done: true });
+    expect(markdown).toContain('## Pipeline fixes');
+    expect(markdown).toContain('### 2. `context/implement.md` · step `build` (must)');
+    expect(markdown.indexOf('## Must fix')).toBeLessThan(markdown.indexOf('## Pipeline fixes'));
+    expect(markdown.split('## Pipeline fixes')[0]).not.toContain('No tests were asked for');
+  });
+});

@@ -65,7 +65,7 @@ export interface SdkBuddyAgentOptions {
 
 const CLIENT_APP = 'limnos-ui/0.0.0';
 const SERVER = 'review';
-const FIX_TOOLS = ['propose_fix', 'log_fix', 'finish_review', 'show_diff', 'step_transcript'];
+const FIX_TOOLS = ['propose_fix', 'propose_pipeline_fix', 'log_fix', 'finish_review', 'show_diff', 'step_transcript'];
 
 const draftShape = {
   file: z.string().optional().describe('Path of the file in the repo, as in the PR'),
@@ -74,6 +74,15 @@ const draftShape = {
   problem: z.string().describe('What is wrong, in one or two sentences'),
   fix: z.string().describe('What to change, concrete enough for an agent to act on'),
   priority: z.enum(['must', 'nice']).describe('must: fix before merging; nice: worth doing'),
+};
+
+const pipelineShape = {
+  target: z.string().describe('The file to change: `pipeline.yaml`, or a file it references as written in it (`context/implement.md`)'),
+  step: z.string().describe('The step it concerns, by id (a stack\'s sub-step by its own id)'),
+  diff: z.string().describe('A unified diff of target against the run\'s snapshot copy: `--- a/<target>`, `+++ b/<target>`, then `@@ -l,n +l,n @@` hunks with three lines of context'),
+  problem: z.string().describe('What in the pipeline let this happen, in one or two sentences'),
+  fix: z.string().describe('The change in one line (the diff says it exactly)'),
+  priority: z.enum(['must', 'nice']).describe('must: the rerun needs it; nice: worth doing'),
 };
 
 /** The Review Buddy on the Claude Agent SDK. */
@@ -205,6 +214,12 @@ function fixServer(tools: BuddyToolset): ReturnType<typeof createSdkMcpServer> {
         async args => answer(await tools.proposeFix(draftOf(args))),
       ),
       tool(
+        'propose_pipeline_fix',
+        'Propose a change to the run\'s pipeline (its YAML or a context file it references) so the next run gets it right. It shows as a card with Log fix and No change; only the user decides. The diff is checked: it must apply to the run\'s snapshot and keep the pipeline valid. A logged pipeline fix means the rerun is a Reforge with the suggested pipeline. Answers the proposal id.',
+        pipelineShape,
+        async args => answer(await tools.proposeFix(pipelineDraftOf(args))),
+      ),
+      tool(
         'log_fix',
         'Log a fix the user agreed to in words ("yes, log it"). Pass the proposal id of the card they agreed to, or the fix itself when there was no card. Never log a fix the user did not agree to.',
         { proposal: z.string().optional().describe('The id of the proposal card, e.g. p2'), ...partial(draftShape) },
@@ -248,6 +263,10 @@ function draftOf(args: { file?: string | undefined; symbol?: string | undefined;
     fix: args.fix,
     priority: args.priority,
   };
+}
+
+function pipelineDraftOf(args: { target: string; step: string; diff: string; problem: string; fix: string; priority: 'must' | 'nice' }): FixDraft {
+  return { kind: 'pipeline', pipeline: { target: args.target, step: args.step, diff: args.diff }, problem: args.problem, fix: args.fix, priority: args.priority };
 }
 
 function answer(text: string): { content: { type: 'text'; text: string }[] } {

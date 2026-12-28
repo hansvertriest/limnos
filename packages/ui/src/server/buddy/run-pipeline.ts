@@ -45,6 +45,8 @@ export interface RunPipeline {
   /** Its text, as the run used it. */
   readonly yaml: string;
   readonly pipeline: Pipeline;
+  /** The project's pipeline file the run was started from (absolute): where its `pipeline.yaml` came from. */
+  readonly sourcePipelineFile: string;
   readonly referencedFiles: readonly ReferencedFile[];
   readonly inputs: readonly RunInputFact[];
   /** Every node of the run, in run order. */
@@ -77,6 +79,7 @@ export class RunPipelines {
       pipelineFile: pipeline.sourceFile,
       yaml: await readFile(pipeline.sourceFile, 'utf8'),
       pipeline,
+      sourcePipelineFile: details.run.pipelineFile,
       referencedFiles: pipeline.referencedFiles.map(path => ({ path, file: join(snapshotDir, path) })),
       inputs,
       nodes: [...details.steps].sort((a, b) => a.order - b.order),

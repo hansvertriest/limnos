@@ -2,7 +2,7 @@
  * @mechanic buddy-view-store
  * @responsibility Hold one PR's Review Buddy in the browser: follow its stream, start it when the review opens, send messages (the PR is the context), answer fix cards, edit and remove fixes, and expose whether the review is done.
  * @hides A reducer behind a small reactive store (Preact signals). Hides the buddy stream (snapshot, entries, reply deltas, status, fixes), asking the server to greet once per PR, building the context of a message (the finding asked about), the overlay's open/collapsed state (open by default only on a screen of at least 1280 px, then as the user left it) and tab, and turning failed calls into one message the overlay shows.
- * @interface open(runId, repo), close(); send(), stop(), finish(), decide(proposal, decision), updateFix(id, patch), removeFix(id); setOpen, setTab, compose(text), ask(finding?); the `state`, `done` and `fixes` signals.
+ * @interface open(runId, repo), close(); send(), stop(), finish(), decide(proposal, decision), updateFix(id, patch), removeFix(id), saveFixToProject(id) → the project file written; setOpen, setTab, compose(text), ask(finding?); the `state`, `done` and `fixes` signals.
  * @dependsOn ui-api-client, ui-api-contract, buddy-view-state
  * @rejected Reply text in component state: the review head (fix count, done) and the voice conversation read the same conversation.
  */
@@ -14,7 +14,7 @@ import { BuddyReducer, buddyContext, fixesOf, reviewDone } from './buddy-reducer
 import type { BuddyAction } from './buddy-reducer';
 import type { BuddyState } from './buddy-state';
 
-export type BuddyApi = Pick<UiApiClient, 'startBuddy' | 'sendBuddy' | 'stopBuddy' | 'finishBuddy' | 'decideProposal' | 'updateFix' | 'removeFix' | 'streamBuddy'>;
+export type BuddyApi = Pick<UiApiClient, 'startBuddy' | 'sendBuddy' | 'stopBuddy' | 'finishBuddy' | 'decideProposal' | 'updateFix' | 'removeFix' | 'saveFixToProject' | 'streamBuddy'>;
 
 /** From this width the open overlay has a gutter of its own next to the review; below it, it starts as the pill. */
 export const WIDE_PX = 1280;
@@ -137,6 +137,20 @@ export class BuddyStore {
     const state = this.current.value;
     if (state !== null) {
       await this.call(state.runId, state.repo, () => this.api.removeFix(state.runId, state.repo, id));
+    }
+  }
+
+  /** Save to project file: a pipeline fix's change into the project's own file. The file written, or undefined (the failure is shown). */
+  public async saveFixToProject(id: string): Promise<string | undefined> {
+    const state = this.current.value;
+    if (state === null) {
+      return undefined;
+    }
+    try {
+      return (await this.api.saveFixToProject(state.runId, state.repo, id)).file;
+    } catch (error) {
+      this.dispatchFor(state.runId, state.repo, { type: 'failed', message: error instanceof Error ? error.message : String(error) });
+      return undefined;
     }
   }
 

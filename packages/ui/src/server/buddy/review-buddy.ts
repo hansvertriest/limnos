@@ -7,7 +7,7 @@
  * @rejected The buddy offering or starting a rerun: a rerun costs money and is the user's call in the UI, after the review.
  * @invariant Only agreed fixes are in the list: a proposal becomes a fix by the user's Log fix, or by log_fix after the user agreed in words.
  */
-import type { BuddyContext, BuddyView, FixDraft, FixPatch, FixesMarkdown, PrReview, ReviewFix, RunFixes } from '../../contract/ui-api-contract.js';
+import type { BuddyContext, BuddyView, FixDraft, FixPatch, FixesMarkdown, PipelineChange, PrReview, ReviewFix, RunFixes, SuggestedPipeline } from '../../contract/ui-api-contract.js';
 import type { BuddyAgent, BuddyToolset } from './buddy-agent.js';
 import type { BuddyLogStore } from './buddy-log-store.js';
 import { BUDDY_SYSTEM_PROMPT, BuddyPrompts } from './buddy-prompts.js';
@@ -35,6 +35,17 @@ export interface BuddyPrSource {
   comments(runId: string, key: string): BuddyComments;
   /** The run's pipeline as it ran (RunPipelines); without it the buddy knows only the PR. */
   readonly pipelines?: BuddyPipelines;
+  /** Checks and applies pipeline fixes (SuggestedPipelines); without it (or the pipeline) a pipeline fix is refused. */
+  readonly pipelineFixes?: BuddyPipelineFixes;
+}
+
+/** What the buddy does with pipeline fixes: check one, build the run's suggested pipeline, save one into the project. */
+export interface BuddyPipelineFixes {
+  /** Throws FixRejected with the reason when the change doesn't apply to the snapshot or breaks the pipeline. */
+  check(run: RunPipeline, change: PipelineChange): Promise<void>;
+  build(run: RunPipeline, fixes: readonly ReviewFix[]): Promise<SuggestedPipeline>;
+  /** The project file written, relative to the project root; throws FixRejected. */
+  saveToProject(run: RunPipeline, change: PipelineChange): Promise<string>;
 }
 
 /** Where the buddy reads its run's pipeline: the digest's facts, what it may read, a step's transcript. */
@@ -125,6 +136,17 @@ export class ReviewBuddy {
   public async decide(runId: string, repo: string, proposal: string, decision: 'log' | 'decline'): Promise<ChangeResult | undefined> {
     return this.change(runId, repo, async session => {
       if (decision === 'log') {
+        const draft = session.proposal(proposal)?.draft;
+        if (draft !== undefined && session.proposal(proposal)?.state === 'pending') {
+          try {
+            await this.checkPipeline(runId, draft);
+          } catch (error) {
+            if (error instanceof FixRejected) {
+              session.refuseProposal(proposal, error.message);
+            }
+            throw error;
+          }
+        }
         session.logProposal(proposal, await this.locator(runId, repo), 'user');
       } else {
         session.declineProposal(proposal);
@@ -154,8 +176,36 @@ export class ReviewBuddy {
 
   public async updateFix(runId: string, repo: string, fix: string, patch: FixPatch): Promise<ChangeResult | undefined> {
     return this.change(runId, repo, async session => {
+      const current = session.fixes.find(f => f.id === fix);
+      if (current?.pipeline !== undefined && patch.pipeline !== undefined) {
+        await this.checkPipeline(runId, { ...current, pipeline: { ...current.pipeline, ...definedOnly(patch.pipeline) } });
+      }
       session.updateFix(fix, patch, await this.locator(runId, repo));
     });
+  }
+
+  /** Save to project file: writes a pipeline fix's change into the project's pipeline or context file. */
+  public async saveFixToProject(runId: string, repo: string, fix: string): Promise<{ readonly kind: 'saved'; readonly file: string } | { readonly kind: 'rejected'; readonly message: string } | undefined> {
+    const session = await this.session(runId, repo);
+    if (session === undefined) {
+      return undefined;
+    }
+    const change = session.fixes.find(f => f.id === fix)?.pipeline;
+    if (change === undefined) {
+      return { kind: 'rejected', message: `no pipeline fix ${fix}` };
+    }
+    const run = await this.pipeline(runId);
+    if (run === undefined || this.source.pipelineFixes === undefined) {
+      return { kind: 'rejected', message: 'the run\'s pipeline is not available' };
+    }
+    try {
+      return { kind: 'saved', file: await this.source.pipelineFixes.saveToProject(run, change) };
+    } catch (error) {
+      if (error instanceof FixRejected) {
+        return { kind: 'rejected', message: error.message };
+      }
+      throw error;
+    }
   }
 
   public async removeFix(runId: string, repo: string, fix: string): Promise<ChangeResult | undefined> {
@@ -355,16 +405,24 @@ export class ReviewBuddy {
   private toolset(session: BuddySession, review: PrReview): BuddyToolset {
     const locator = new FixLocator(review);
     return {
-      proposeFix: (draft: FixDraft) => guarded(() => {
-        const id = session.propose(checkedDraft(draft));
+      proposeFix: (draft: FixDraft) => guarded(async () => {
+        const clean = session.checkDraft(checkedDraft(draft));
+        await this.checkPipeline(session.runId, clean);
+        const id = session.propose(clean);
         return `Proposed as ${id}. The user answers it with Log fix or No change; you hear which with their next message.`;
       }),
-      logFix: input => guarded(() => {
+      logFix: input => guarded(async () => {
         let fix: ReviewFix;
         if (input.proposal !== undefined) {
+          const proposal = session.proposal(input.proposal);
+          if (proposal?.state === 'pending') {
+            await this.checkPipeline(session.runId, proposal.draft);
+          }
           fix = session.logProposal(input.proposal, locator, 'buddy');
         } else if (input.draft !== undefined) {
-          fix = session.logDraft(input.draft, locator);
+          const clean = session.checkDraft(input.draft);
+          await this.checkPipeline(session.runId, clean);
+          fix = session.logDraft(clean, locator);
         } else {
           throw new FixRejected('pass the proposal id, or the fix with its problem, fix and priority');
         }
@@ -372,11 +430,23 @@ export class ReviewBuddy {
       }),
       finishReview: summary => guarded(() => {
         this.finishSession(session, summary, 'buddy');
-        return `The review is finished with ${session.fixes.length} fix(es). The UI shows the fix list under your summary: don't repeat it.`;
+        return Promise.resolve(`The review is finished with ${session.fixes.length} fix(es). The UI shows the fix list under your summary: don't repeat it.`);
       }),
       showDiff: file => Promise.resolve(this.prompts.diff(review, file)),
       stepTranscript: step => this.source.pipelines?.transcript(session.runId, step) ?? Promise.resolve('The run\'s transcripts are not available.'),
     };
+  }
+
+  /** A pipeline fix's change must apply to the run's snapshot and keep the pipeline valid; a code fix passes. */
+  private async checkPipeline(runId: string, draft: FixDraft): Promise<void> {
+    if (draft.pipeline === undefined) {
+      return;
+    }
+    const run = await this.pipeline(runId);
+    if (run === undefined || this.source.pipelineFixes === undefined) {
+      throw new FixRejected('the run\'s pipeline is not available, so a pipeline fix can\'t be checked');
+    }
+    await this.source.pipelineFixes.check(run, draft.pipeline);
   }
 
   /** The run's pipeline, or undefined when it can't be read (the buddy then knows only the PR). */
@@ -390,15 +460,19 @@ export class ReviewBuddy {
 }
 
 /** Runs a fix tool; a rejected draft is answered as text the agent can act on, not thrown. */
-function guarded(work: () => string): Promise<string> {
+async function guarded(work: () => Promise<string>): Promise<string> {
   try {
-    return Promise.resolve(work());
+    return await work();
   } catch (error) {
     if (error instanceof FixRejected) {
-      return Promise.resolve(`Not done: ${error.message}.`);
+      return `Not done: ${error.message}.`;
     }
-    return Promise.reject(error instanceof Error ? error : new Error(String(error)));
+    throw error instanceof Error ? error : new Error(String(error));
   }
+}
+
+function definedOnly<T extends object>(value: T): Partial<T> {
+  return Object.fromEntries(Object.entries(value).filter(([, v]) => v !== undefined)) as Partial<T>;
 }
 
 /** A proposal is checked like a fix, so a card never shows what the list would refuse. */

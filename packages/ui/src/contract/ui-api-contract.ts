@@ -74,6 +74,7 @@ export const routes = {
   buddyFinish: (runId: string, pr: string) => `${routes.buddy(runId, pr)}/finish`,
   buddyProposal: (runId: string, pr: string, id: string) => `${routes.buddy(runId, pr)}/proposals/${encodeURIComponent(id)}`,
   buddyFix: (runId: string, pr: string, id: string) => `${routes.buddy(runId, pr)}/fixes/${encodeURIComponent(id)}`,
+  buddyFixSave: (runId: string, pr: string, id: string) => `${routes.buddy(runId, pr)}/fixes/${encodeURIComponent(id)}/save`,
   buddyFixesMd: (runId: string, pr: string) => `${routes.buddy(runId, pr)}/fixes.md`,
   /** Every PR's fix list of a run, for Rerun with fixes. */
   runFixes: (runId: string) => `${routes.run(runId)}/fixes`,
@@ -142,6 +143,8 @@ export interface RerunBody {
   readonly mode?: RerunMode;
   readonly snapshot?: boolean;
   readonly pipeline?: string;
+  /** A folder laid out like a snapshot, relative to the project root (a suggested pipeline). */
+  readonly pipelineDir?: string;
   readonly inputs?: Readonly<Record<string, string>>;
   readonly to?: string;
   readonly contextTexts?: readonly string[];
@@ -490,11 +493,33 @@ export interface FixLocation {
   readonly line?: number;
 }
 
+/** A code fix changes the PR's code; a pipeline fix changes the pipeline the run ran. */
+export type FixKind = 'code' | 'pipeline';
+
+/**
+ * The change a pipeline fix proposes: a unified diff against one file of the run's pipeline as the
+ * run used it (its snapshot copy). Applied in list order (PR by PR, in the run's PR order), every
+ * logged one makes the suggested pipeline a Reforge runs with.
+ */
+export interface PipelineChange {
+  /** `pipeline.yaml`, or a file it references by its path as written (`context/implement.md`). */
+  readonly target: string;
+  /** The step it concerns: a step id, a stack's sub-step's included. */
+  readonly step: string;
+  /** A unified diff of `target` (`--- a/<target>`, `+++ b/<target>`, hunks). */
+  readonly diff: string;
+}
+
 /** What a fix says: where, what's wrong, the fix, and how much it matters. */
 export interface FixDraft extends FixLocation {
   readonly problem: string;
+  /** What to change; for a pipeline fix, the change in one line (the diff says it exactly). */
   readonly fix: string;
   readonly priority: FixPriority;
+  /** `pipeline` when it has a {@link PipelineChange}; absent (or `code`) for a code fix. */
+  readonly kind?: FixKind;
+  /** A pipeline fix's change; a pipeline fix has no file, symbol or line. */
+  readonly pipeline?: PipelineChange;
 }
 
 /** One agreed fix of a PR's fix list. */
@@ -519,6 +544,8 @@ export interface FixPatch {
   readonly problem?: string;
   readonly fix?: string;
   readonly priority?: FixPriority;
+  /** A pipeline fix's change: the fields given replace the fix's (checked again before they're kept). */
+  readonly pipeline?: Partial<PipelineChange>;
 }
 
 /**
@@ -552,6 +579,8 @@ export type BuddyEntry =
     readonly state: 'pending' | 'logged' | 'declined';
     /** The fix it became, once logged. */
     readonly fixId?: string;
+    /** Why Log fix was refused (a pipeline fix whose diff no longer applies, or that breaks the pipeline). */
+    readonly error?: string;
   }
   | { readonly kind: 'note'; readonly id: string; readonly at: string; readonly text: string }
   | { readonly kind: 'done'; readonly id: string; readonly at: string; readonly summary: string };
@@ -608,6 +637,30 @@ export interface RunFixesPr {
 export interface RunFixes extends FixesMarkdown {
   readonly runId: string;
   readonly prs: readonly RunFixesPr[];
+  /** With at least one pipeline fix: the suggested pipeline a Reforge runs with. */
+  readonly suggestedPipeline?: SuggestedPipeline;
+}
+
+/**
+ * The run's pipeline snapshot with every logged pipeline fix applied, written as a folder laid out
+ * like a snapshot (`.limnos/reviews/<run>/suggested-pipeline/`), for `limnos rerun --pipeline-dir`.
+ */
+export interface SuggestedPipeline {
+  /** The folder, relative to the project root: the rerun's `pipelineDir`. */
+  readonly dir: string;
+  /** How many pipeline fixes are in it. */
+  readonly fixes: number;
+  /** The steps the fixes concern, as top-level step ids (a sub-step's stack), in pipeline order. */
+  readonly steps: readonly string[];
+  /** Every changed file's diff against the snapshot, one after the other. */
+  readonly diff: string;
+  /** Why it couldn't be built (a diff that no longer applies, an invalid result); then no `dir` is usable. */
+  readonly error?: string;
+}
+
+/** `POST …/buddy/fixes/:id/save`: the project file a pipeline fix was written into, relative to the project root. */
+export interface SavedFix {
+  readonly file: string;
 }
 
 /** `POST …/buddy/messages`. */

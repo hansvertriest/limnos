@@ -2,7 +2,7 @@
  * @mechanic ui-http-api
  * @responsibility Translate HTTP/JSON requests into engine-api calls and engine results into the wire contract.
  * @hides A thin router (a route table over Node `http`). Hides the URL scheme, JSON (de)serialisation, multipart rerun bodies, step-paths in URLs in their storage form via step-path-codec, mapping validation-error[] to 422 and unknown runs or nodes to 404, staging uploaded extra-context files inside the project root before calling rerun or planRerun (deleted once the engine has copied them), and the localhost guard: requests whose Host or Origin is not the server's own are refused, so no web page can start a paid run.
- * @interface handle(request, response, url) → whether it was an API route. Routes (all JSON, under `/api`): GET pipelines; POST validate {path}; POST runs {run request} → {runId}; GET runs?pipeline&limit; GET runs/:id → run view; GET runs/:id/pipeline; GET runs/:id/extra-context; GET runs/:id/review → the run's PRs; GET runs/:id/review/:pr → one PR's review (`:pr` is the PR id, `<repo>` or `<repo>:<n>`, URL-encoded); the PR's Review Buddy under runs/:id/review/:pr/buddy: GET → buddy view, POST start, POST messages {text, context? {file?, symbol?, comment? (a dyffle comment id), finding?}, voice?} → 202, POST stop, POST finish (Finish review: declines pending cards, marks the review done), POST proposals/:pid {decision}, PATCH and DELETE fixes/:fid, GET fixes.md → {markdown, file?}; GET runs/:id/fixes → every PR's fix list in one markdown {runId, markdown, file?, prs}; GET runs/:id/nodes/:path/(output/:name | transcript | logs/:stream | context); POST runs/:id/rerun/preview and POST runs/:id/rerun (JSON, or multipart: request + files) → preview | {runId}; POST runs/:id/cancel {force?} (force kills the current step at once, like a second Ctrl-C).
+ * @interface handle(request, response, url) → whether it was an API route. Routes (all JSON, under `/api`): GET pipelines; POST validate {path}; POST runs {run request} → {runId}; GET runs?pipeline&limit; GET runs/:id → run view; GET runs/:id/pipeline; GET runs/:id/extra-context; GET runs/:id/review → the run's PRs; GET runs/:id/review/:pr → one PR's review (`:pr` is the PR id, `<repo>` or `<repo>:<n>`, URL-encoded); the PR's Review Buddy under runs/:id/review/:pr/buddy: GET → buddy view, POST start, POST messages {text, context? {file?, symbol?, comment? (a dyffle comment id), finding?}, voice?} → 202, POST stop, POST finish (Finish review: declines pending cards, marks the review done), POST proposals/:pid {decision}, PATCH and DELETE fixes/:fid (a pipeline fix's `pipeline` {target?, step?, diff?} is checked again), POST fixes/:fid/save (Save to project file: a pipeline fix's change into the project's pipeline or context file) → {file}, GET fixes.md → {markdown, file?}; GET runs/:id/fixes → every PR's fix list in one markdown {runId, markdown, file?, prs}; GET runs/:id/nodes/:path/(output/:name | transcript | logs/:stream | context); POST runs/:id/rerun/preview and POST runs/:id/rerun (JSON, or multipart: request + files) → preview | {runId}; POST runs/:id/cancel {force?} (force kills the current step at once, like a second Ctrl-C).
  * @dependsOn engine-api, step-path-codec, live-run-registry, pr-review, review-buddy, ui-api-contract, validation-error, run-request, rerun-preview-result
  * @rejected Letting the server read `runs/` files directly for what engine-api lacks: it would be a second reader of the run-store layout (r20).
  * @invariant Holds no state and makes no decisions: one engine call (or registry, review or buddy call) per route.
@@ -13,6 +13,7 @@ import type { Engine, ExtraContextFile, LoadResult, PipelineFile, RerunRequest, 
 import { API_PREFIX, RERUN_FILES_FIELD, RERUN_REQUEST_FIELD } from '../contract/ui-api-contract.js';
 import type {
   ApiError,
+  SavedFix,
   CancelResult,
   NodeLog,
   NodeOutput,
@@ -94,6 +95,7 @@ export class UiHttpApi {
       { method: 'GET', pattern: new RegExp(`${pr}/fixes\\.md$`), handle: r => this.buddyFixesMarkdown(r) },
       { method: 'PATCH', pattern: new RegExp(`${pr}/fixes/${SEGMENT}$`), handle: r => this.buddyUpdateFix(r) },
       { method: 'DELETE', pattern: new RegExp(`${pr}/fixes/${SEGMENT}$`), handle: r => this.buddyRemoveFix(r) },
+      { method: 'POST', pattern: new RegExp(`${pr}/fixes/${SEGMENT}/save$`), handle: r => this.buddySaveFix(r) },
       { method: 'GET', pattern: new RegExp(`${node}/output/${SEGMENT}$`), handle: r => this.output(r) },
       { method: 'GET', pattern: new RegExp(`${node}/transcript$`), handle: r => this.transcript(r) },
       { method: 'GET', pattern: new RegExp(`${node}/logs/(stdout|stderr)$`), handle: r => this.logs(r) },
@@ -313,6 +315,15 @@ export class UiHttpApi {
   private async buddyRemoveFix({ params }: RouteRequest): Promise<Reply> {
     const [runId = '', repo = '', fix = ''] = params;
     return changed(await this.buddy.removeFix(runId, repo, fix), `repo ${repo} in run ${runId}`, 404);
+  }
+
+  private async buddySaveFix({ params }: RouteRequest): Promise<Reply> {
+    const [runId = '', repo = '', fix = ''] = params;
+    const saved = await this.buddy.saveFixToProject(runId, repo, fix);
+    if (saved === undefined) {
+      return notFound(`repo ${repo} in run ${runId}`);
+    }
+    return saved.kind === 'saved' ? ok({ file: saved.file } satisfies SavedFix) : message(409, saved.message);
   }
 
   // ---- nodes --------------------------------------------------------------------------------
@@ -609,6 +620,23 @@ function fixPatch(body: Record<string, unknown>): FixPatch {
       throw new BadRequest('`priority` must be `must` or `nice`');
     }
     patch['priority'] = priority;
+  }
+  const pipeline = body['pipeline'];
+  if (pipeline !== undefined) {
+    if (typeof pipeline !== 'object' || pipeline === null) {
+      throw new BadRequest('`pipeline` must be an object {target?, step?, diff?}');
+    }
+    const change: Record<string, string> = {};
+    for (const key of ['target', 'step', 'diff'] as const) {
+      const value = (pipeline as Record<string, unknown>)[key];
+      if (value !== undefined && typeof value !== 'string') {
+        throw new BadRequest(`\`pipeline.${key}\` must be a string`);
+      }
+      if (value !== undefined) {
+        change[key] = value;
+      }
+    }
+    patch['pipeline'] = change;
   }
   return patch;
 }

@@ -10,7 +10,7 @@ import { signal } from '@preact/signals';
 import type { ReadonlySignal } from '@preact/signals';
 import { StreamMux } from './stream-mux';
 import { RERUN_FILES_FIELD, RERUN_REQUEST_FIELD, routes } from '../../contract/ui-api-contract';
-import type { ApiError, BuddyContext, BuddyFrame, BuddyView, CancelBody, CancelResult, ExtraContextItem, FixesMarkdown, FixPatch, LogStream, NodeContextEntry, NodeLog, NodeOutput, PipelineEntry, RerunBody, RerunPreview, RunFixes, RunListFrame, RunPipeline, RunReview, RunStreamFrame, RunSummary, RunView, SpeechStatus, StartedRun, StartRunBody, TranscriptEntry, TranscriptionResult, ValidationError } from '../../contract/ui-api-contract';
+import type { ApiError, BuddyContext, BuddyFrame, BuddyView, CancelBody, CancelResult, ExtraContextItem, FixesMarkdown, FixPatch, LogStream, NodeContextEntry, NodeLog, NodeOutput, PipelineEntry, RerunBody, RerunPreview, RunFixes, RunListFrame, RunPipeline, RunReview, RunStreamFrame, RunSummary, RunView, SavedFix, SpeechStatus, StartedRun, StartRunBody, TranscriptEntry, TranscriptionResult, ValidationError } from '../../contract/ui-api-contract';
 
 /** A call the server answered with a non-2xx status, or that never reached it (`status` 0). */
 export class ApiFailure extends Error {
@@ -163,6 +163,11 @@ export class UiApiClient {
 
   public removeFix(runId: string, repo: string, fix: string): Promise<BuddyView> {
     return this.json('DELETE', routes.buddyFix(runId, repo, fix));
+  }
+
+  /** Save to project file: writes a pipeline fix's change into the project's pipeline or context file. */
+  public saveFixToProject(runId: string, repo: string, fix: string): Promise<SavedFix> {
+    return this.json('POST', routes.buddyFixSave(runId, repo, fix));
   }
 
   /** The fix list as the markdown a rerun gets as extra context, and the path of its `fixes.md`. */

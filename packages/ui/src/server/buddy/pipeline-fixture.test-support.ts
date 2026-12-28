@@ -84,6 +84,7 @@ export async function pipelineFixture(transcripts: Record<string, TranscriptEntr
   const run = {
     id: 'r',
     pipeline: 'feature',
+    pipelineFile: join(projectDir, 'pipelines', 'feature.yaml'),
     status: 'succeeded',
     inputs: { scope: { type: 'file', source: 'docs/scope.md', path: join(runDir, 'inputs', 'scope.md') } },
   } as unknown as Run;

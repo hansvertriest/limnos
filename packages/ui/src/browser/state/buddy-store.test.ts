@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { BuddyContext, BuddyFrame, BuddyView } from '../../contract/ui-api-contract';
+import type { BuddyContext, BuddyFrame, BuddyView, SavedFix } from '../../contract/ui-api-contract';
 import { BuddyStore } from './buddy-store';
 import type { BuddyApi } from './buddy-store';
 import { buddyView } from './review-fixtures.test-support';
@@ -54,6 +54,10 @@ class FakeBuddyApi implements BuddyApi {
 
   public removeFix(): Promise<BuddyView> {
     return Promise.resolve(buddyView());
+  }
+
+  public saveFixToProject(_runId: string, _repo: string, fix: string): Promise<SavedFix> {
+    return fix === 'f1' ? Promise.resolve({ file: 'context/rules.md' }) : Promise.reject(new Error('it does not apply'));
   }
 }
 
@@ -157,5 +161,13 @@ describe('buddy-store', () => {
     store.setOpen(false);
     store.open('r', 'frontend');
     expect(store.state.value?.open).toBe(false);
+  });
+
+  it('saves a pipeline fix into the project file, and shows why when it can\'t', async () => {
+    const store = new BuddyStore(new FakeBuddyApi());
+    store.open('r', 'backend');
+    expect(await store.saveFixToProject('f1')).toBe('context/rules.md');
+    expect(await store.saveFixToProject('f2')).toBeUndefined();
+    expect(store.state.value?.failure).toBe('it does not apply');
   });
 });

@@ -155,9 +155,18 @@ has no write or shell tools.
   says which fix number it became; a declined one says **No change**. Logging a card is idempotent
   (pressing Log fix again, or the buddy logging it after you, answers the same fix), and the list
   refuses a fix it already has (same file, line, symbol and problem).
+- **Pipeline fix cards.** When the root cause is in the pipeline, the buddy can propose a change to
+  it (`propose_pipeline_fix`): the card is marked **pipeline**, names the file (`pipeline.yaml` or a
+  context file it references) and the step, and shows the change as a diff against the run's
+  snapshot. The server checks it when it is proposed and again on **Log fix**: the diff must apply
+  and the engine's validator must accept the result. A refused Log fix shows the reason on the card
+  (and the buddy hears it).
 - **Fixes tab.** The agreed fix list, numbered, each with the steps that made the code it points at,
-  **edit** (problem, fix, priority, file, symbol, line) and **remove**; under it **Decided, no
-  change** lists the declined proposals.
+  **edit** (problem, fix, priority, file, symbol, line) and **remove**. **Pipeline fixes** follow
+  in their own group, each with its diff rendered, **edit** (problem, change, priority, step, file,
+  diff; checked again on save) and **remove**, and a secondary **Save to <file>**: after a confirm
+  it writes the change into the project's own pipeline or context file, and refuses when the diff
+  doesn't apply there. Under them **Decided, no change** lists the declined proposals.
 - **Done.** While the review isn't done the Fixes tab has **Finish review**: it finishes the review on
   the server (`POST …/buddy/finish`), without the model, so it works even when the agent is failing.
   A running turn is stopped, pending cards are declined, and the chat shows a summary and the whole

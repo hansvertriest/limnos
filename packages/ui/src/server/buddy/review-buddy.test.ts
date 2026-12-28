@@ -7,7 +7,9 @@ import { MemoryBuddyLogStore } from './buddy-log-store.js';
 import type { CodeCheckouts } from './code-checkouts.js';
 import { pipelineFixture } from './pipeline-fixture.test-support.js';
 import { ReviewBuddy } from './review-buddy.js';
+import { FixRejected } from './fix-list.js';
 import { RunPipelines } from './run-pipeline.js';
+import { SuggestedPipelines } from './suggested-pipeline.js';
 import type { BuddyPrSource } from './review-buddy.js';
 
 const DRAFT = { file: 'src/orders/orders.service.ts', symbol: 'OrdersService.create', problem: 'It skips the discount', fix: 'Call DiscountService.apply', priority: 'must' } as const;
@@ -418,5 +420,61 @@ describe('ReviewBuddy', () => {
     } finally {
       await fixture.remove();
     }
+  });
+  it('proposes, logs and edits a pipeline fix only when its diff applies to the snapshot and the pipeline stays valid', async () => {
+    const fixture = await pipelineFixture();
+    try {
+      const pipelines = new RunPipelines(fixture.runEngine);
+      const pipelineFixes = new SuggestedPipelines(fixture.engine, fixture.projectDir);
+      const change = { target: 'context/rules.md', step: 'implement', diff: '--- a/context/rules.md\n+++ b/context/rules.md\n@@ -1,2 +1,3 @@\n Rule one.\n Rule two.\n+Rule three: lint.\n' };
+      const draft = { kind: 'pipeline', pipeline: change, problem: 'Nothing asks for lint', fix: 'Add a lint rule', priority: 'must' } as const;
+      const answers: string[] = [];
+      const agent = new FakeBuddyAgent(async (_turn, _sink, tools) => {
+        answers.push(await tools.proposeFix({ ...draft, pipeline: { ...change, diff: change.diff.replace(' Rule two.', ' Rule 2.') } }));
+        answers.push(await tools.proposeFix(draft));
+        return { ok: true, sessionId: 's1' };
+      }, says('Noted.'));
+      const buddy = new ReviewBuddy({ ...source(), pipelines, pipelineFixes }, agent, new MemoryBuddyLogStore(), new Checkouts());
+      await buddy.send('r', 'backend', 'Where could this be caught?', undefined);
+      await buddy.idle('r', 'backend');
+      expect(answers[0]).toMatch(/^Not done: the diff does not apply to the run's pipeline: hunk 1/);
+      expect(answers[1]).toMatch(/^Proposed as p1\./);
+      expect((await buddy.decide('r', 'backend', 'p1', 'log'))?.kind).toBe('ok');
+      const view = await buddy.view('r', 'backend');
+      expect(view?.fixes).toMatchObject([{ id: 'f1', kind: 'pipeline', pipeline: change, steps: [] }]);
+      expect(await buddy.updateFix('r', 'backend', 'f1', { pipeline: { step: 'nope' } })).toMatchObject({ kind: 'rejected', message: expect.stringMatching(/no step `nope`/) as unknown });
+      expect(await buddy.updateFix('r', 'backend', 'f1', { pipeline: { step: 'plan' } })).toMatchObject({ kind: 'ok' });
+      expect((await buddy.view('r', 'backend'))?.fixes[0]?.pipeline?.step).toBe('plan');
+    } finally {
+      await fixture.remove();
+    }
+  });
+
+  it('refuses Log fix on a pipeline card that no longer checks out, shows why on the card and tells the agent', async () => {
+    const draft = { kind: 'pipeline', pipeline: { target: 'pipeline.yaml', step: 'plan', diff: '@@ -1 +1 @@\n-a\n+b\n' }, problem: 'p', fix: 'f', priority: 'nice' } as const;
+    let valid = true;
+    const fixture = await pipelineFixture();
+    const pipelines = new RunPipelines(fixture.runEngine);
+    const pipelineFixes = {
+      check: () => valid ? Promise.resolve() : Promise.reject(new FixRejected('the pipeline would not be valid: x')),
+      build: () => Promise.reject(new Error('unused')),
+      saveToProject: () => Promise.reject(new Error('unused')),
+    };
+    const agent = new FakeBuddyAgent(async (_turn, _sink, tools) => {
+      await tools.proposeFix(draft);
+      return { ok: true };
+    }, says('ok'));
+    const buddy = new ReviewBuddy({ ...source(), pipelines, pipelineFixes }, agent, new MemoryBuddyLogStore(), new Checkouts());
+    await buddy.send('r', 'backend', 'propose it', undefined);
+    await buddy.idle('r', 'backend');
+    valid = false;
+    expect(await buddy.decide('r', 'backend', 'p1', 'log')).toEqual({ kind: 'rejected', message: 'the pipeline would not be valid: x' });
+    const view = await buddy.view('r', 'backend');
+    expect(view?.fixes).toEqual([]);
+    expect(view?.entries.find(e => e.kind === 'proposal')).toMatchObject({ state: 'pending', error: 'the pipeline would not be valid: x' });
+    await buddy.send('r', 'backend', 'next', undefined);
+    await buddy.idle('r', 'backend');
+    expect(agent.turns[1]?.prompt).toContain('The user pressed Log fix on p1, but it was refused: the pipeline would not be valid: x.');
+    await fixture.remove();
   });
 });

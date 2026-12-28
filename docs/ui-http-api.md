@@ -68,6 +68,7 @@ All under `/api`.
 | `POST /runs/:id/review/:repo/buddy/proposals/:pid` | `{ decision: 'log' \| 'decline' }` | `200 BuddyView`: Log fix or No change on a card; `409` when it is no longer pending |
 | `PATCH /runs/:id/review/:repo/buddy/fixes/:fid` | `FixPatch` | `200 BuddyView`; `400` when the result isn't a valid fix |
 | `DELETE /runs/:id/review/:repo/buddy/fixes/:fid` | | `200 BuddyView`; `404` for an unknown fix |
+| `POST /runs/:id/review/:repo/buddy/fixes/:fid/save` | | `200 SavedFix` `{ file }`: Save to project file wrote a pipeline fix's change into the project's pipeline file (for `pipeline.yaml`) or `<project>/<target>`; `409` with the reason when it isn't a pipeline fix or the diff doesn't apply to that file as it is now |
 | `GET /runs/:id/review/:repo/buddy/fixes.md` | | `200 FixesMarkdown` `{ markdown, file? }`: the fix list as `fixes.md` renders it, and that file's absolute path. The Rerun with fixes panel puts it in as extra context. |
 | `GET /runs/:id/fixes` | | `200 RunFixes` `{ runId, markdown, file?, repos }`: every PR's fix list of the run in one markdown, a `## Repo <name>` section per repo with fixes and a line naming the reviews not finished yet; `file` is `.limnos/reviews/<run>/run-fixes.md`, written on each call; `repos` is each repo's `{ repo, fixes, done, started }`. What Rerun with fixes carries |
 | `GET /speech` | | `SpeechStatus`: `{ transcribe, speak }`, each true when its service is configured and answers (see [Speech](#speech)) |
@@ -191,7 +192,8 @@ it can't be resumed (another machine, a cleared cache) a fresh one gets a recap.
 **Tools.** The buddy reads the PR's code at its head commit with `Read`, `Grep` and `Glob`, in a
 detached temporary worktree of the source repo (never the run's worktree; removed when the server
 stops), and the run's pipeline snapshot, input copies and node output folders (read-only, nothing
-else of the run folder). It has tools of its own: `propose_fix` (a card), `log_fix` (only after the
+else of the run folder). It has tools of its own: `propose_fix` (a card), `propose_pipeline_fix` (a pipeline fix card: target,
+step, unified diff), `log_fix` (only after the
 user agreed in words), `finish_review`, `show_diff` (one file's hunks with their steps) and
 `step_transcript` (one node's transcript by its address, trimmed to its last entries). It can't
 write anything, and it never offers or starts a rerun.
@@ -202,6 +204,15 @@ write anything, and it never offers or starts a rerun.
 code it points at: the symbol's steps, else the hunk around `line`, else the file's. Ids (`f1`,
 `f2`, …) are never reused. A `FixPatch` sets any of those fields; `file`, `symbol` and `line` set to
 `null` are cleared, and a changed location finds the steps again.
+
+**Pipeline fixes.** A fix with `kind: 'pipeline'` has no location and no steps; its `pipeline` is
+`{ target, step, diff }`: `target` is `pipeline.yaml` or a file the pipeline references (as
+written, e.g. `context/implement.md`), or a new file (`--- /dev/null`); `step` a step id (a
+sub-step's own id included); `diff` a unified diff of `target` against the run's snapshot copy. It
+is checked when proposed, when logged (card or `log_fix`) and when a `FixPatch` changes its
+`pipeline` (`{ target?, step?, diff? }`): the diff must apply to the snapshot, the result must pass
+the engine's loader and validator (`loadPipelineFolder` over a temporary copy), and the step must
+exist. A refused Log fix answers `409` and puts the reason in the card's `error`.
 
 **Done.** When the user says they're done, the buddy calls `finish_review`: pending cards are
 declined, a `done` entry with its summary closes the conversation and `done` is `true`. A new
@@ -215,7 +226,10 @@ cache and outside the engine's `runs/` layout:
 - `fixes.md`: the fix list as markdown, for a rerun's extra context: `# Fixes: <repo> (run <id>)`,
   a line saying whether the review is finished, then `## Must fix` and `## Nice to have`, each fix
   as `### <n>. <file:line> · <symbol>` (or `Whole PR`) with `- Problem:`, `- Fix:` and
-  `- Made by:` (step labels and storage paths). `<n>` is the fix's place in the list.
+  `- Made by:` (step labels and storage paths). `<n>` is the fix's place in the list. Pipeline
+  fixes come last under `## Pipeline fixes`, as `### <n>. <target> · step <step> (<priority>)` with
+  `- Problem:` and `- Change:`, and a line saying they are applied in the suggested pipeline, not
+  in the code.
 
 **Entries.** `BuddyEntry` is one of `user` (`text`, `context?`), `buddy` (`text`), `proposal`
 (`draft: FixDraft`, `state: 'pending' | 'logged' | 'declined'`, `fixId?`), `note` (`text`, e.g.

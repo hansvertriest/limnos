@@ -6,6 +6,7 @@ import type { BuddyState } from '../state/buddy-state';
 import { VOICE_LABEL, voiceHint } from '../state/voice-reducer';
 import type { VoicePhase } from '../state/voice-state';
 import { TALK_BUTTON_ATTRIBUTE } from '../voice/talk-control';
+import { DiffBlock } from './diff-block';
 import { Markdown } from './markdown';
 
 const PHASE_LABEL = { idle: 'ready', thinking: 'thinking…', streaming: 'answering…', error: 'error', offline: 'offline' } as const;
@@ -127,9 +128,15 @@ function ProposalCard({ entry, state }: { readonly entry: BuddyEntry & { kind: '
   const announced = voice.state.value.speaking?.entryId === entry.id;
   return (
     <div class={`bdc ${entry.state}${announced ? ' spk' : ''}`}>
-      <div class="bdch"><span class={`bdpr ${entry.draft.priority}`}>{entry.draft.priority}</span><span class="mono">{where(entry.draft)}</span></div>
+      <div class="bdch">
+        <span class={`bdpr ${entry.draft.priority}`}>{entry.draft.priority}</span>
+        {entry.draft.pipeline !== undefined && <span class="bdkd">pipeline</span>}
+        <span class="mono">{where(entry.draft)}</span>
+      </div>
       <div class="bdcp">{entry.draft.problem}</div>
       <div class="bdcf">→ {entry.draft.fix}</div>
+      {entry.draft.pipeline !== undefined && <DiffBlock diff={entry.draft.pipeline.diff} label="the pipeline change" />}
+      {entry.state === 'pending' && entry.error !== undefined && <div class="bdcerr" role="alert">Not logged: {entry.error}</div>}
       {entry.state === 'pending' && (
         <div class="bdca">
           <button class="pri" onClick={() => void buddy.decide(entry.id, 'log')}>Log fix</button>
@@ -323,7 +330,14 @@ function Fixes({ state }: { readonly state: BuddyState }) {
         </div>
       )}
       {fixes.length === 0 && <div class="kd">No fixes yet. They appear here as you agree on them with the buddy.</div>}
-      {fixes.map((fix, index) => <FixRow key={fix.id} fix={fix} number={index + 1} />)}
+      {fixes.map((fix, index) => fix.pipeline === undefined && <FixRow key={fix.id} fix={fix} number={index + 1} />)}
+      {fixes.some(fix => fix.pipeline !== undefined) && (
+        <>
+          <div class="bdsh">Pipeline fixes</div>
+          <div class="kd">A rerun with these is a Reforge with the suggested pipeline: the run's pipeline with them applied.</div>
+          {fixes.map((fix, index) => fix.pipeline !== undefined && <FixRow key={fix.id} fix={fix} number={index + 1} />)}
+        </>
+      )}
       {decided.length > 0 && (
         <>
           <div class="bdsh">Decided, no change</div>
@@ -359,11 +373,79 @@ function FixRow({ fix, number }: { readonly fix: ReviewFix; readonly number: num
       <div class="bdcp">{fix.problem}</div>
       <div class="bdcf">→ {fix.fix}</div>
       {fix.steps.length > 0 && <div class="kd">made by <span class="mono">{fix.steps.map(step => step.label).join(', ')}</span></div>}
+      {fix.pipeline !== undefined && <DiffBlock diff={fix.pipeline.diff} label="the pipeline change" />}
+      {fix.pipeline !== undefined && <SaveToProject fix={fix} />}
     </div>
   );
 }
 
+/** The secondary Save to <project file> of a pipeline fix: after a confirm, the change goes into the project's own file. */
+function SaveToProject({ fix }: { readonly fix: ReviewFix }) {
+  const [saved, setSaved] = useState<string | null>(null);
+  const target = projectFile(fix);
+  const save = async (): Promise<void> => {
+    if (!window.confirm(`Write this change into ${target} in your project? The rerun uses the suggested pipeline either way.`)) {
+      return;
+    }
+    const file = await buddy.saveFixToProject(fix.id);
+    if (file !== undefined) {
+      setSaved(file);
+    }
+  };
+  return saved !== null
+    ? <div class="kd">✓ Saved to <span class="mono">{saved}</span></div>
+    : <div class="bdca"><button class="sec" onClick={() => void save()}>Save to {target}</button></div>;
+}
+
+/** The project file a pipeline fix's change belongs in, as the button names it. */
+function projectFile(fix: ReviewFix): string {
+  const target = fix.pipeline?.target ?? '';
+  return target === 'pipeline.yaml' ? 'the pipeline file' : target;
+}
+
 function FixEditor({ fix, onDone }: { readonly fix: ReviewFix; readonly onDone: () => void }) {
+  if (fix.pipeline !== undefined) {
+    return <PipelineFixEditor fix={fix} onDone={onDone} />;
+  }
+  return <CodeFixEditor fix={fix} onDone={onDone} />;
+}
+
+function PipelineFixEditor({ fix, onDone }: { readonly fix: ReviewFix; readonly onDone: () => void }) {
+  const [problem, setProblem] = useState(fix.problem);
+  const [text, setText] = useState(fix.fix);
+  const [priority, setPriority] = useState<FixPriority>(fix.priority);
+  const [step, setStep] = useState(fix.pipeline?.step ?? '');
+  const [target, setTarget] = useState(fix.pipeline?.target ?? '');
+  const [diff, setDiff] = useState(fix.pipeline?.diff ?? '');
+  const save = async (): Promise<void> => {
+    if (await buddy.updateFix(fix.id, { problem, fix: text, priority, pipeline: { step: step.trim(), target: target.trim(), diff } })) {
+      onDone();
+    }
+  };
+  return (
+    <div class="bdfx bded">
+      <label>What's wrong<textarea rows={2} value={problem} onInput={e => setProblem((e.target as HTMLTextAreaElement).value)} /></label>
+      <label>Change<textarea rows={2} value={text} onInput={e => setText((e.target as HTMLTextAreaElement).value)} /></label>
+      <div class="bdrow">
+        <label>Priority
+          <select value={priority} onChange={e => setPriority((e.target as HTMLSelectElement).value as FixPriority)}>
+            <option value="must">must</option>
+            <option value="nice">nice</option>
+          </select>
+        </label>
+        <label>Step<input value={step} onInput={e => setStep((e.target as HTMLInputElement).value)} /></label>
+      </div>
+      <label>File<input value={target} onInput={e => setTarget((e.target as HTMLInputElement).value)} /></label>
+      <label>Diff<textarea class="mono" rows={8} value={diff} onInput={e => setDiff((e.target as HTMLTextAreaElement).value)} /></label>
+      <div class="bdca">
+        <button class="pri" onClick={() => void save()}>Save</button>
+        <button class="sec" onClick={onDone}>Cancel</button>
+      </div>
+    </div>
+  );
+}
+
+function CodeFixEditor({ fix, onDone }: { readonly fix: ReviewFix; readonly onDone: () => void }) {
   const [problem, setProblem] = useState(fix.problem);
   const [text, setText] = useState(fix.fix);
   const [priority, setPriority] = useState<FixPriority>(fix.priority);
@@ -420,13 +502,17 @@ function FixTable({ fixes }: { readonly fixes: readonly ReviewFix[] }) {
           <div class="bdcp">{fix.problem}</div>
           <div class="bdcf">→ {fix.fix}</div>
           {fix.steps.length > 0 && <div class="kd">made by <span class="mono">{fix.steps.map(step => step.label).join(', ')}</span></div>}
+          {fix.pipeline !== undefined && <DiffBlock diff={fix.pipeline.diff} label="the pipeline change" />}
         </div>
       ))}
     </div>
   );
 }
 
-function where(fix: Pick<FixDraft, 'file' | 'symbol' | 'line'>): string {
+function where(fix: Pick<FixDraft, 'file' | 'symbol' | 'line' | 'pipeline'>): string {
+  if (fix.pipeline !== undefined) {
+    return `${fix.pipeline.target} · step ${fix.pipeline.step}`;
+  }
   const parts: string[] = [];
   if (fix.file !== undefined) {
     parts.push(`${fix.file.split('/').at(-1) ?? fix.file}${fix.line !== undefined ? `:${fix.line}` : ''}`);
