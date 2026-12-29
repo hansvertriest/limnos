@@ -2,7 +2,7 @@
  * @mechanic run-store
  * @responsibility Be the only reader and writer of the documented `runs/<id>/` layout.
  * @hides A repository (Repository pattern) over the file system. Hides the folder layout, file names, formatVersion, run-id generation, atomic writes (write-then-rename so a crash never leaves a half file), the pipeline/context/input snapshot, the `extra-context/` folder (per run that added entries, its texts as `note.md` and copies of its files), transcript appends, copying a reused node from a parent run, seeding a patched node's output dir with copies of its previous outputs, and scratch stores (a temporary folder for dry runs that reads existing runs from the real one). the pause request file, the claim file (`claim.json`, created exclusively), Layout version 3: it writes 3 and still reads 1 and 2, a v1 run reading as a reforge without extra context.
- * @interface createRun() → run id + folders; writePauseRequest(id, { after? }) / readPauseRequest(id) → pause-request | none / removePauseRequest(id); create/read/removeClaim(id) (an exclusive create); snapshot(pipeline files, inputs, root); snapshotExtraContext(bound entries) → stored entries; readExtraContext(id) → entries with their text; write/read run, step-run, refs; nodeDirs(step-path) → output and context dirs; appendTranscript / appendLog / appendEvent; copyNode(parent, run, step-path) → the node's state with its paths moved into the run; seedOutputs(previous result, run, step-path) → copies of a patched node's previous outputs in its output dir; listRuns(filter) → summaries, each with its pending pause request; readOutput, readTranscript; readLog(id, step-path, stream) → a command's stdout or stderr; readContext(id, step-path) → the files in the node's context folder with their labels; scratch() → a scratch store and its dispose().
+ * @interface createRun() → run id + folders; writePauseRequest(id, { after? }) / readPauseRequest(id) → pause-request | none / removePauseRequest(id); create/read/removeClaim(id) (an exclusive create); snapshot(pipeline files, inputs, root); snapshotExtraContext(bound entries) → stored entries; readExtraContext(id) → entries with their text; write/read run, step-run, refs; nodeDirs(step-path) → output and context dirs; appendTranscript / appendLog / appendEvent; copyNode(parent, run, step-path) → the node's state with its paths moved into the run; seedOutputs(previous result, run, step-path) → copies of a patched node's previous outputs in its output dir; listRuns(filter) → summaries, each with its pending pause request; readOutput, readTranscript; readLog(id, step-path, stream) → a command's stdout or stderr; readContext(id, step-path) → the files in the node's context folder with their labels; nodeFiles(id, step-run) → where its outputs, transcript, logs and context files are, unread; scratch() → a scratch store and its dispose().
  * @dependsOn run, step-run, refs, step-path-codec, pipeline, engine-event, validation-error, extra-context, pause-request
  * @rejected Each component writing its own files: the layout is a public contract, and scattered writers break it silently.
  * @invariant The layout it writes is exactly the documented one; a layout change bumps formatVersion.
@@ -57,6 +57,18 @@ export interface ContextFile {
   readonly label: string;
   readonly path: string;
   readonly text: string;
+}
+
+/**
+ * Where a node's files are on disk, without reading them: its recorded outputs by name, its
+ * transcript, its two logs and the files of its `context/` folder with their labels. The
+ * transcript and log paths are where they would be; they may not exist.
+ */
+export interface NodeFiles {
+  readonly outputs: Readonly<Record<string, string>>;
+  readonly transcript: string;
+  readonly logs: Readonly<Record<LogStream, string>>;
+  readonly context: readonly Omit<ContextFile, 'text'>[];
 }
 
 /** Thrown when a run folder was written by a format this engine doesn't know. */
@@ -566,6 +578,30 @@ export class RunStore {
    * and are not in this folder. Empty when the node wrote none.
    */
   public async readContext(id: string, node: string): Promise<ContextFile[]> {
+    const files: ContextFile[] = [];
+    for (const file of await this.contextFiles(id, node)) {
+      files.push({ ...file, text: await readText(file.path) ?? '' });
+    }
+    return files;
+  }
+
+  /** Where a node's files are (see NodeFiles), without reading any of them. */
+  public async nodeFiles(id: string, stepRun: StepRun): Promise<NodeFiles> {
+    const dir = this.nodeDir(id, stepRun.path);
+    const outputs: Record<string, string> = {};
+    for (const [name, path] of Object.entries(stepRun.outputs)) {
+      outputs[name] = this.inside(dir, path);
+    }
+    return {
+      outputs,
+      transcript: join(dir, TRANSCRIPT_FILE),
+      logs: { stdout: join(dir, 'stdout.log'), stderr: join(dir, 'stderr.log') },
+      context: await this.contextFiles(id, stepRun.path),
+    };
+  }
+
+  /** The files in a node's `context/` folder, sorted by name, with their labels. */
+  private async contextFiles(id: string, node: string): Promise<Omit<ContextFile, 'text'>[]> {
     if (!RunStore.isRunId(id)) {
       return [];
     }
@@ -579,12 +615,7 @@ export class RunStore {
     } catch {
       return [];
     }
-    const files: ContextFile[] = [];
-    for (const name of names) {
-      const path = join(dir, name);
-      files.push({ label: contextLabel(name), path, text: await readText(path) ?? '' });
-    }
-    return files;
+    return names.map(name => ({ label: contextLabel(name), path: join(dir, name) }));
   }
 
   // ---- events --------------------------------------------------------------------------------

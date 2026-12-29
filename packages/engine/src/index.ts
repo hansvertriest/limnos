@@ -14,7 +14,7 @@ export type { RepoBinding } from './run/repo-binding.js';
 export type { BranchRef, Refs, RepoRefs, RepoRestore, RestoredSlice } from './run/refs.js';
 export type { Fingerprint, FingerprintComponent } from './fingerprint/fingerprint.js';
 export type { StepRun, StepStatus, TokenUsage } from './run/step-run.js';
-export type { ContextFile, RunFilter, TranscriptEntry } from './store/run-store.js';
+export type { ContextFile, NodeFiles, RunFilter, TranscriptEntry } from './store/run-store.js';
 export type { EngineConfig, EngineOverrides, FileSystem, ProcessTable } from './config/engine-config.js';
 export type { Pipeline } from './pipeline/pipeline.js';
 export type { OutputReader, OutputReaders, PipelineStepRef, ReadKind } from './pipeline/output-readers.js';

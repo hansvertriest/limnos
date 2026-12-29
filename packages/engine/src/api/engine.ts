@@ -2,7 +2,7 @@
  * @mechanic engine-api
  * @responsibility Be the engine's whole public surface: one facade object plus the exported types.
  * @hides A Facade and composition root (Factory: `createEngine(config)`). Hides every internal class and how they're wired; nothing else is exported from the package except step-path-codec and the entity types.
- * @interface createEngine(engine-config) → Engine { loadPipeline(path) → pipeline | validation-error[]; startRun(run-request) → RunHandle | validation-error[] (its `to` and `pauseAfter` checked before the run is created); rerun(rerun request, with its pipeline (current files, the parent's snapshot, another file or a folder laid out like a snapshot), its mode (reforge, or patch: each node from the point starts from its parent result), extra context and optional `pauseAfter`) → RunHandle | validation-error[]; planRerun(rerun request) → rerun-preview-result | the same validation-error[]; listRuns(filter) → summaries (with the pending pause request); getRun(id) → run + step-runs + the pending pause request; getStep(id, step-path) → step-run; getNodes(id, step-path) → the step-runs at or under it; readOutput(id, step-path, name); readExtraContext(id) → its entries with their text; readTranscript(id, step-path); readLog(id, step-path, stdout | stderr) → a command's log; readContext(id, step-path) → the files the engine wrote into the node's context folder as label + path + text; listPipelines() → the project's pipeline files (`pipelines/*.yaml`), each loaded (pipeline or validation-error[]); getRunPipeline(id) → the pipeline of a run's snapshot, loaded; outputReaders(id) → for each output of the run's snapshot, the later steps that read it (by context source or template variable); loadPipelineFolder(dir) → the pipeline of a folder laid out like a snapshot, loaded; getRefs(id, repo?); subscribe(listener, filter); recoverOrphanedRuns({ quietMs? }) → the runs it ended (never a paused one); pauseRun(id) → the run | validation-error[] (a plain request; it replaces a pending target); cancelPause(id) → the run | validation-error[] (withdraws a plain or targeted request), both reaching the run's process wherever it executes; resumeRun(id) → RunHandle | validation-error[] (a paused run, continued in place; two resumes never both run it); cancelRun(id) → the run | validation-error[] (a paused run, ended as cancelled) }. RunHandle { runId, subscribe(listener) (replays the run's events published before it subscribed), cancel(), done → run }. Request errors come back as validation errors before a run is created.
+ * @interface createEngine(engine-config) → Engine { loadPipeline(path) → pipeline | validation-error[]; startRun(run-request) → RunHandle | validation-error[] (its `to` and `pauseAfter` checked before the run is created); rerun(rerun request, with its pipeline (current files, the parent's snapshot, another file or a folder laid out like a snapshot), its mode (reforge, or patch: each node from the point starts from its parent result), extra context and optional `pauseAfter`) → RunHandle | validation-error[]; planRerun(rerun request) → rerun-preview-result | the same validation-error[]; listRuns(filter) → summaries (with the pending pause request); getRun(id) → run + step-runs + the pending pause request; getStep(id, step-path) → step-run; getNodes(id, step-path) → the step-runs at or under it; readOutput(id, step-path, name); readExtraContext(id) → its entries with their text; readTranscript(id, step-path); readLog(id, step-path, stdout | stderr) → a command's log; readContext(id, step-path) → the files the engine wrote into the node's context folder as label + path + text; nodeFiles(id, step-path) → where the node's outputs, transcript, logs and context files are, unread (so a client can check sizes first); listPipelines() → the project's pipeline files (`pipelines/*.yaml`), each loaded (pipeline or validation-error[]); getRunPipeline(id) → the pipeline of a run's snapshot, loaded; outputReaders(id) → for each output of the run's snapshot, the later steps that read it (by context source or template variable); loadPipelineFolder(dir) → the pipeline of a folder laid out like a snapshot, loaded; getRefs(id, repo?); subscribe(listener, filter); recoverOrphanedRuns({ quietMs? }) → the runs it ended (never a paused one); pauseRun(id) → the run | validation-error[] (a plain request; it replaces a pending target); cancelPause(id) → the run | validation-error[] (withdraws a plain or targeted request), both reaching the run's process wherever it executes; resumeRun(id) → RunHandle | validation-error[] (a paused run, continued in place; two resumes never both run it); cancelRun(id) → the run | validation-error[] (a paused run, ended as cancelled) }. RunHandle { runId, subscribe(listener) (replays the run's events published before it subscribed), cancel(), done → run }. Request errors come back as validation errors before a run is created.
  * @dependsOn run-pause, pipeline-loader, pipeline-validator, template-engine, input-binder, pipeline-runner, rerun-planner, step-runner, stack-runner, run-workspace, run-store, event-bus, event-journal, git-client, step-executor, agent-step-executor, command-step-executor, context-resolver, output-collector, fingerprinter, step-path-codec, engine-config, pipeline, run, step-run, refs, engine-event, validation-error, run-request, step-path, repo-binding, rerun-plan, extra-context, rerun-preview, rerun-preview-result, orphan-recovery, run-claim, pause-target, pause-request, output-readers
  * @rejected Exporting the classes for clients to compose: every client then depends on internals and can't survive a refactor.
  * @invariant Returns plain data or handles, never formatted text.
@@ -48,7 +48,7 @@ import { pauseTarget } from '../runner/pause-target.js';
 import { StackRunner } from '../runner/stack-runner.js';
 import { StepRunner } from '../runner/step-runner.js';
 import { RunStore, SNAPSHOT_PIPELINE_FILE } from '../store/run-store.js';
-import type { ContextFile, RunFilter, TranscriptEntry } from '../store/run-store.js';
+import type { ContextFile, NodeFiles, RunFilter, TranscriptEntry } from '../store/run-store.js';
 import { stepPathCodec } from '../step-path/step-path-codec.js';
 import type { StepPath } from '../step-path/step-path.js';
 import { TemplateEngine } from '../template/template-engine.js';
@@ -147,6 +147,12 @@ export interface Engine {
    * existing files (outputs, repo files, `file:` sources) is not among them.
    */
   readContext(runId: string, step: StepPath): Promise<ContextFile[] | undefined>;
+  /**
+   * Where a node's files are on disk, without reading them: its outputs by name, its transcript,
+   * its logs and its context files with their labels; undefined if there is no such node. Lets a
+   * client check a file's size before it reads it.
+   */
+  nodeFiles(runId: string, step: StepPath): Promise<NodeFiles | undefined>;
   /**
    * Loads and validates the pipeline of a folder laid out like a run's snapshot: its
    * `pipeline.yaml`, with instructions and `file:` context resolved inside the folder. `dir` is
@@ -508,6 +514,11 @@ class LimnosEngine implements Engine {
   public async readContext(runId: string, step: StepPath): Promise<ContextFile[] | undefined> {
     const node = await this.findNode(runId, step);
     return node === undefined ? undefined : this.store.readContext(runId, node.path);
+  }
+
+  public async nodeFiles(runId: string, step: StepPath): Promise<NodeFiles | undefined> {
+    const node = await this.findNode(runId, step);
+    return node === undefined ? undefined : this.store.nodeFiles(runId, node);
   }
 
   public async listPipelines(): Promise<PipelineFile[]> {

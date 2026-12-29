@@ -1,6 +1,6 @@
 import { mkdtemp, readFile, rm, writeFile, mkdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { Pipeline } from '../pipeline/pipeline.js';
 import { RUN_FORMAT_VERSION } from '../run/run.js';
@@ -165,6 +165,16 @@ describe('RunStore', () => {
       { label: 'current slice', path: slice, text: '{"id":"a"}\n' },
     ]);
     expect(await store.readContext(id, 'scope')).toEqual([]);
+  });
+
+  it('says where a node\'s files are without reading them', async () => {
+    const id = await store.createRun();
+    const input = await store.writeContextFile(id, 'scope', 'input-goal.txt', 'ship it');
+    const files = await store.nodeFiles(id, { ...stepRun('scope', 0), outputs: { scope: 'out/scope.md' } });
+    expect(files.outputs['scope']).toBe(join(dirname(input), '..', 'out', 'scope.md'));
+    expect(files.transcript).toBe(join(dirname(input), '..', 'transcript.jsonl'));
+    expect(files.logs.stderr).toBe(join(dirname(input), '..', 'stderr.log'));
+    expect(files.context).toEqual([{ label: 'input goal', path: input }]);
   });
 
   it('snapshots the pipeline, its referenced files and file inputs', async () => {
