@@ -117,6 +117,60 @@ describe('CommandStepExecutor', () => {
   });
 });
 
+describe('CommandStepExecutor warnings', () => {
+  function collecting(warnings: string[], onLog?: (text: string) => void): ExecutionSink {
+    return {
+      log: (_stream, text) => onLog?.(text),
+      message: () => undefined,
+      warning: raw => {
+        warnings.push(raw);
+        return Promise.resolve({ kept: true as const, message: raw });
+      },
+    };
+  }
+
+  it('passes each non-empty line of $LIMNOS_WARNINGS to the sink after a success, then removes the file', async () => {
+    const warnings: string[] = [];
+    const result = await new CommandStepExecutor().execute(
+      invocation('echo "too many open questions" >> "$LIMNOS_WARNINGS"; echo >> "$LIMNOS_WARNINGS"; echo "  slow  " >> "$LIMNOS_WARNINGS"; echo "$LIMNOS_WARNINGS" > where.txt'),
+      collecting(warnings),
+    );
+    expect(result.ok).toBe(true);
+    // Raw lines: step-warnings trims and decides what is kept.
+    expect(warnings).toEqual(['too many open questions', '  slow  ']);
+    const file = (await readFile(join(dir, 'where.txt'), 'utf8')).trim();
+    expect(file.startsWith(dir)).toBe(false);
+    await expect(readFile(file, 'utf8')).rejects.toThrow();
+  });
+
+  it('reads the warnings of a failed command, and never fails one for its warnings file (r19)', async () => {
+    const warnings: string[] = [];
+    const failed = await new CommandStepExecutor().execute(invocation('echo broken >> "$LIMNOS_WARNINGS"; exit 3'), collecting(warnings));
+    expect(failed).toMatchObject({ ok: false, exitCode: 3 });
+    expect(warnings).toEqual(['broken']);
+    const removed: string[] = [];
+    const ok = await new CommandStepExecutor().execute(invocation('rm -f "$LIMNOS_WARNINGS"'), collecting(removed));
+    expect(ok.ok).toBe(true);
+    expect(removed).toEqual([]);
+  });
+
+  it('reads the warnings of a cancelled command', async () => {
+    const warnings: string[] = [];
+    const cancel = new AbortController();
+    const result = await new CommandStepExecutor(process.env, 300).execute(
+      invocation('echo "half done" >> "$LIMNOS_WARNINGS"; echo started; sleep 30 & wait'),
+      collecting(warnings, text => {
+        if (text.includes('started')) {
+          cancel.abort();
+        }
+      }),
+      cancel.signal,
+    );
+    expect(result).toMatchObject({ ok: false, error: 'cancelled' });
+    expect(warnings).toEqual(['half done']);
+  }, 15_000);
+});
+
 describe('ExecutorRegistry', () => {
   it('finds a registered executor and explains a missing one', () => {
     const registry = new ExecutorRegistry({ command: new CommandStepExecutor() });

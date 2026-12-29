@@ -142,6 +142,32 @@ After the step, every declared file must exist and pass its type; otherwise the 
   may only name the run's repos (omitted = all repos); `dependsOn` may only name earlier slices; no
   other keys. Order is list order.
 
+## Step warnings
+
+A step can warn about its own work. A warning never blocks or fails anything: it signals that
+something isn't going optimally, and the CLI and the UI show it on the node. Nothing is declared
+in the YAML.
+
+- **Agent steps** have the `warn` tool (`mcp__limnos__warn`, input `{ message }`) in every session.
+  It is always allowed, whatever `tools` and `permissionMode` say, so don't list it. The tool
+  explains itself to the agent; say in the step's instructions *when* to warn. It answers
+  `recorded`, or why the warning wasn't kept.
+- **Command steps** get the env var `LIMNOS_WARNINGS`: the path of a fresh file. Each non-empty line
+  the command writes to it is one warning, read when the command exits (also when it fails or is
+  cancelled). Example: `echo "3 tests skipped" >> "$LIMNOS_WARNINGS"`.
+
+Each warning is trimmed and put on one line, cut at 300 characters. Empty warnings and duplicates
+are dropped, and a node keeps at most 10. A failed node keeps its warnings, and a reused node keeps
+its parent's. A patched or fresh node starts without any. Warnings don't count in the fingerprint.
+
+An instructions snippet for an architect step:
+
+```md
+When you finish, count the open questions in your design. If there are more than five, call the
+`warn` tool with "too many open questions (<n>)" before your final message, so the user knows the
+design needs another round. Carry on with the step either way.
+```
+
 ## Templates
 
 `{{…}}` in `prompt` and `run`. Every variable is checked at validation for the step's position.

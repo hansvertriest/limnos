@@ -1,21 +1,25 @@
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { Options, SDKMessage } from '@anthropic-ai/claude-agent-sdk';
+import type { McpServerConfig, Options, SDKMessage } from '@anthropic-ai/claude-agent-sdk';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { assistant, result, scriptedSession, toolResults } from '../testing/fake-agent-session.js';
-import { AgentStepExecutor, taskMessage } from './agent-step-executor.js';
+import { AgentStepExecutor, taskMessage, WARN_TOOL } from './agent-step-executor.js';
 import type { QueryFunction } from './agent-step-executor.js';
 import type { ExecutionSink } from './step-executor.js';
 import type { AgentInvocation } from './step-invocation.js';
 
 let dir: string;
 let messages: [string, string][];
+let warnings: string[];
 let calls: { prompt: string; options: Options }[];
 const sink: ExecutionSink = {
   log: () => undefined,
   message: (role, text) => messages.push([role, text]),
-  warning: raw => Promise.resolve({ kept: true as const, message: raw }),
+  warning: raw => {
+    warnings.push(raw);
+    return Promise.resolve(raw === 'again' ? { kept: false as const, reason: 'this warning was already recorded' } : { kept: true as const, message: raw });
+  },
 };
 
 /** A fake `query()` that records its call and yields the scripted messages. */
@@ -44,6 +48,7 @@ function invocation(extra: Partial<AgentInvocation> = {}): AgentInvocation {
 beforeEach(async () => {
   dir = await mkdtemp(join(tmpdir(), 'limnos-agent-'));
   messages = [];
+  warnings = [];
   calls = [];
 });
 
@@ -66,7 +71,9 @@ describe('AgentStepExecutor options', () => {
       permissionMode: 'acceptEdits',
       permissionPrompts: 'none',
       tools: ['Read', 'Write'],
-      allowedTools: ['Read', 'Write'],
+      // The warn tool is always allowed, beside the allowlist (r22).
+      allowedTools: ['Read', 'Write', 'mcp__limnos__warn'],
+      mcpServers: { limnos: expect.objectContaining({ type: 'sdk', name: 'limnos' }) as unknown },
       model: 'claude-haiku-4-5',
       maxTurns: 5,
       env: { PATH: '/bin', STEP: 'yes', CLAUDE_AGENT_SDK_CLIENT_APP: 'limnos/0.0.0' },
@@ -83,6 +90,7 @@ describe('AgentStepExecutor options', () => {
     expect(options).not.toHaveProperty('model');
     expect(options).not.toHaveProperty('maxTurns');
     expect(options).toMatchObject({ permissionMode: 'bypassPermissions', allowDangerouslySkipPermissions: true });
+    expect(options.allowedTools).toEqual(['mcp__limnos__warn']);
   });
 
   it('fails without starting a session when the instructions file is missing', async () => {
@@ -251,5 +259,52 @@ describe('AgentStepExecutor cancel', () => {
     const outcome = await new AgentStepExecutor(fakeQuery(() => scriptedSession('done')), {}).execute(invocation(), sink, cancel.signal);
     expect(outcome).toMatchObject({ ok: false, error: 'cancelled' });
     expect(calls).toHaveLength(0);
+  });
+});
+
+/** Calls a tool of a session's in-process MCP server, the way the SDK does when the agent uses it. */
+async function callTool(options: Options, server: string, name: string, args: Record<string, unknown>): Promise<unknown> {
+  const config = options.mcpServers?.[server] as (McpServerConfig & { instance?: { _registeredTools?: Record<string, { handler: (a: unknown, extra: unknown) => Promise<unknown> }> } }) | undefined;
+  const registered = config?.instance?._registeredTools?.[name];
+  if (registered === undefined) {
+    throw new Error(`no tool ${server}/${name}`);
+  }
+  return registered.handler(args, {});
+}
+
+describe('AgentStepExecutor warn tool', () => {
+  it('gives every session the warn tool, passing the raw text to the sink and answering what became of it', async () => {
+    const answers: unknown[] = [];
+    const executor = new AgentStepExecutor(params => {
+      calls.push(params);
+      return (async function* () {
+        answers.push(await callTool(params.options, 'limnos', 'warn', { message: 'too many open questions' }));
+        answers.push(await callTool(params.options, 'limnos', 'warn', { message: 'again' }));
+        yield* scriptedSession('done');
+      })();
+    }, {});
+    // A narrow allowlist and the strictest mode still leave the warn tool allowed (r22).
+    const outcome = await executor.execute(invocation({ tools: ['Read'], permissionMode: 'default' }), sink);
+    expect(outcome.ok).toBe(true);
+    expect(warnings).toEqual(['too many open questions', 'again']);
+    expect(answers).toEqual([
+      { content: [{ type: 'text', text: 'recorded' }] },
+      { content: [{ type: 'text', text: 'not recorded: this warning was already recorded' }] },
+    ]);
+    expect(calls[0]?.options.tools).toEqual(['Read']);
+    expect(calls[0]?.options.allowedTools).toContain(WARN_TOOL);
+    // No wording about warnings in the prompt: the tool description is it.
+    expect(calls[0]?.prompt).not.toMatch(/warn/i);
+  });
+
+  it('answers instead of erroring when recording the warning fails (r19)', async () => {
+    let answer: unknown;
+    const failing = { ...sink, warning: () => Promise.reject(new Error('disk full')) };
+    const executor = new AgentStepExecutor(params => (async function* () {
+      answer = await callTool(params.options, 'limnos', 'warn', { message: 'x' });
+      yield* scriptedSession('done');
+    })(), {});
+    expect((await executor.execute(invocation(), failing)).ok).toBe(true);
+    expect(answer).toEqual({ content: [{ type: 'text', text: 'not recorded: disk full' }] });
   });
 });

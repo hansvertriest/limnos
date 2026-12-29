@@ -1,20 +1,25 @@
 /**
  * @mechanic command-step-executor
  * @responsibility Run a command step as a shell process.
- * @hides A step-executor. Hides spawning the shell in the cwd, env merge, streaming stdout/stderr to the sink (the step-runner saves them as the node's logs), exit code → result, and stopping the shell's process group when the run is cancelled (SIGTERM, then SIGKILL after a grace period or when the cancel is forced).
+ * @hides A step-executor. Hides spawning the shell in the cwd, env merge, streaming stdout/stderr to the sink (the step-runner saves them as the node's logs), exit code → result, a fresh temporary warnings file per execution (outside the run folder, its path in `$LIMNOS_WARNINGS`; after the process exits, whether it succeeded, failed or was cancelled, each non-empty line goes to `sink.warning` and the file is removed; missing or unreadable means no warnings), and stopping the shell's process group when the run is cancelled (SIGTERM, then SIGKILL after a grace period or when the cancel is forced).
  * @interface step-invocation + sink → step-result.
  * @dependsOn step-executor, step-invocation, step-result, git-client
  * @rejected None worth keeping: inlining spawn in the runner is the naive option and breaks the Strategy.
  */
 import { spawn } from 'node:child_process';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { withoutLeakyGitEnv } from '../git/git-client.js';
 import { CANCELLED_ERROR, CancelRequest } from './step-executor.js';
 import type { ExecutionSink, StepExecutor } from './step-executor.js';
-import type { StepInvocation } from './step-invocation.js';
+import type { CommandInvocation, StepInvocation } from './step-invocation.js';
 import type { StepResult } from './step-result.js';
 
 /** How long a cancelled command gets between SIGTERM and SIGKILL. */
 export const KILL_GRACE_MS = 5000;
+/** The env var that holds the path of the file a command writes its warnings to, one per line. */
+export const WARNINGS_ENV = 'LIMNOS_WARNINGS';
 
 export class CommandStepExecutor implements StepExecutor {
   constructor(
@@ -22,19 +27,29 @@ export class CommandStepExecutor implements StepExecutor {
     private readonly killGraceMs = KILL_GRACE_MS,
   ) {}
 
-  public execute(invocation: StepInvocation, sink: ExecutionSink, signal?: AbortSignal): Promise<StepResult> {
+  public async execute(invocation: StepInvocation, sink: ExecutionSink, signal?: AbortSignal): Promise<StepResult> {
     if (invocation.kind !== 'command') {
-      return Promise.resolve({ ok: false, error: `the command executor can't run a ${invocation.kind} step`, durationMs: 0 });
+      return { ok: false, error: `the command executor can't run a ${invocation.kind} step`, durationMs: 0 };
     }
     if (signal?.aborted === true) {
-      return Promise.resolve({ ok: false, error: CANCELLED_ERROR, durationMs: 0 });
+      return { ok: false, error: CANCELLED_ERROR, durationMs: 0 };
     }
+    const warnings = await WarningsFile.create();
+    try {
+      return await this.spawn(invocation, sink, warnings, signal);
+    } finally {
+      // Read after the process exits, whatever its outcome (success, failure or cancel).
+      await warnings.forward(sink);
+    }
+  }
+
+  private spawn(invocation: CommandInvocation, sink: ExecutionSink, warnings: WarningsFile, signal?: AbortSignal): Promise<StepResult> {
     const started = Date.now();
     return new Promise(resolve => {
       const child = spawn(invocation.command, {
         shell: true,
         cwd: invocation.cwd,
-        env: { ...withoutLeakyGitEnv(this.baseEnv), ...invocation.env },
+        env: { ...withoutLeakyGitEnv(this.baseEnv), ...invocation.env, ...warnings.path !== undefined ? { [WARNINGS_ENV]: warnings.path } : {} },
         stdio: ['ignore', 'pipe', 'pipe'],
         // Its own process group, so a cancel stops the shell and everything it started.
         detached: true,
@@ -87,5 +102,42 @@ export class CommandStepExecutor implements StepExecutor {
         resolve({ ok: false, error, ...code !== null ? { exitCode: code } : {}, durationMs });
       });
     });
+  }
+}
+
+/**
+ * One execution's warnings file: a fresh temporary file outside the run folder, at
+ * `$LIMNOS_WARNINGS`. Each non-empty line goes to the sink as it is (step-warnings decides what is
+ * kept); a missing or unreadable file means no warnings, never a failure (r19).
+ */
+class WarningsFile {
+  private constructor(private readonly dir: string | undefined, public readonly path: string | undefined) {}
+
+  public static async create(): Promise<WarningsFile> {
+    try {
+      const dir = await mkdtemp(join(tmpdir(), 'limnos-warnings-'));
+      const path = join(dir, 'warnings.txt');
+      await writeFile(path, '');
+      return new WarningsFile(dir, path);
+    } catch {
+      return new WarningsFile(undefined, undefined);
+    }
+  }
+
+  /** Hands every non-empty line to the sink, then removes the file. */
+  public async forward(sink: ExecutionSink): Promise<void> {
+    if (this.dir === undefined || this.path === undefined) {
+      return;
+    }
+    try {
+      const text = await readFile(this.path, 'utf8').catch(() => '');
+      for (const line of text.split(/\r?\n/)) {
+        if (line.trim() !== '') {
+          await sink.warning(line).catch(() => undefined);
+        }
+      }
+    } finally {
+      await rm(this.dir, { recursive: true, force: true }).catch(() => undefined);
+    }
   }
 }
