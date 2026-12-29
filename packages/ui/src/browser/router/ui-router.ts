@@ -27,7 +27,7 @@ export type Route =
  * Two routes with the same page key are the same page, so the shell keeps its scroll between them.
  */
 export function pageKey(route: Route): string {
-  return route.screen === 'run' || route.screen === 'rerun' ? `${route.screen}/${route.runId}` : route.screen;
+  return route.screen === 'run' || route.screen === 'rerun' || route.screen === 'review' ? `${route.screen}/${route.runId}` : route.screen;
 }
 
 /**

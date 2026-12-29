@@ -40,11 +40,14 @@ describe('ui-router page key', () => {
   it('stays the same when only the node or tab changes on one run', () => {
     expect(pageKey({ screen: 'run', runId: 'a', node: 'plan', tab: 'tx' })).toBe(pageKey({ screen: 'run', runId: 'a' }));
     expect(pageKey({ screen: 'runs', pipeline: 'p' })).toBe(pageKey({ screen: 'runs' }));
+    expect(pageKey({ screen: 'review', runId: 'a', subject: 'web' })).toBe(pageKey({ screen: 'review', runId: 'a' }));
   });
 
   it('changes with the screen or the run', () => {
     expect(pageKey({ screen: 'run', runId: 'a' })).not.toBe(pageKey({ screen: 'run', runId: 'b' }));
     expect(pageKey({ screen: 'run', runId: 'a' })).not.toBe(pageKey({ screen: 'rerun', runId: 'a' }));
     expect(pageKey({ screen: 'runs' })).not.toBe(pageKey({ screen: 'new' }));
+    expect(pageKey({ screen: 'review', runId: 'a' })).not.toBe(pageKey({ screen: 'review', runId: 'b' }));
+    expect(pageKey({ screen: 'review', runId: 'a' })).not.toBe(pageKey({ screen: 'run', runId: 'a' }));
   });
 });
