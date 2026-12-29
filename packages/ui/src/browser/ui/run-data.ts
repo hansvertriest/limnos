@@ -61,7 +61,7 @@ export function useSlices(state: RunViewState, pipeline: Pipeline | undefined, s
       return [];
     }
     const output = await api.readOutput(state.run.id, source.step, source.output);
-    const parsed = JSON.parse(output.text) as { slices?: Slice[] } | Slice[];
+    const parsed = JSON.parse(output.text ?? 'null') as { slices?: Slice[] } | Slice[];
     return Array.isArray(parsed) ? parsed : parsed.slices ?? [];
   });
   return key === null ? { kind: 'ready', value: [] } : resource;

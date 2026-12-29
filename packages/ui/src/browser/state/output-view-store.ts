@@ -238,7 +238,7 @@ export class OutputViewStore {
   private async loadOutput(generation: number, runId: string, path: string, name: string): Promise<void> {
     try {
       const content = await this.api.readOutput(runId, path, name);
-      this.outputs.set(outputKey(runId, path, name, content.hash), content);
+      this.outputs.set(outputKey(runId, path, name, content.hash ?? ''), content);
       if (generation === this.generation) {
         this.dispatch({ type: 'loaded', content });
       }

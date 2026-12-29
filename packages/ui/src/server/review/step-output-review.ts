@@ -99,6 +99,9 @@ export class StepOutputReview {
     if (output === undefined) {
       throw new OutputReviewRefused(`${path} has no output ${body.output}`);
     }
+    if (output.tooLarge !== undefined) {
+      throw new OutputReviewRefused(`${body.output} is too large to show (${output.tooLarge.bytes} bytes); it takes no line comments`);
+    }
     if (!COMMENTABLE_OUTPUT_TYPES.includes(output.type)) {
       throw new OutputReviewRefused(`${body.output} is ${output.type}; only md and summary outputs take line comments`);
     }

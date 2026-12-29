@@ -1,12 +1,11 @@
 /**
  * @entity ui-api-contract
- * @holds The wire contract shared by server and browser: the routes, and only the shapes that differ from engine types: run view (run + nodes in run order, each with its user-form label + refs + `owned`, and the pending pause request), pipeline entry (path, name, inputs, valid, validation errors), api error, node log, node output (its text, type and hash), node context entry, the start-run body (with `pauseAfter`), the rerun body (with `pauseAfter`), stream frames (snapshot, event with its sequence number, run-list change, end), the one multiplexed stream (its topics, their key and its frames; the buddy topic keyed by subject key), the review subject, the step review list, step provenance, the output review and its bodies, and the Review Buddy's shapes (fix with the steps it concerns, fix draft (code, output or pipeline location) and patch, the fix list as markdown, buddy context (finding, file, symbol, comment, or output and line), conversation entry, buddy view, its bodies and its stream frames, run fixes with a section per PR and per step), and speech (its status, a transcription, the speak body and their limits). Every other shape is the engine's exported type, imported with `import type` and re-exported.
+ * @holds The wire contract shared by server and browser: the routes, and only the shapes that differ from engine types: run view (run + nodes in run order, each with its user-form label + refs + `owned`, and the pending pause request), pipeline entry (path, name, inputs, valid, validation errors), api error, node log, node output (its text, type and hash), node context entry, the shown-file limit and the too-large state a file over it is answered with (instead of its text), the raw file route, the start-run body (with `pauseAfter`), the rerun body (with `pauseAfter`), stream frames (snapshot, event with its sequence number, run-list change, end), the one multiplexed stream (its topics, their key and its frames; the buddy topic keyed by subject key), the review subject, the step review list, step provenance, the output review and its bodies, and the Review Buddy's shapes (fix with the steps it concerns, fix draft (code, output or pipeline location) and patch, the fix list as markdown, buddy context (finding, file, symbol, comment, or output and line), conversation entry, buddy view, its bodies and its stream frames, run fixes with a section per PR and per step), and speech (its status, a transcription, the speak body and their limits). Every other shape is the engine's exported type, imported with `import type` and re-exported.
  * @invariant The only module browser code imports for types; it holds type-only imports from the engine and no runtime code from it.
  * @invariant A shape is added here only when the wire differs from the engine type.
  * @dependsOn run, step-run, refs, engine-event, validation-error, rerun-preview-result, run-request, extra-context, pipeline, review-subject
  */
 import type {
-  ContextFile,
   EngineEvent,
   InputSpec,
   LogStream,
@@ -17,6 +16,7 @@ import type {
   RunStatus,
   RunSummary,
   StepRun,
+  TranscriptEntry,
   ValidationError,
 } from '@limnos/engine';
 
@@ -66,6 +66,8 @@ export const routes = {
   transcript: (runId: string, path: string) => `${routes.node(runId, path)}/transcript`,
   logs: (runId: string, path: string, stream: LogStream) => `${routes.node(runId, path)}/logs/${stream}`,
   context: (runId: string, path: string) => `${routes.node(runId, path)}/context`,
+  /** A file a view shows, streamed raw as `text/plain` (for a file too large to show): open it in a new tab. */
+  raw: (runId: string, path: string, file: RawFile) => `${routes.node(runId, path)}/raw/${rawSegment(file)}`,
   review: (runId: string) => `${routes.run(runId)}/review`,
   prReview: (runId: string, pr: string) => `${routes.review(runId)}/${encodeURIComponent(pr)}`,
   steps: (runId: string) => `${routes.run(runId)}/steps`,
@@ -207,24 +209,74 @@ export type ApiError =
   | { readonly errors: readonly ValidationError[] }
   | { readonly message: string };
 
-/** `GET …/logs/:stream`; `text` is null when the node wrote nothing to that stream. */
+/**
+ * The largest file limnos shows as text (1 MiB). A file over it is never read into a response:
+ * the route answers `tooLarge` instead of its text, and the view offers the raw route.
+ */
+export const MAX_SHOWN_BYTES = 1024 * 1024;
+
+/** A file too large to show: its size and the limit, both in bytes. */
+export interface TooLarge {
+  readonly bytes: number;
+  readonly limit: number;
+}
+
+/** A file a view can show, by what the raw route names it: one of a node's files. */
+export type RawFile =
+  | { readonly kind: 'output'; readonly name: string }
+  | { readonly kind: 'log'; readonly stream: LogStream }
+  | { readonly kind: 'transcript' }
+  /** A file the engine wrote into the node's context folder, by its index in `GET …/context`. */
+  | { readonly kind: 'context'; readonly index: number }
+  /** The node's instructions file, as the run's snapshot holds it. */
+  | { readonly kind: 'instructions' };
+
+function rawSegment(file: RawFile): string {
+  switch (file.kind) {
+    case 'output':
+      return `output/${encodeURIComponent(file.name)}`;
+    case 'log':
+      return `logs/${file.stream}`;
+    case 'context':
+      return `context/${file.index}`;
+    case 'transcript':
+    case 'instructions':
+      return file.kind;
+  }
+}
+
+/** `GET …/logs/:stream`; `text` is null when the node wrote nothing to that stream, and when it is `tooLarge`. */
 export interface NodeLog {
   readonly stream: LogStream;
   readonly text: string | null;
+  readonly tooLarge?: TooLarge;
 }
 
-/** `GET …/output/:name`. */
-export interface NodeOutput {
+/** `GET …/output/:name`: its text and hash, or `tooLarge` (then neither: it can't be viewed or commented). */
+export type NodeOutput = {
   readonly name: string;
-  readonly text: string;
   /** Its type, from the snapshot's output spec (step-review). */
   readonly type: StepOutputType;
-  /** sha-256 of its bytes (hex), the hash a viewed mark is stamped with. */
-  readonly hash: string;
+} & (
+  | {
+    readonly text: string;
+    /** sha-256 of its bytes (hex), the hash a viewed mark is stamped with. */
+    readonly hash: string;
+    readonly tooLarge?: undefined;
+  }
+  | { readonly tooLarge: TooLarge; readonly text?: undefined; readonly hash?: undefined }
+);
+
+/** `GET …/context`: a file the engine wrote for the node's context; its text, or `tooLarge`. */
+export interface NodeContextEntry {
+  readonly label: string;
+  readonly path: string;
+  readonly text?: string;
+  readonly tooLarge?: TooLarge;
 }
 
-/** `GET …/context`: a file the engine wrote for the node's context. */
-export type NodeContextEntry = ContextFile;
+/** `GET …/transcript`: the node's transcript entries, or `tooLarge` when its file is over the limit. */
+export type NodeTranscript = readonly TranscriptEntry[] | { readonly tooLarge: TooLarge };
 
 /** `GET runs/:id/pipeline`: the run's snapshot pipeline, or why it no longer loads. */
 export type RunPipeline =
@@ -614,6 +666,8 @@ export interface StepOutputEntry {
   readonly hash?: string;
   /** Its size in bytes, when it exists. */
   readonly size?: number;
+  /** Set when it is over the shown limit: it can't be opened as text, viewed or commented. */
+  readonly tooLarge?: TooLarge;
   /** Marked viewed at its current hash. */
   readonly viewed: boolean;
   /** Line comments on it. */
@@ -686,11 +740,14 @@ export interface StepOutputReader {
   readonly prs: readonly string[];
 }
 
-/** A file of the node's context bundle; `text` only for files the engine wrote. */
+/** A file of the node's context bundle; `text` (or `tooLarge`) only for files the engine wrote, with `index` for the raw route. */
 export interface ProvenanceContextFile {
   readonly label: string;
   readonly path: string;
   readonly text?: string;
+  readonly tooLarge?: TooLarge;
+  /** Its index among the engine-written files (`RawFile` `context`). */
+  readonly index?: number;
 }
 
 /**
@@ -715,7 +772,7 @@ export interface StepProvenance {
   /** The command as written in the pipeline (command). */
   readonly command?: string;
   /** The instructions file: as written in the pipeline, and its text as the run used it. */
-  readonly instructions?: { readonly path: string; readonly text?: string };
+  readonly instructions?: { readonly path: string; readonly text?: string; readonly tooLarge?: TooLarge };
   readonly context: readonly ProvenanceContextFile[];
   readonly model?: string;
   readonly tools?: readonly string[];

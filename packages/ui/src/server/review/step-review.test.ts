@@ -1,13 +1,31 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { stepPathCodec } from '@limnos/engine';
-import type { ContextFile, OutputReaders, StepPath } from '@limnos/engine';
+import type { OutputReaders, StepPath } from '@limnos/engine';
 import { RunPipelines } from '../buddy/run-pipeline.js';
 import { pipelineFixture } from '../buddy/pipeline-fixture.test-support.js';
 import type { PipelineFixture } from '../buddy/pipeline-fixture.test-support.js';
 import { StepReview, sha256 } from './step-review.js';
-import type { StepReviewEngine } from './step-review.js';
+import type { StepReviewEngine, StepTexts } from './step-review.js';
+import { ShownFiles } from '../shown-file.js';
+import type { ShownContextFile } from '../shown-file.js';
 
 const key = (step: StepPath): string => stepPathCodec.format(step, 'user');
+
+/** Guarded reads over a fake output reader: a text over `limit` bytes is too large to show. */
+function textsOver(read: StepReviewEngine['readOutput'], context: (step: StepPath) => ShownContextFile[] = () => [], limit = 1000): StepTexts {
+  return {
+    files: new ShownFiles(limit),
+    output: async (id, step, name) => {
+      const text = await read(id, step, name);
+      if (text === undefined) {
+        return { kind: 'missing' };
+      }
+      const bytes = Buffer.byteLength(text, 'utf8');
+      return bytes > limit ? { kind: 'tooLarge', tooLarge: { bytes, limit } } : { kind: 'text', text, bytes };
+    },
+    context: (_id, step) => Promise.resolve(context(step)),
+  };
+}
 
 const OUTPUTS: Record<string, string> = {
   'plan plan': 'The plan.\nStep two.\n',
@@ -38,13 +56,13 @@ describe('StepReview', () => {
         reads++;
         return Promise.resolve(id === 'r' ? OUTPUTS[`${key(step)} ${name}`] : undefined);
       },
-      readContext: (_id, step) => Promise.resolve(key(step) === 'build:01/implement'
-        ? [{ label: 'current slice', path: '/ctx/slice.json', text: '{"id":"model"}' } satisfies ContextFile]
-        : []),
       outputReaders: id => Promise.resolve(id === 'r' ? READERS : undefined),
     };
+    const context = (step: StepPath): ShownContextFile[] => key(step) === 'build:01/implement'
+      ? [{ label: 'current slice', path: '/ctx/slice.json', shown: { kind: 'text', text: '{"id":"model"}', bytes: 14 } }]
+      : [];
     const pipelines = new RunPipelines(fixture.runEngine);
-    review = new StepReview(engine, pipelines, { prSteps: () => Promise.resolve([{ id: 'app', steps: ['build/01-model/implement'] }, { id: 'app:2', steps: ['build/02-api/implement', 'test'] }]) });
+    review = new StepReview(engine, pipelines, { prSteps: () => Promise.resolve([{ id: 'app', steps: ['build/01-model/implement'] }, { id: 'app:2', steps: ['build/02-api/implement', 'test'] }]) }, textsOver(engine.readOutput, context));
   });
 
   afterEach(() => fixture.remove());
@@ -76,12 +94,28 @@ describe('StepReview', () => {
     const engine: StepReviewEngine = { getRun: pending, getNodes: () => Promise.resolve([]), readOutput: (_id, step, name) => {
       reads += key(step) === 'plan' ? 1 : 0;
       return Promise.resolve(OUTPUTS[`${key(step)} ${name}`]);
-    }, readContext: () => Promise.resolve([]), outputReaders: () => Promise.resolve([]) };
-    const list = await new StepReview(engine, pipelines, { prSteps: () => Promise.resolve([]) }).list('r');
+    }, outputReaders: () => Promise.resolve([]) };
+    const list = await new StepReview(engine, pipelines, { prSteps: () => Promise.resolve([]) }, textsOver(engine.readOutput)).list('r');
     const plan = list?.entries[0];
     expect(plan?.type === 'node' && [plan.path, plan.status, plan.outputs.map(o => [o.name, o.exists])]).toEqual(['plan', 'pending', [['plan', false], ['summary', false]]]);
     expect(reads).toBe(0);
     expect(list?.progress.present).toBe(3);
+  });
+
+  it('lists an output over the shown limit with its size and no hash, and reads it as too large', async () => {
+    const pipelines = new RunPipelines(fixture.runEngine);
+    const engine: StepReviewEngine = {
+      getRun: id => fixture.runEngine.getRun(id),
+      getNodes: () => Promise.resolve([]),
+      readOutput: (_id, step, name) => Promise.resolve(OUTPUTS[`${key(step)} ${name}`]),
+      outputReaders: () => Promise.resolve([]),
+    };
+    const big = new StepReview(engine, pipelines, { prSteps: () => Promise.resolve([]) }, textsOver(engine.readOutput, () => [], 10));
+    const plan = (await big.list('r'))?.entries[0];
+    expect(plan?.type === 'node' && plan.outputs[0]).toEqual({ name: 'plan', type: 'md', exists: true, size: 20, tooLarge: { bytes: 20, limit: 10 }, viewed: false, comments: 0 });
+    expect(plan?.type === 'node' && plan.outputs[1]?.tooLarge).toBeUndefined();
+    expect(await big.output('r', 'plan', 'plan')).toEqual({ type: 'md', tooLarge: { bytes: 20, limit: 10 } });
+    expect(await big.hashOf('r', 'plan', 'plan')).toBeUndefined();
   });
 
   it('answers undefined for an unknown run', async () => {
@@ -120,7 +154,7 @@ describe('StepReview', () => {
     const first = await review.node('r', 'build/01-model/implement');
     expect(first?.outputs.find(o => o.name === 'summary')?.readers.map(r => r.path)).toEqual(['build/02-api/implement']);
     expect(first?.context.map(c => c.label)).toEqual(['file context/rules.md', 'current slice']);
-    expect(first?.context[1]?.text).toBe('{"id":"model"}');
+    expect(first?.context[1]).toMatchObject({ text: '{"id":"model"}', index: 0 });
     expect(first).toMatchObject({ prompt: 'Implement the slice.', promptAsWritten: true });
     const slicer = await review.node('r', 'slicer');
     expect(slicer?.outputs.find(o => o.name === 'slices')?.readers).toEqual([{ path: 'build', label: 'build', how: 'foreach', prs: [] }]);

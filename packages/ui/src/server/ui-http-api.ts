@@ -2,8 +2,8 @@
  * @mechanic ui-http-api
  * @responsibility Translate HTTP/JSON requests into engine-api calls and engine results into the wire contract.
  * @hides A thin router (a route table over Node `http`). Hides the URL scheme, JSON (de)serialisation, multipart rerun bodies, step-paths in URLs in their storage form via step-path-codec, mapping validation-error[] to 422 and unknown runs or nodes to 404, staging uploaded extra-context files inside the project root before calling rerun or planRerun (deleted once the engine has copied them), and the localhost guard: requests whose Host or Origin is not the server's own are refused, so no web page can start a paid run.
- * @interface handle(request, response, url) → whether it was an API route. Routes (all JSON, under `/api`): GET pipelines; POST validate {path}; POST runs {run request, `pauseAfter`?} → {runId}; GET runs?pipeline&limit; GET runs/:id → run view; GET runs/:id/pipeline; GET runs/:id/extra-context; GET runs/:id/review → the run's PRs; GET runs/:id/review/:pr → one PR's review (`:pr` is the PR id, `<repo>` or `<repo>:<n>`, URL-encoded); GET runs/:id/steps → the step review list (with viewed marks, comment and fix counts); GET runs/:id/steps/:path → the node's step provenance (`:path` in storage form, URL-encoded; 404 for a node step-review doesn't list); the step's output review under runs/:id/steps/:path/review: GET, POST comments {output, line, text}, PATCH comments/:cid {text}, DELETE comments/:cid, PUT overall {text}, PUT viewed {output, viewed} → the output review (400 when the review refuses it); a subject's Review Buddy under runs/:id/review/:pr/buddy or runs/:id/steps/:path/buddy (the subject key `~steps/<path>`), with the same routes for both: GET → buddy view, POST start, POST messages {text, context? {file?, symbol?, comment? (a dyffle or output comment id), finding?, output?, line?}, voice?} → 202, POST stop, POST finish (Finish review: declines pending cards, marks the review done), POST proposals/:pid {decision}, PATCH and DELETE fixes/:fid (a pipeline fix's `pipeline` {target?, step?, diff?} is checked again), POST fixes/:fid/save (Save to project file: a pipeline fix's change into the project's pipeline or context file) → {file}, GET fixes.md → {markdown, file?}; GET runs/:id/fixes → every started subject's fix list in one markdown {runId, markdown, file?, prs, steps}; GET runs/:id/nodes/:path/(output/:name (with its type and hash, through step-review) | transcript | logs/:stream | context); POST runs/:id/rerun/preview and POST runs/:id/rerun (JSON, or multipart: request + files; `pauseAfter`? as written, checked by the engine) → preview | {runId}; POST runs/:id/cancel {force?} (a run this server follows, through its handle: force kills the current step at once, like a second Ctrl-C; otherwise a paused run, through engine.cancelRun); POST runs/:id/pause {cancel?} (the run pauses after its current step, wherever it runs; `cancel` withdraws the request) → {runId, pauseRequested}; POST runs/:id/resume (a paused run continues in place, followed live by this server) → {runId}.
- * @dependsOn engine-api, step-path-codec, live-run-registry, pr-review, review-buddy, step-review, step-output-review, review-subject, ui-api-contract, validation-error, run-request, rerun-preview-result
+ * @interface handle(request, response, url) → whether it was an API route. Routes (all JSON, under `/api`): GET pipelines; POST validate {path}; POST runs {run request, `pauseAfter`?} → {runId}; GET runs?pipeline&limit; GET runs/:id → run view; GET runs/:id/pipeline; GET runs/:id/extra-context; GET runs/:id/review → the run's PRs; GET runs/:id/review/:pr → one PR's review (`:pr` is the PR id, `<repo>` or `<repo>:<n>`, URL-encoded); GET runs/:id/steps → the step review list (with viewed marks, comment and fix counts); GET runs/:id/steps/:path → the node's step provenance (`:path` in storage form, URL-encoded; 404 for a node step-review doesn't list); the step's output review under runs/:id/steps/:path/review: GET, POST comments {output, line, text}, PATCH comments/:cid {text}, DELETE comments/:cid, PUT overall {text}, PUT viewed {output, viewed} → the output review (400 when the review refuses it); a subject's Review Buddy under runs/:id/review/:pr/buddy or runs/:id/steps/:path/buddy (the subject key `~steps/<path>`), with the same routes for both: GET → buddy view, POST start, POST messages {text, context? {file?, symbol?, comment? (a dyffle or output comment id), finding?, output?, line?}, voice?} → 202, POST stop, POST finish (Finish review: declines pending cards, marks the review done), POST proposals/:pid {decision}, PATCH and DELETE fixes/:fid (a pipeline fix's `pipeline` {target?, step?, diff?} is checked again), POST fixes/:fid/save (Save to project file: a pipeline fix's change into the project's pipeline or context file) → {file}, GET fixes.md → {markdown, file?}; GET runs/:id/fixes → every started subject's fix list in one markdown {runId, markdown, file?, prs, steps}; GET runs/:id/nodes/:path/(output/:name (with its type and hash, through step-review) | transcript | logs/:stream | context), each read through shown-file: a file over the shown limit answers `tooLarge` with its size instead of its text; GET runs/:id/nodes/:path/raw/(output/:name | logs/:stream | transcript | context/:index | instructions) → the file streamed as text/plain (only a recorded node's files, found by what names them, never a path from the URL); POST runs/:id/rerun/preview and POST runs/:id/rerun (JSON, or multipart: request + files; `pauseAfter`? as written, checked by the engine) → preview | {runId}; POST runs/:id/cancel {force?} (a run this server follows, through its handle: force kills the current step at once, like a second Ctrl-C; otherwise a paused run, through engine.cancelRun); POST runs/:id/pause {cancel?} (the run pauses after its current step, wherever it runs; `cancel` withdraws the request) → {runId, pauseRequested}; POST runs/:id/resume (a paused run continues in place, followed live by this server) → {runId}.
+ * @dependsOn engine-api, shown-file, step-path-codec, live-run-registry, pr-review, review-buddy, step-review, step-output-review, review-subject, ui-api-contract, validation-error, run-request, rerun-preview-result
  * @rejected Letting the server read `runs/` files directly for what engine-api lacks: it would be a second reader of the run-store layout (r20).
  * @invariant Holds no state and makes no decisions: one engine call (or registry, review or buddy call) per route.
  */
@@ -16,8 +16,11 @@ import type {
   SavedFix,
   CancelResult,
   PauseAnswer,
+  NodeContextEntry,
   NodeLog,
   NodeOutput,
+  NodeTranscript,
+  RawFile,
   PipelineEntry,
   PrSummary,
   PrViewerPaths,
@@ -32,15 +35,17 @@ import { OutputReviewRefused } from './review/step-output-review.js';
 import type { StepOutputReview } from './review/step-output-review.js';
 import type { StepReview } from './review/step-review.js';
 import type { RunViewReader } from './run-view-reader.js';
+import type { NodeTexts, ShownText } from './shown-file.js';
 import type { StagedUploads, Upload, UploadStager } from './upload-stager.js';
 
 /** Largest request body accepted (uploads included). */
 const MAX_BODY_BYTES = 32 * 1024 * 1024;
 
-/** What a route answers. */
+/** What a route answers: JSON, or (`file`) a file streamed raw. */
 interface Reply {
   readonly status: number;
   readonly body: unknown;
+  readonly file?: string;
 }
 
 interface RouteRequest {
@@ -74,6 +79,7 @@ export class UiHttpApi {
     private readonly viewer: { paths(runId: string, pr: string): PrViewerPaths },
     private readonly steps: StepReview,
     private readonly outputReviews: StepOutputReview,
+    private readonly texts: NodeTexts,
   ) {
     const run = `^${API_PREFIX}/runs/${SEGMENT}`;
     const node = `${run}/nodes/${SEGMENT}`;
@@ -110,6 +116,12 @@ export class UiHttpApi {
       { method: 'GET', pattern: new RegExp(`${node}/transcript$`), handle: r => this.transcript(r) },
       { method: 'GET', pattern: new RegExp(`${node}/logs/(stdout|stderr)$`), handle: r => this.logs(r) },
       { method: 'GET', pattern: new RegExp(`${node}/context$`), handle: r => this.context(r) },
+      // A file a view shows, raw (for one too large to show): only files of a recorded node, by what names them.
+      { method: 'GET', pattern: new RegExp(`${node}/raw/output/${SEGMENT}$`), handle: r => this.raw(r, ([name = '']) => ({ kind: 'output', name })) },
+      { method: 'GET', pattern: new RegExp(`${node}/raw/logs/(stdout|stderr)$`), handle: r => this.raw(r, ([stream]) => ({ kind: 'log', stream: stream === 'stderr' ? 'stderr' : 'stdout' })) },
+      { method: 'GET', pattern: new RegExp(`${node}/raw/transcript$`), handle: r => this.raw(r, () => ({ kind: 'transcript' })) },
+      { method: 'GET', pattern: new RegExp(`${node}/raw/context/(\\d{1,6})$`), handle: r => this.raw(r, ([index = '']) => ({ kind: 'context', index: Number(index) })) },
+      { method: 'GET', pattern: new RegExp(`${node}/raw/instructions$`), handle: r => this.raw(r, () => ({ kind: 'instructions' })) },
     ];
   }
 
@@ -151,7 +163,10 @@ export class UiHttpApi {
         reply = error instanceof BadRequest ? message(400, error.message) : message(500, error instanceof Error ? error.message : String(error));
       }
     }
-    sendJson(response, reply.status, reply.body);
+    if (reply.file !== undefined && await this.texts.files.stream(reply.file, response)) {
+      return true;
+    }
+    sendJson(response, reply.file !== undefined ? 404 : reply.status, reply.file !== undefined ? { message: 'the file is gone' } satisfies ApiError : reply.body);
     return true;
   }
 
@@ -477,19 +492,33 @@ export class UiHttpApi {
 
   private async transcript({ params }: RouteRequest): Promise<Reply> {
     const [runId = '', path = ''] = params;
-    return found(await this.engine.readTranscript(runId, nodePath(path)), `node ${path} in run ${runId}`);
+    const shown = await this.texts.transcript(runId, nodePath(path));
+    if (shown.kind === 'missing') {
+      return notFound(`node ${path} in run ${runId}`);
+    }
+    return ok((shown.kind === 'entries' ? shown.entries : { tooLarge: shown.tooLarge }) satisfies NodeTranscript);
   }
 
   private async logs({ params }: RouteRequest): Promise<Reply> {
     const [runId = '', path = '', stream] = params;
     const which = stream === 'stderr' ? 'stderr' : 'stdout';
-    const text = await this.engine.readLog(runId, nodePath(path), which);
-    return ok({ stream: which, text: text ?? null } satisfies NodeLog);
+    const shown = await this.texts.log(runId, nodePath(path), which);
+    return ok({ stream: which, text: shown.kind === 'text' ? shown.text : null, ...tooLargeOf(shown) } satisfies NodeLog);
   }
 
   private async context({ params }: RouteRequest): Promise<Reply> {
     const [runId = '', path = ''] = params;
-    return found(await this.engine.readContext(runId, nodePath(path)), `node ${path} in run ${runId}`);
+    const files = await this.texts.context(runId, nodePath(path));
+    return found(files?.map(file => ({ label: file.label, path: file.path, ...file.shown.kind === 'text' ? { text: file.shown.text } : {}, ...tooLargeOf(file.shown) }) satisfies NodeContextEntry), `node ${path} in run ${runId}`);
+  }
+
+  /** Streams one file a view shows: found through the node's recorded files (never a path from the URL), 404 when there is none. */
+  private async raw({ params }: RouteRequest, name: (rest: readonly string[]) => RawFile): Promise<Reply> {
+    const [runId = '', path = '', ...rest] = params;
+    const step = nodePath(path);
+    const file = name(rest);
+    const disk = file.kind === 'instructions' ? await this.steps.instructionsFile(runId, path) : await this.texts.path(runId, step, file);
+    return disk === undefined ? notFound(`that file of node ${path} in run ${runId}`) : { status: 200, body: undefined, file: disk };
   }
 }
 
@@ -551,6 +580,11 @@ function entry(file: PipelineFile): PipelineEntry {
     steps: pipeline.steps.map(step => ({ id: step.id, kind: step.kind })),
     errors: [],
   };
+}
+
+/** The too-large state of a guarded read, spread into a reply. */
+function tooLargeOf(shown: ShownText): { tooLarge?: NonNullable<NodeLog['tooLarge']> } {
+  return shown.kind === 'tooLarge' ? { tooLarge: shown.tooLarge } : {};
 }
 
 /** A storage step-path from a URL (`build/02-auth-api/implement`) as the engine's step-path. */

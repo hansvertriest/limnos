@@ -3,7 +3,7 @@
  * @responsibility Start and stop the local UI: build one engine, serve the browser bundle and mount the API and event stream on one localhost port.
  * @hides A composition root (Node `http`, no framework). Hides sweeping what an earlier server left (dyffle trees of dead servers, old temp checkouts, runs its killed process left `running`, through the engine's recoverOrphanedRuns) at start, building the engine from the config the CLI hands over, binding to 127.0.0.1 by default or to the opt-in `host` (e.g. 0.0.0.0 for the LAN, which also lets the guard accept the machine's LAN IPv4 addresses, hostname and `<hostname>.local`), port choice and fallback to the next free port, opening the browser, serving the prebuilt static bundle with no CDN, the localhost guard in front of every request (speech routes included) except dyffle's pages, which the review viewer guards with its token and the Host check, building the speech adapters from the speech settings it is given, and shutdown: close() cancels the runs this server owns through live-run-registry, waits for them to end, stops the Review Buddy's turns (its checkouts under `.limnos/review-checkouts` stay, for resume), stops the dyffle worker and removes this server's dyffle trees, then closes the streams and the server.
  * @interface startUiServer({ config, host?, port?, open?, staticDir?, pollMs?, heartbeatMs?, speech? }) → { url, port, lanUrls?, close() }. Called by the CLI's `ui` command.
- * @dependsOn engine-api, ui-http-api, run-event-stream, live-run-registry, pr-review, review-viewer, review-comments, review-buddy, step-review, step-output-review, buddy-pipeline-context, suggested-pipeline, buddy-agent, buddy-log-store, buddy-event-stream, event-mux, speech-adapters, speech-http-api, speech-settings
+ * @dependsOn engine-api, ui-http-api, shown-file, run-event-stream, live-run-registry, pr-review, review-viewer, review-comments, review-buddy, step-review, step-output-review, buddy-pipeline-context, suggested-pipeline, buddy-agent, buddy-log-store, buddy-event-stream, event-mux, speech-adapters, speech-http-api, speech-settings
  * @rejected A dev server (Vite) or Express in production: a second toolchain and dependency tree for a single-user localhost tool that serves one bundle and a dozen routes.
  */
 import { spawn } from 'node:child_process';
@@ -35,6 +35,7 @@ import { REVIEW_CACHE_DIR, REVIEW_TREES_DIR, ReviewCache } from './review/review
 import { ReviewService } from './review/review-service.js';
 import { StepOutputReview } from './review/step-output-review.js';
 import { StepReview } from './review/step-review.js';
+import { NodeTexts } from './shown-file.js';
 import { ReviewComments } from './review-viewer/review-comments.js';
 import { ReviewViewer } from './review-viewer/review-viewer.js';
 import { OpenAiTtsSynthesizer } from './speech/openai-tts-synthesizer.js';
@@ -103,7 +104,9 @@ export async function startUiServer(options: UiServerOptions): Promise<UiServer>
   const logs = new FileBuddyLogStore(join(options.config.projectRoot, REVIEWS_DIR));
   // A run's PRs with the nodes that made them, so a step's provenance names the PRs its readers changed.
   const prSteps = async (runId: string) => (await reviews.list(runId))?.prs.map(pr => ({ id: pr.id, steps: pr.steps })) ?? [];
-  const stepReview = new StepReview(engine, runPipelines, { prSteps });
+  // Every file a view shows goes through the shown-file guard: one over the limit is never read.
+  const nodeTexts = new NodeTexts(engine);
+  const stepReview = new StepReview(engine, runPipelines, { prSteps }, nodeTexts);
   const outputReview = new StepOutputReview(logs, stepReview, engine);
   const buddy = new ReviewBuddy(
     {
@@ -135,7 +138,7 @@ export async function startUiServer(options: UiServerOptions): Promise<UiServer>
   // A step's output review changed (a comment, the overall comment, a viewed mark): its buddy streams it, so another tab sees it.
   const stopOutputReview = outputReview.subscribe(changed => void buddy.commentsChanged(changed.runId, subjectKey({ kind: 'step', path: changed.path })));
   const viewer = new ReviewViewer(reviews, comments, host => guard.knowsHost(host), { heartbeatMs, ...options.pollMs !== undefined ? { pollMs: options.pollMs } : {} });
-  const api = new UiHttpApi(engine, registry, views, new UploadStager(options.config.projectRoot), reviews, buddy, viewer, stepReview, outputReview);
+  const api = new UiHttpApi(engine, registry, views, new UploadStager(options.config.projectRoot), reviews, buddy, viewer, stepReview, outputReview, nodeTexts);
   const streams = new RunEventStream(engine, registry, views, { pollMs: options.pollMs ?? 2000, heartbeatMs });
   const buddyStreams = new BuddyEventStream(buddy, heartbeatMs);
   const mux = new EventMux(streams, buddyStreams, viewer, heartbeatMs);

@@ -194,7 +194,7 @@ function OutputsTab({ state, node, outputs, pipelineLoaded }: { readonly state: 
 
 function OutputBody({ runId, node, name, type }: { readonly runId: string; readonly node: LiveNode; readonly name: string; readonly type: string | undefined }) {
   const output = useResource(`out:${runId}:${node.path}:${name}:${node.status}:${node.finishedAt ?? ''}`, () => api.readOutput(runId, node.path, name));
-  return <Loading resource={output}>{value => <RenderedOutput text={value.text} type={type ?? guessType(node.outputs[name] ?? '')} />}</Loading>;
+  return <Loading resource={output}>{value => <RenderedOutput text={value.text ?? ''} type={type ?? guessType(node.outputs[name] ?? '')} />}</Loading>;
 }
 
 function guessType(file: string): string | undefined {

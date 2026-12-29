@@ -1,13 +1,12 @@
 /**
  * @mechanic step-review
  * @responsibility Be the review's read model of a run's steps: which nodes and outputs the Steps group lists, each output's type, presence and hash, and how a node's output was made.
- * @hides A service over the engine's public API only (getRun, getNodes, readOutput, readContext, outputReaders) and buddy-pipeline-context. Hides walking nodes in run order with stack sub-steps under their slice, which nodes are listed (agent nodes always, a step that didn't run greyed with no outputs present, for their `summary`; command nodes only when they declare outputs; stack nodes only as groups), an output's type from the snapshot's output spec, hashing an output's bytes (sha-256), the node states (didn't run, output missing, no outputs), the prompt and the agent settings from the snapshot's step definition and the pipeline's defaults (the prompt as written, unrendered: no transcript holds the one sent), the readers of each output and the PRs whose changes those readers made (from pr-review's node attribution), the context bundle, and caching per run and node state.
- * @interface list(run id) → step review list | undefined; node(run id, step-path) → step provenance | undefined; output(run id, step-path, name) → { text, type, hash } | undefined; hashOf(run id, step-path, name) → the current hash.
- * @dependsOn engine-api, buddy-pipeline-context, pr-review, output-readers, step-path-codec, ui-api-contract, step-review-list, step-provenance
+ * @hides A service over the engine's public API only (getRun, getNodes, readOutput for a stack's slice list, outputReaders), shown-file's guarded reads (every output, context file and instructions file it shows: a file over the shown limit is never read, and an output over it has a size and no hash, so it can't be viewed) and buddy-pipeline-context. Hides walking nodes in run order with stack sub-steps under their slice, which nodes are listed (agent nodes always, a step that didn't run greyed with no outputs present, for their `summary`; command nodes only when they declare outputs; stack nodes only as groups), an output's type from the snapshot's output spec, hashing an output's bytes (sha-256), the node states (didn't run, output missing, no outputs), the prompt and the agent settings from the snapshot's step definition and the pipeline's defaults (the prompt as written, unrendered: no transcript holds the one sent), the readers of each output and the PRs whose changes those readers made (from pr-review's node attribution), the context bundle, and caching per run and node state.
+ * @interface list(run id) → step review list | undefined; node(run id, step-path) → step provenance | undefined; output(run id, step-path, name) → { text, type, hash } | { type, tooLarge } | undefined; hashOf(run id, step-path, name) → the current hash (none for an output too large to show); instructionsFile(run id, step-path) → its path in the snapshot.
+ * @dependsOn engine-api, shown-file, buddy-pipeline-context, pr-review, output-readers, step-path-codec, ui-api-contract, step-review-list, step-provenance
  * @rejected Reading the node's output folder from disk: `runs/` is the engine's layout (r20), and readOutput already names every output.
  */
 import { createHash } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { stepPathCodec } from '@limnos/engine';
 import type { Engine, NodePath, OutputReaders, Pipeline, StepRun } from '@limnos/engine';
@@ -21,11 +20,19 @@ import type {
   StepReviewNode,
   StepReviewSlice,
   StepReviewStack,
+  TooLarge,
 } from '../../contract/ui-api-contract.js';
 import type { RunPipeline, RunPipelines } from '../buddy/run-pipeline.js';
+import type { NodeTexts } from '../shown-file.js';
 
 /** The parts of the engine step-review reads through (r31). */
-export type StepReviewEngine = Pick<Engine, 'getRun' | 'getNodes' | 'readOutput' | 'readContext' | 'outputReaders'>;
+export type StepReviewEngine = Pick<Engine, 'getRun' | 'getNodes' | 'readOutput' | 'outputReaders'>;
+
+/** The guarded reads step-review shows file text through (shown-file): never a file over the shown limit. */
+export type StepTexts = Pick<NodeTexts, 'output' | 'context' | 'files'>;
+
+/** What an output's hash cache holds: its hash and size, its size when too large to show, or null when it doesn't exist. */
+type OutputFacts = { readonly hash: string; readonly bytes: number } | { readonly tooLarge: TooLarge } | null;
 
 /** One PR of a run as pr-review attributes it: its id and the storage paths of the nodes that made its commits. */
 export interface PrSteps {
@@ -38,12 +45,11 @@ export interface PrStepsSource {
   prSteps(runId: string): Promise<readonly PrSteps[]>;
 }
 
-/** A step output as the review reads it. */
-export interface ReviewedOutput {
-  readonly text: string;
-  readonly type: StepOutputType;
-  readonly hash: string;
-}
+/** A step output as the review reads it: its text and hash, or its size when it is too large to show. */
+export type ReviewedOutput = { readonly type: StepOutputType } & (
+  | { readonly text: string; readonly hash: string; readonly tooLarge?: undefined }
+  | { readonly tooLarge: TooLarge; readonly text?: undefined; readonly hash?: undefined }
+);
 
 /** The node statuses whose outputs can be reviewed (q10: as soon as the node finishes). */
 const FINISHED: ReadonlySet<StepRun['status']> = new Set(['succeeded', 'failed', 'reused']);
@@ -67,13 +73,14 @@ interface Located {
 }
 
 export class StepReview {
-  /** Output hashes by run, node path, node state and output name, so an unchanged output is hashed once. */
-  private readonly hashes = new Map<string, string | null>();
+  /** Output facts (hash and size) by run, node path, node state and output name, so an unchanged output is hashed once. */
+  private readonly hashes = new Map<string, OutputFacts>();
 
   constructor(
     private readonly engine: StepReviewEngine,
     private readonly pipelines: RunPipelines,
     private readonly prs: PrStepsSource,
+    private readonly texts: StepTexts,
   ) {}
 
   /** The run's Steps group; counts (viewed, comments, fixes) are left empty for step-output-review to fill in. */
@@ -138,7 +145,7 @@ export class StepReview {
       status: node.status,
       ...agent !== undefined ? { prompt: agent.prompt, promptAsWritten: true as const } : {},
       ...definition?.kind === 'command' ? { command: definition.run } : {},
-      ...instructions !== undefined ? { instructions: { path: instructions, ...await textOf(join(run.snapshotDir, instructions)) } } : {},
+      ...instructions !== undefined ? { instructions: { path: instructions, ...shownOf(await this.texts.files.read(join(run.snapshotDir, instructions))) } } : {},
       context: agent === undefined ? [] : await this.contextOf(run, target, agent, located),
       ...model !== undefined ? { model } : {},
       ...tools !== undefined ? { tools } : {},
@@ -153,7 +160,15 @@ export class StepReview {
     };
   }
 
-  /** One output's text, type and hash; undefined when the node or the output isn't there. */
+  /** The node's instructions file on disk, as the run's snapshot holds it; undefined when it has none. */
+  public async instructionsFile(runId: string, storagePath: string): Promise<string | undefined> {
+    const run = await this.pipelines.load(runId);
+    const target = run === undefined ? undefined : find(run.nodes, storagePath);
+    const definition = run === undefined || target === undefined ? undefined : definitionOf(run.pipeline, target.path);
+    return run === undefined || definition?.kind !== 'agent' || definition.instructions === undefined ? undefined : join(run.snapshotDir, definition.instructions);
+  }
+
+  /** One output's text, type and hash, or its size when too large to show; undefined when the node or the output isn't there. */
   public async output(runId: string, storagePath: string, name: string): Promise<ReviewedOutput | undefined> {
     const run = await this.pipelines.load(runId);
     const target = run === undefined ? undefined : find(run.nodes, storagePath);
@@ -161,13 +176,18 @@ export class StepReview {
       return undefined;
     }
     const spec = outputSpecs(target.node, definitionOf(run.pipeline, target.path)).find(output => output.name === name);
-    const text = spec === undefined ? undefined : await this.engine.readOutput(runId, target.path, name);
-    if (spec === undefined || text === undefined) {
+    const shown = spec === undefined ? undefined : await this.texts.output(runId, target.path, name);
+    if (spec === undefined || shown === undefined || shown.kind === 'missing') {
       return undefined;
     }
-    const hash = sha256(text);
-    this.hashes.set(hashKey(runId, target.node, name), hash);
-    return { text, type: spec.type, hash };
+    const key = hashKey(runId, target.node, name);
+    if (shown.kind === 'tooLarge') {
+      this.hashes.set(key, { tooLarge: shown.tooLarge });
+      return { type: spec.type, tooLarge: shown.tooLarge };
+    }
+    const hash = sha256(shown.text);
+    this.hashes.set(key, { hash, bytes: shown.bytes });
+    return { text: shown.text, type: spec.type, hash };
   }
 
   /** The output's current hash (what a viewed mark is stamped with, r33); undefined when it doesn't exist. */
@@ -177,16 +197,18 @@ export class StepReview {
     if (target === undefined || target.node.kind === 'stack') {
       return undefined;
     }
-    return this.hash(runId, target, name);
+    const facts = await this.facts(runId, target, name);
+    return facts !== null && 'hash' in facts ? facts.hash : undefined;
   }
 
-  private async hash(runId: string, target: Located, name: string): Promise<string | undefined> {
+  /** An output's hash and size, or its size when too large to show (it has no hash then: it can't be viewed); null when it doesn't exist. */
+  private async facts(runId: string, target: Located, name: string): Promise<OutputFacts> {
     const key = hashKey(runId, target.node, name);
     if (!this.hashes.has(key)) {
-      const text = await this.engine.readOutput(runId, target.path, name);
-      this.hashes.set(key, text === undefined ? null : sha256(text));
+      const shown = await this.texts.output(runId, target.path, name);
+      this.hashes.set(key, shown.kind === 'missing' ? null : shown.kind === 'tooLarge' ? { tooLarge: shown.tooLarge } : { hash: sha256(shown.text), bytes: shown.bytes });
     }
-    return this.hashes.get(key) ?? undefined;
+    return this.hashes.get(key) ?? null;
   }
 
   private async nodeEntry(run: RunPipeline, node: StepRun, path: NodePath): Promise<StepReviewNode | undefined> {
@@ -203,10 +225,9 @@ export class StepReview {
       return { type: 'node', path: node.path, label: stepPathCodec.format(path, 'user'), kind: node.kind, status: node.status, outputs: specs.map(({ name, type }) => ({ name, type, exists: false, viewed: false, comments: 0 })), fixes: 0 };
     }
     for (const { name, type } of specs) {
-      const hash = await this.hash(run.runId, { node, path }, name);
-      const text = hash === undefined ? undefined : await this.engine.readOutput(run.runId, path, name);
-      const present = hash !== undefined && text !== undefined ? { hash, size: Buffer.byteLength(text, 'utf8') } : {};
-      outputs.push({ name, type, exists: hash !== undefined, ...present, viewed: false, comments: 0 });
+      const facts = await this.facts(run.runId, { node, path }, name);
+      const present = facts === null ? {} : 'hash' in facts ? { hash: facts.hash, size: facts.bytes } : { size: facts.tooLarge.bytes, tooLarge: facts.tooLarge };
+      outputs.push({ name, type, exists: facts !== null, ...present, viewed: false, comments: 0 });
     }
     return { type: 'node', path: node.path, label: stepPathCodec.format(path, 'user'), kind: node.kind, status: node.status, outputs, fixes: 0 };
   }
@@ -274,7 +295,7 @@ export class StepReview {
     located: readonly Located[],
   ): Promise<ProvenanceContextFile[]> {
     const files: ProvenanceContextFile[] = [];
-    const written = await this.engine.readContext(run.runId, target.path) ?? [];
+    const written = await this.texts.context(run.runId, target.path) ?? [];
     for (const source of agent.context) {
       switch (source.source) {
         case 'input': {
@@ -314,9 +335,9 @@ export class StepReview {
           break;
       }
     }
-    for (const file of written) {
-      files.push({ label: file.label, path: file.path, text: file.text });
-    }
+    written.forEach((file, index) => {
+      files.push({ label: file.label, path: file.path, index, ...shownOf(file.shown) });
+    });
     return files;
   }
 }
@@ -395,10 +416,7 @@ function hashKey(runId: string, node: StepRun, name: string): string {
   return [runId, node.path, node.status, node.finishedAt ?? '', node.fingerprint?.hash ?? '', name].join('\0');
 }
 
-async function textOf(path: string): Promise<{ text?: string }> {
-  try {
-    return { text: await readFile(path, 'utf8') };
-  } catch {
-    return {};
-  }
+/** A guarded read as the provenance carries it: the text, or the too-large state, or neither. */
+function shownOf(shown: Awaited<ReturnType<StepTexts['output']>>): { text?: string; tooLarge?: TooLarge } {
+  return shown.kind === 'text' ? { text: shown.text } : shown.kind === 'tooLarge' ? { tooLarge: shown.tooLarge } : {};
 }

@@ -45,7 +45,7 @@ export class OutputViewReducer {
     }
     switch (action.type) {
       case 'loaded':
-        return { ...state, status: 'ready', words: null, content: action.content, plan: outputPlan(action.content.type, action.content.text), error: null };
+        return { ...state, status: 'ready', words: null, content: action.content, plan: outputPlan(action.content.type, action.content.text ?? ''), error: null };
       case 'load-failed':
         return { ...state, status: 'error', words: loadErrorWords(action.message), content: null, plan: null };
       case 'provenance':
@@ -94,7 +94,7 @@ function opened(state: OutputViewState | null, action: Extract<OutputViewAction,
   }
   return action.content === null
     ? { ...base, status: 'loading', words: LOADING_WORDS, content: null, plan: null }
-    : { ...base, status: 'ready', words: null, content: action.content, plan: outputPlan(action.content.type, action.content.text) };
+    : { ...base, status: 'ready', words: null, content: action.content, plan: outputPlan(action.content.type, action.content.text ?? '') };
 }
 
 /** Whether the output shown takes a comment on that line: an md or summary output, on a gutter anchor. */
