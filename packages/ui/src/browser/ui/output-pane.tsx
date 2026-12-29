@@ -12,6 +12,7 @@ import type { ReviewShown, ReviewState } from '../state/review-state';
 import { canComment, commentsByLine, takesOutputComments } from '../state/output-view-reducer';
 import type { OutputViewState } from '../state/output-view-state';
 import { Empty, Skeleton } from './glyph';
+import { TooLargeNote } from './too-large';
 
 /** A subject of the same review, as a link. */
 function reviewHref(runId: string, shown: ReviewShown): string {
@@ -121,6 +122,13 @@ function OutputTab({ view }: { readonly view: OutputViewState }) {
       return view.plan === null ? null : <><PlanView plan={view.plan} view={view} /><OverallComment view={view} /></>;
     case 'didnt-run':
       return <Empty title={view.words?.title ?? ''}>{view.words?.text}</Empty>;
+    case 'too-large':
+      return (
+        <>
+          {view.output !== null && <TooLargeNote text={`${view.words?.title ?? ''}: ${view.words?.text ?? ''}`} runId={view.runId} path={view.path} file={{ kind: 'output', name: view.output }} />}
+          <OverallComment view={view} />
+        </>
+      );
     default:
       return <><Empty title={view.words?.title ?? ''}>{view.words?.text}</Empty><OverallComment view={view} /></>;
   }
@@ -410,10 +418,10 @@ function MakingTab({ state, view }: { readonly state: ReviewState; readonly view
       ? <div class="ban ovban"><i class="g F" /><span>Couldn't load how this step was made: {view.provenanceError}</span></div>
       : <Skeleton lines={8} full />;
   }
-  return <div class="ovm">{provenanceSections(view.provenance).map((section, i) => <MakingSection key={i} state={state} section={section} />)}</div>;
+  return <div class="ovm">{provenanceSections(view.provenance).map((section, i) => <MakingSection key={i} state={state} view={view} section={section} />)}</div>;
 }
 
-function MakingSection({ state, section }: { readonly state: ReviewState; readonly section: ProvenanceSection }) {
+function MakingSection({ state, view, section }: { readonly state: ReviewState; readonly view: OutputViewState; readonly section: ProvenanceSection }) {
   switch (section.kind) {
     case 'prompt':
     case 'command':
@@ -422,9 +430,11 @@ function MakingSection({ state, section }: { readonly state: ReviewState; readon
       return (
         <section>
           <h3>{section.title}</h3>
-          {section.text === undefined
-            ? <div class="mono">{section.path}</div>
-            : <details><summary class="mono">{section.path}</summary><pre>{section.text}</pre></details>}
+          {section.tooLarge !== undefined
+            ? <><div class="mono">{section.path}</div><TooLargeNote tooLarge={section.tooLarge} runId={view.runId} path={view.path} file={{ kind: 'instructions' }} /></>
+            : section.text === undefined
+              ? <div class="mono">{section.path}</div>
+              : <details><summary class="mono">{section.path}</summary><pre>{section.text}</pre></details>}
         </section>
       );
     case 'context':
@@ -437,9 +447,11 @@ function MakingSection({ state, section }: { readonly state: ReviewState; readon
               <ul class="ovctx">
                 {section.files.map((file, i) => (
                   <li key={i}>
-                    {file.text === undefined
-                      ? <><span class="lb">{file.label}</span><span class="mono pth">{file.path}</span></>
-                      : <details><summary><span class="lb">{file.label}</span><span class="mono pth">{file.path}</span></summary><pre>{file.text}</pre></details>}
+                    {file.tooLarge !== undefined && file.index !== undefined
+                      ? <><span class="lb">{file.label}</span><span class="mono pth">{file.path}</span><TooLargeNote tooLarge={file.tooLarge} runId={view.runId} path={view.path} file={{ kind: 'context', index: file.index }} /></>
+                      : file.text === undefined
+                        ? <><span class="lb">{file.label}</span><span class="mono pth">{file.path}</span></>
+                        : <details><summary><span class="lb">{file.label}</span><span class="mono pth">{file.path}</span></summary><pre>{file.text}</pre></details>}
                   </li>
                 ))}
               </ul>

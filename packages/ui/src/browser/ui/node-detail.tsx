@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'preact/hooks';
 import { Fragment } from 'preact';
 import type { ComponentChildren } from 'preact';
-import type { LogStream, NodeContextEntry, Slice, TranscriptEntry } from '../../contract/ui-api-contract';
+import type { LogStream, NodeContextEntry, Slice, TooLarge, TranscriptEntry } from '../../contract/ui-api-contract';
 import {
   displayNode, formatDuration, formatTokens, formatUsd, pathParts, shortSha, sliceDisplay, slicesOf, tabsFor,
   transcriptLine,
@@ -15,6 +15,7 @@ import { Markdown } from './markdown';
 import type { ContextSourceDef, OutputDef } from './run-data';
 import { baseName, declaredOutputs, pipelineOf, sliceFor, stepDefinition, useRunPipeline, useSlices } from './run-data';
 import { Strata } from './strata';
+import { TooLargeNote } from './too-large';
 import { useResource } from './use-resource';
 import type { Resource } from './use-resource';
 
@@ -194,7 +195,13 @@ function OutputsTab({ state, node, outputs, pipelineLoaded }: { readonly state: 
 
 function OutputBody({ runId, node, name, type }: { readonly runId: string; readonly node: LiveNode; readonly name: string; readonly type: string | undefined }) {
   const output = useResource(`out:${runId}:${node.path}:${name}:${node.status}:${node.finishedAt ?? ''}`, () => api.readOutput(runId, node.path, name));
-  return <Loading resource={output}>{value => <RenderedOutput text={value.text ?? ''} type={type ?? guessType(node.outputs[name] ?? '')} />}</Loading>;
+  return (
+    <Loading resource={output}>
+      {value => value.tooLarge !== undefined
+        ? <TooLargeNote tooLarge={value.tooLarge} runId={runId} path={node.path} file={{ kind: 'output', name }} />
+        : <RenderedOutput text={value.text} type={type ?? guessType(node.outputs[name] ?? '')} />}
+    </Loading>
+  );
 }
 
 function guessType(file: string): string | undefined {
@@ -272,7 +279,10 @@ function TranscriptTab({ state, node }: { readonly state: RunViewState; readonly
   return (
     <Loading resource={transcript}>
       {read => {
-        const entries = joinLive(read, live, seenSeq).filter(e => e.type === 'message');
+        if (!Array.isArray(read)) {
+          return <TooLargeNote tooLarge={(read as { readonly tooLarge: TooLarge }).tooLarge} runId={state.run.id} path={node.path} file={{ kind: 'transcript' }} />;
+        }
+        const entries = joinLive(read as readonly TranscriptEntry[], live, seenSeq).filter(e => e.type === 'message');
         return (
           <div class="tx">
             {entries.length === 0 && !running && <Empty>No messages were recorded.</Empty>}
@@ -309,7 +319,7 @@ function LogsTab({ state, node }: { readonly state: RunViewState; readonly node:
   const stderr = useResource(`${key}:stderr`, () => api.readLog(state.run.id, node.path, 'stderr'));
   const live = (state.live[node.path] ?? []).filter(e => e.seq > seenSeq && e.entry.type === 'log');
   const textOf = (s: LogStream, resource: Resource<{ text: string | null }>): string => {
-    const read = resource.kind === 'ready' ? resource.value.text ?? '' : '';
+    const read = resource.kind === 'ready' && resource.value.text !== null ? resource.value.text : '';
     const added = live.map(e => e.entry).filter(e => e.type === 'log' && e.stream === s).map(e => e.text).join('');
     return added !== '' && read.endsWith(added) ? read : read + added;
   };
@@ -323,9 +333,11 @@ function LogsTab({ state, node }: { readonly state: RunViewState; readonly node:
         <button class={`chip${stream === 'stdout' ? ' on' : ''}`} onClick={() => setStream('stdout')}>stdout.log {out === '' && <span class="fnt">empty</span>}</button>
         <button class={`chip${stream === 'stderr' ? ' on' : ''}`} onClick={() => setStream('stderr')}>stderr.log {err === '' ? <span class="fnt">empty</span> : <span class="fnt">{err.split('\n').filter(Boolean).length} lines</span>}</button>
       </div>
-      {resource.kind === 'loading' && shown === ''
-        ? <Skeleton lines={3} full />
-        : <pre class="log">{shown === '' ? <span class="fnt">nothing written to {stream}</span> : shown}{displayNode(node).status === 'running' && <span class="w">{'\n'}running…</span>}</pre>}
+      {resource.kind === 'ready' && resource.value.tooLarge !== undefined
+        ? <TooLargeNote tooLarge={resource.value.tooLarge} runId={state.run.id} path={node.path} file={{ kind: 'log', stream }} />
+        : resource.kind === 'loading' && shown === ''
+          ? <Skeleton lines={3} full />
+          : <pre class="log">{shown === '' ? <span class="fnt">nothing written to {stream}</span> : shown}{displayNode(node).status === 'running' && <span class="w">{'\n'}running…</span>}</pre>}
       <div class="note">
         {node.exitCode !== undefined && <>exit code {node.exitCode} · </>}
         {node.reusedFrom !== undefined ? `copied from ${node.reusedFrom}` : displayNode(node).status === 'running' ? 'streamed live from Log events' : `runs/${state.run.id}/steps/${node.path}/`}
@@ -388,10 +400,26 @@ function ContextTab({ state, node }: { readonly state: RunViewState; readonly no
       </div>
       {files.kind === 'loading' && status !== 'pending' && <Skeleton lines={2} full />}
       {files.kind === 'ready' && open !== null && (
-        <div class="ctxf"><pre class="log">{files.value.find(f => f.path === open)?.text ?? ''}</pre></div>
+        <ContextFile runId={state.run.id} path={node.path} files={files.value} open={open} />
       )}
       <div class="note">From the step definition in the run's pipeline snapshot, and the files the engine wrote into <code>context/</code>{files.kind === 'ready' && files.value.length > 0 ? ' (click one to read it)' : ''}.</div>
     </>
+  );
+}
+
+/** The context file opened: its text, or too large to show with Open raw (by its index in `GET …/context`). */
+function ContextFile({ runId, path, files, open }: { readonly runId: string; readonly path: string; readonly files: readonly NodeContextEntry[]; readonly open: string }) {
+  const index = files.findIndex(f => f.path === open);
+  const file = files[index];
+  if (file === undefined) {
+    return null;
+  }
+  return (
+    <div class="ctxf">
+      {file.tooLarge !== undefined
+        ? <TooLargeNote tooLarge={file.tooLarge} runId={runId} path={path} file={{ kind: 'context', index }} />
+        : <pre class="log">{file.text}</pre>}
+    </div>
   );
 }
 

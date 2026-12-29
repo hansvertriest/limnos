@@ -7,7 +7,7 @@
  * @rejected Deciding this inside the output components: line anchors for comments and the gutter must agree, and only pure functions are tested without a browser.
  */
 import { COMMENTABLE_OUTPUT_TYPES } from '../../contract/ui-api-contract';
-import type { StepOutputEntry, StepOutputReader, StepOutputType, StepProvenance, StepReviewNode, TooLarge } from '../../contract/ui-api-contract';
+import type { ProvenanceContextFile, StepOutputEntry, StepOutputReader, StepOutputType, StepProvenance, StepReviewNode, TooLarge } from '../../contract/ui-api-contract';
 import { formatDuration, formatUsd } from './node-presentation';
 
 // ---- markdown ---------------------------------------------------------------------------------
@@ -381,8 +381,8 @@ export interface ReaderRow {
 export type ProvenanceSection =
   | { readonly kind: 'prompt'; readonly title: string; readonly note: string; readonly text: string }
   | { readonly kind: 'command'; readonly title: string; readonly note: string; readonly text: string }
-  | { readonly kind: 'instructions'; readonly title: string; readonly path: string; readonly text?: string }
-  | { readonly kind: 'context'; readonly title: string; readonly files: readonly { readonly label: string; readonly path: string; readonly text?: string }[] }
+  | { readonly kind: 'instructions'; readonly title: string; readonly path: string; readonly text?: string; readonly tooLarge?: TooLarge }
+  | { readonly kind: 'context'; readonly title: string; readonly files: readonly ProvenanceContextFile[] }
   | { readonly kind: 'facts'; readonly title: string; readonly rows: readonly { readonly label: string; readonly value: string }[]; readonly note?: string }
   | { readonly kind: 'readers'; readonly title: string; readonly outputs: readonly { readonly name: string; readonly readers: readonly ReaderRow[] }[] }
   | { readonly kind: 'transcript'; readonly title: string; readonly path: string };
@@ -403,7 +403,7 @@ export function provenanceSections(provenance: StepProvenance): readonly Provena
     sections.push({ kind: 'command', title: 'Command', note: 'as written in the pipeline', text: provenance.command });
   }
   if (provenance.instructions !== undefined) {
-    sections.push({ kind: 'instructions', title: 'Instructions', path: provenance.instructions.path, ...provenance.instructions.text !== undefined ? { text: provenance.instructions.text } : {} });
+    sections.push({ kind: 'instructions', title: 'Instructions', path: provenance.instructions.path, ...provenance.instructions.text !== undefined ? { text: provenance.instructions.text } : {}, ...provenance.instructions.tooLarge !== undefined ? { tooLarge: provenance.instructions.tooLarge } : {} });
   }
   if (provenance.kind === 'agent' || provenance.context.length > 0) {
     sections.push({ kind: 'context', title: 'Context bundle', files: provenance.context });

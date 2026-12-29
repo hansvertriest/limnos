@@ -10,7 +10,7 @@ import { signal } from '@preact/signals';
 import type { ReadonlySignal } from '@preact/signals';
 import { StreamMux } from './stream-mux';
 import { RERUN_FILES_FIELD, RERUN_REQUEST_FIELD, routes } from '../../contract/ui-api-contract';
-import type { ApiError, BuddyContext, BuddyFrame, BuddyView, CancelBody, CancelResult, ExtraContextItem, FixesMarkdown, FixPatch, LogStream, NodeContextEntry, NodeLog, NodeOutput, OutputCommentBody, OutputCommentPatch, OutputOverallBody, OutputReview, OutputViewedBody, PauseAnswer, PipelineEntry, RerunBody, RerunPreview, RunFixes, RunListFrame, RunPipeline, RunReview, RunStreamFrame, RunSummary, RunView, SavedFix, SpeechStatus, StartedRun, StartRunBody, StepProvenance, StepReviewList, TranscriptEntry, TranscriptionResult, ValidationError } from '../../contract/ui-api-contract';
+import type { ApiError, BuddyContext, BuddyFrame, BuddyView, CancelBody, CancelResult, ExtraContextItem, FixesMarkdown, FixPatch, LogStream, NodeContextEntry, NodeLog, NodeOutput, NodeTranscript, OutputCommentBody, OutputCommentPatch, OutputOverallBody, OutputReview, OutputViewedBody, PauseAnswer, PipelineEntry, RawFile, RerunBody, RerunPreview, RunFixes, RunListFrame, RunPipeline, RunReview, RunStreamFrame, RunSummary, RunView, SavedFix, SpeechStatus, StartedRun, StartRunBody, StepProvenance, StepReviewList, TranscriptionResult, ValidationError } from '../../contract/ui-api-contract';
 
 /** A call the server answered with a non-2xx status, or that never reached it (`status` 0). */
 export class ApiFailure extends Error {
@@ -111,7 +111,12 @@ export class UiApiClient {
     return this.json('GET', routes.output(runId, path, name));
   }
 
-  public readTranscript(runId: string, path: string): Promise<TranscriptEntry[]> {
+  /** The URL that streams one of a node's files as plain text, whatever its size (for Open raw, in a new tab). */
+  public rawUrl(runId: string, path: string, file: RawFile): string {
+    return routes.raw(runId, path, file);
+  }
+
+  public readTranscript(runId: string, path: string): Promise<NodeTranscript> {
     return this.json('GET', routes.transcript(runId, path));
   }
 

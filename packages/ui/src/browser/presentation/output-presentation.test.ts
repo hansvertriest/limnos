@@ -177,3 +177,16 @@ describe('too large to show', () => {
       .toEqual({ kind: 'too-large', title: 'Too large to show', text: '2 MB (limit 1 MB)' });
   });
 });
+
+describe('provenanceSections: files too large to show', () => {
+  it('carries tooLarge on the instructions and the index of a context file', () => {
+    const tooLarge = { bytes: 2 * 1024 * 1024, limit: 1024 * 1024 };
+    const sections = provenanceSections({
+      runId: 'r', path: 'plan', label: 'plan', kind: 'agent', status: 'succeeded', outputs: [], transcript: 'plan',
+      instructions: { path: 'context/plan.md', tooLarge },
+      context: [{ label: 'step scope', path: 'context/scope.md', tooLarge, index: 0 }],
+    });
+    expect(sections.find(s => s.kind === 'instructions')).toMatchObject({ path: 'context/plan.md', tooLarge });
+    expect(sections.find(s => s.kind === 'context')).toMatchObject({ files: [{ tooLarge, index: 0 }] });
+  });
+});
