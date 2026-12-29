@@ -155,9 +155,14 @@ function patchSections(invocation: AgentInvocation): string[] {
       '',
     );
   }
+  // Only the extra-context entries are the user's patch notes; repo and declared context are what the step always gets.
+  const added = invocation.context.filter(entry => entry.origin === 'extra-context').map(entry => entry.label);
+  const notes = added.length > 0
+    ? `The user added this context for the patch, listed under Context below: ${added.join('; ')}. Change the existing work to take it into account instead of starting over; the rest of the context is what this step is always given.`
+    : 'Change the existing work instead of starting over.';
   lines.push(
     '## Patch',
-    `You already ran this step in run ${patch.previousRun}. Its result is in the code on this branch and in your previous outputs, listed below and already in your output dir. The user added the context below. Change the existing work to take it into account instead of starting over.`,
+    `You already ran this step in run ${patch.previousRun}. Its result is in the code on this branch and in your previous outputs, listed under Context below and already in your output dir. ${notes}`,
     '',
   );
   return lines;

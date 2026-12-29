@@ -119,13 +119,26 @@ describe('taskMessage', () => {
 
   it('opens a patched node with the patch preamble, and a conflict section before it', () => {
     const patch = { previousRun: 'r0', previousOutputs: ['plan'], conflicts: [] };
-    const plain = taskMessage(invocation({ patch }));
+    const context: AgentInvocation['context'] = [
+      { label: 'Context for repo a: AGENTS.md', path: join(dir, 'AGENTS.md'), origin: 'repo-context' },
+      { label: 'input scope', path: join(dir, 'inputs/scope.md'), origin: 'declared' },
+      { label: 'Your previous output plan', path: join(dir, 'out/plan.md'), origin: 'previous-output' },
+      { label: 'Extra context (run r1, run-wide)', path: join(dir, 'note-1.md'), origin: 'extra-context' },
+      { label: 'Extra context (run r1, for this node): spec.md', path: join(dir, 'spec.md'), origin: 'extra-context' },
+    ];
+    const plain = taskMessage(invocation({ patch, context }));
     expect(plain.startsWith([
       '## Patch',
-      'You already ran this step in run r0. Its result is in the code on this branch and in your previous outputs, listed below and already in your output dir. The user added the context below. Change the existing work to take it into account instead of starting over.',
+      'You already ran this step in run r0. Its result is in the code on this branch and in your previous outputs, listed under Context below and already in your output dir. The user added this context for the patch, listed under Context below: Extra context (run r1, run-wide); Extra context (run r1, for this node): spec.md. Change the existing work to take it into account instead of starting over; the rest of the context is what this step is always given.',
       '',
       'Write hello.txt in repo a.',
     ].join('\n'))).toBe(true);
+    // Repo conventions and declared context are never presented as the user's patch notes.
+    const preamble = plain.slice(0, plain.indexOf('Write hello.txt'));
+    expect(preamble).not.toContain('Context for repo');
+    expect(preamble).not.toContain('input scope');
+    // A patched node that got none of the extra context is not told the user added some.
+    expect(taskMessage(invocation({ patch, context: context.slice(0, 3) }))).toContain('listed under Context below and already in your output dir. Change the existing work instead of starting over.');
     const conflicted = taskMessage(invocation({ patch: { ...patch, conflicts: [{ repo: 'a', files: ['x.ts', 'y.ts'], commits: ['c1'] }] } }));
     expect(conflicted.startsWith([
       '## Replay conflict',
