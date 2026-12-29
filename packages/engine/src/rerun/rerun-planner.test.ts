@@ -398,6 +398,16 @@ describe('RerunPlanner: mode and extra context', () => {
     ]);
   });
 
+  it('rejects a new slice target on a stack whose slice list is written again, and keeps a stack target', async () => {
+    await parentRun();
+    const why = (text: string): string => `invalid-value extraContext.texts[0].target: \`${text}\` names a slice of \`build\`, but \`slice\` runs again in this rerun and writes a new slice list, so that slice may not exist or may be another one; target the stack \`build\` or the whole run, or rerun from after \`slice\``;
+    for (const target of ['build:api', 'build:02', 'build:api/implement']) {
+      expect(await codes({ from: { step: 'slice' }, extraContext: { texts: [{ text: 'x', target }] } })).toEqual([why(target)]);
+    }
+    const result = await plan({ from: { step: 'slice' }, extraContext: { texts: [{ text: 'x', target: 'build' }] } });
+    expect(result.ok && result.value.plan.extraContext.map(entry => entry.target)).toEqual([{ step: 'build' }]);
+  });
+
   it('never rejects an inherited target; one that matches nothing becomes a warning', async () => {
     await parentRun();
     const parent = await store.readRun(PARENT);

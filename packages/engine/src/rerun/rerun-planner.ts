@@ -277,7 +277,8 @@ export class RerunPlanner {
   /**
    * Resolves each new target to its canonical form (slice by id) and checks it: it names a node,
    * slice or stack step of the pipeline used and the parent's slice lists, not a command node,
-   * and it runs again in this rerun (contains or lies between \`from\` and \`to\`). Inherited
+   * and it runs again in this rerun (contains or lies between \`from\` and \`to\`). A slice (or a
+   * slice's sub-step) of a stack whose slicer runs again is refused: its list is regenerated. Inherited
    * targets are not checked; one that matches nothing becomes a warning (it is left out).
    */
   private async target(bound: BoundEntries, at: TargetCheck): Promise<Checked<{ entries: BoundExtraContext[]; warnings: string[] }>> {
@@ -295,10 +296,23 @@ export class RerunPlanner {
     const entries = [...bound.entries];
     const errors: ValidationError[] = [];
     const point = extraContextTargeting.address(start);
+    // A stack whose slicer runs again gets a new slice list: a slice of the parent's may vanish or move.
+    const startIndex = pipeline.steps.findIndex(step => step.id === start.step);
+    const regenerated = new Map<string, string>();
+    for (const step of pipeline.steps) {
+      if (step.kind === 'stack' && pipeline.steps.findIndex(s => s.id === step.foreach.slices.step) >= startIndex) {
+        regenerated.set(step.id, step.foreach.slices.step);
+      }
+    }
     for (const { entry, target: text, path } of bound.pending) {
       const parsed = stepPathCodec.parse(text);
       if (!parsed.ok) {
         errors.push(...parsed.errors.map(e => ({ ...e, path })));
+        continue;
+      }
+      const slicer = regenerated.get(parsed.value.step);
+      if (slicer !== undefined && parsed.value.slice !== undefined) {
+        errors.push(error('invalid-value', path, `\`${text}\` names a slice of \`${parsed.value.step}\`, but \`${slicer}\` runs again in this rerun and writes a new slice list, so that slice may not exist or may be another one; target the stack \`${parsed.value.step}\` or the whole run, or rerun from after \`${slicer}\``));
         continue;
       }
       const list = slices.get(parsed.value.step);
