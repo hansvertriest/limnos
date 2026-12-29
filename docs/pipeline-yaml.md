@@ -154,7 +154,9 @@ in the YAML.
   `recorded`, or why the warning wasn't kept.
 - **Command steps** get the env var `LIMNOS_WARNINGS`: the path of a fresh file. Each non-empty line
   the command writes to it is one warning, read when the command exits (also when it fails or is
-  cancelled). Example: `echo "3 tests skipped" >> "$LIMNOS_WARNINGS"`.
+  cancelled), and the file is then removed. Folders a killed process left behind (`limnos-warnings-*`
+  in the OS temp folder, older than a day) are removed when a later command step starts. Example:
+  `echo "3 tests skipped" >> "$LIMNOS_WARNINGS"`.
 
 Each warning is trimmed and put on one line, cut at 300 characters. Empty warnings and duplicates
 are dropped, and a node keeps at most 10. A failed node keeps its warnings, and a reused node keeps

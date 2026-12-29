@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm, utimes } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -118,6 +118,33 @@ describe('CommandStepExecutor', () => {
 });
 
 describe('CommandStepExecutor warnings', () => {
+  it('removes limnos-warnings-* folders in the temp folder older than a day when a command starts', async () => {
+    const temp = join(dir, 'temp');
+    const now = Date.parse('2026-12-29T12:00:00Z');
+    await mkdir(join(temp, 'limnos-warnings-old'), { recursive: true });
+    await mkdir(join(temp, 'limnos-warnings-fresh'));
+    await mkdir(join(temp, 'someone-elses-old'));
+    const twoDaysAgo = new Date(now - 2 * 24 * 60 * 60 * 1000);
+    const anHourAgo = new Date(now - 60 * 60 * 1000);
+    await utimes(join(temp, 'limnos-warnings-old'), twoDaysAgo, twoDaysAgo);
+    await utimes(join(temp, 'someone-elses-old'), twoDaysAgo, twoDaysAgo);
+    await utimes(join(temp, 'limnos-warnings-fresh'), anHourAgo, anHourAgo);
+
+    const result = await new CommandStepExecutor(process.env, 300, { tempDir: () => temp, now: () => now })
+      .execute(invocation('ls "$(dirname "$LIMNOS_WARNINGS")/.." > seen.txt'), sink);
+
+    expect(result.ok).toBe(true);
+    expect(await readdir(temp)).toEqual(['limnos-warnings-fresh', 'someone-elses-old']);
+    // The execution's own warnings folder was in the injected temp folder, and is gone after it.
+    expect((await readFile(join(dir, 'seen.txt'), 'utf8')).split('\n').filter(name => name.startsWith('limnos-warnings-'))).toHaveLength(2);
+  });
+
+  it('runs the step when the temp folder can\'t be swept', async () => {
+    const result = await new CommandStepExecutor(process.env, 300, { tempDir: () => join(dir, 'missing'), now: Date.now })
+      .execute(invocation('echo ran'), sink);
+    expect(result.ok).toBe(true);
+  });
+
   function collecting(warnings: string[], onLog?: (text: string) => void): ExecutionSink {
     return {
       log: (_stream, text) => onLog?.(text),

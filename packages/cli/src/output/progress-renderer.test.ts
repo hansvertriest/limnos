@@ -136,5 +136,20 @@ describe('ProgressRenderer', () => {
     ]);
     expect(at('default')).toContain('      ⚠ build:02/verify: 3 tests skipped');
   });
-});
 
+  it('counts a resumed run\'s step warnings from before the pause once, plus the new ones', () => {
+    const resumed: EngineEvent[] = [
+      { ...base, seq: 9, type: 'RunResumed', before: 'write-b' },
+      { ...base, seq: 10, type: 'Warning', path: 'write-b', message: 'slow disk', source: 'step' },
+      { ...base, seq: 11, type: 'RunFinished', durationMs: 2000, costUsd: 0 },
+    ];
+    const lines: string[] = [];
+    new ProgressRenderer(line => lines.push(line), false).attach({
+      subscribe(listener: EventListener) {
+        resumed.forEach(listener);
+        return () => undefined;
+      },
+    }, 'quiet', 2);
+    expect(lines.at(-1)).toBe('✓ run r1 succeeded in 2.0s  ⚠ 3 step warnings');
+  });
+});

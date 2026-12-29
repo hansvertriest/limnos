@@ -22,12 +22,15 @@ export class ResumeCommand implements Command {
       out(`${quiet && verbose ? 'limnos resume: --quiet and --verbose exclude each other\n' : ''}usage: limnos ${this.usage}`);
       return EXIT_USAGE;
     }
+    // Read while the run is still paused: its record holds the step warnings from before the pause,
+    // which the resumed handle doesn't replay.
+    const prior = (await engine.getRun(runId))?.run.stepWarnings?.length ?? 0;
     const resumed = await engine.resumeRun(runId);
     if (!resumed.ok) {
       out(`limnos resume: ${resumed.errors.map(error => error.message).join('; ')}`);
       return EXIT_FAILED;
     }
     const level: ProgressLevel = quiet ? 'quiet' : verbose ? 'verbose' : 'default';
-    return followRun(resumed.handle, level, context);
+    return followRun(resumed.handle, level, context, prior);
   }
 }

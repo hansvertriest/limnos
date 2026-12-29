@@ -68,7 +68,8 @@ beforeEach(async () => {
   const yaml = await readFile(fixture, 'utf8');
   await writeFile(join(root, 'pipelines/slow.yaml'), yaml
     .replace('name: command-demo', 'name: slow')
-    .replace('run: ls {{repos.a.path}} {{repos.b.path}} > files.txt', 'run: sleep 1 && ls {{repos.a.path}} {{repos.b.path}} > files.txt'));
+    .replace('run: ls {{repos.a.path}} {{repos.b.path}} > files.txt', 'run: sleep 1 && ls {{repos.a.path}} {{repos.b.path}} > files.txt && echo "listed slowly" >> "$LIMNOS_WARNINGS"')
+    .replace('run: cp {{steps.list.outputs.files}} listed.txt', 'run: echo "copied late" >> "$LIMNOS_WARNINGS" && cp {{steps.list.outputs.files}} listed.txt'));
 });
 
 afterEach(async () => {
@@ -101,6 +102,8 @@ describe('limnos pause and resume', () => {
     expect(resume.code).toBe(EXIT_OK);
     expect(resume.out).toContain(`run ${id}  resumed from write-b`);
     expect(resume.out).toContain(`✓ run ${id} succeeded`);
+    // One step warning from before the pause (in run.json) and one after it, each counted once.
+    expect(resume.out).toContain('⚠ 2 step warnings');
     expect((await cli('show', id)).out).toContain(`run ${id}  slow  succeeded`);
   });
 

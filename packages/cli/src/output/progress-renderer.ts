@@ -2,7 +2,7 @@
  * @mechanic progress-renderer
  * @responsibility Render a live run's events as terminal progress.
  * @hides An Observer on a RunHandle. Hides the pause lines (requested, a target as "will pause after <step[:slice]>" (r28), withdrawn, paused before a node with how to resume or rerun from there, resumed), TTY colours, indentation by step-path, quiet/default/verbose levels (verbose streams command output and agent messages), reused nodes dimmed and changed-step warnings with their components, a step's own warning as `⚠ <step[:slice]>: <message>` under its node at every level including quiet, and the final line (with the count of step warnings); patched nodes marked, replayed commits per repo, and a replay conflict handed to the agent (repo, files).
- * @interface attach(RunHandle, level) → detach.
+ * @interface attach(RunHandle, level, priorStepWarnings?) → detach.
  * @dependsOn engine-api, engine-event, step-path-codec
  * @rejected Printing from inside the engine: rejected by the engine ↔ client contract.
  */
@@ -20,8 +20,13 @@ export class ProgressRenderer {
     private readonly color: boolean,
   ) {}
 
-  public attach(handle: Pick<RunHandle, 'subscribe'>, level: ProgressLevel): () => void {
-    const tally = { stepWarnings: 0 };
+  /**
+   * `priorStepWarnings` is what a resumed run's record already holds (`run.stepWarnings`, from
+   * before the pause): a resumed handle replays only the events after the resume, so the final
+   * line counts those plus every new step `Warning`, each once.
+   */
+  public attach(handle: Pick<RunHandle, 'subscribe'>, level: ProgressLevel, priorStepWarnings = 0): () => void {
+    const tally = { stepWarnings: priorStepWarnings };
     return handle.subscribe(event => {
       if (event.type === 'Warning' && event.source === 'step') {
         tally.stepWarnings++;
