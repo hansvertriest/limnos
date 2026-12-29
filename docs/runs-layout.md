@@ -12,7 +12,10 @@ The engine writes version 4 and still reads versions 1, 2 and 3. What v4 changed
 extra-context text has its own `note-<n>.md` instead of one shared `note.md` per run, and an
 extra-context entry may have a `target`. A v3 or v2 run reads with every entry run-wide (no
 `target`), and the texts of one run that shared its `note.md` read as one text entry (the texts
-joined by the `---` separator they had in the file). What v3 added: the run status `paused` with
+joined by the `---` separator they had in the file). A v2 or v3 run the engine writes back as it is
+(orphan recovery, or a cancel of a paused v3 run) keeps its `extraContext` as stored. A paused v3 run
+that is resumed is written as v4 with its texts as they read: one entry whose `path` is still the
+shared `note.md`, so a v4 text's `path` is `note-<n>.md` or, in a resumed v3 run, `note.md`. What v3 added: the run status `paused` with
 the `run.json` fields `pausedBefore` and `pausedAt`, the `pause-request.json` file and the events
 `PauseRequested`, `PauseCancelled`, `RunPaused` and `RunResumed`; a v2 run otherwise reads as it is,
 keeping its `mode` (it simply never paused). A v1 run reads without extra context
@@ -190,7 +193,12 @@ the slice id, e.g. `build:auth-api/implement`; a file's label ends in `: <file n
 | Whose target is any other earlier node or step | `Fixed in an earlier step: <target>, rerun <addedBy>` |
 
 Entries whose target comes later in the run, or matches nothing in its pipeline and slice lists,
-are left out; an inherited target that matches nothing is recorded in `warnings`. Reused nodes
+are left out; an inherited target that matches nothing is recorded in `warnings`. A node knows the
+slice list of its own stack and of every stack whose slicer has finished, so a node after a stack
+leaves out an entry for a slice the regenerated list no longer has; the stack records that in
+`warnings` once it reads its list. A rerun refuses a new target that names a slice (or a slice's
+sub-step) of a stack whose slicer runs again, since its slice list is written anew; the stack step
+itself or the whole run can be targeted. Reused nodes
 never get extra context.
 
 A repo binding (`repos.<name>`):

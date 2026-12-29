@@ -88,6 +88,14 @@ describe('RunStore', () => {
       { kind: 'text', addedBy: id, note: 'one\n\n---\n\ntwo', path: note },
       { kind: 'file', addedBy: id, source: '/orig/a.md', path: '/x/a.md' },
     ]);
+    // Written back as v3 (orphan recovery, a cancel): the texts stay as stored, not merged.
+    const read = await store.readRun(id);
+    if (read === undefined) {
+      throw new Error('no run');
+    }
+    await store.writeRun({ ...read, status: 'failed' });
+    const raw = JSON.parse(await readFile(join(store.runDir(id), 'run.json'), 'utf8')) as { status: string; formatVersion: number; extraContext: unknown };
+    expect(raw).toMatchObject({ status: 'failed', formatVersion: 3, extraContext: v3.extraContext });
   });
 
   it('copies extra context into extra-context/<added-by>/: each text as note-<n>.md, files under their names, targets kept', async () => {
