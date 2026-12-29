@@ -1,12 +1,13 @@
 /**
  * @mechanic pipeline-schema
  * @responsibility Own the shape of a pipeline YAML as one zod schema that is also the source of the pipeline types.
- * @hides A zod module. Hides key spellings, defaults (kind inferred from foreach, commit auto, onFailure stop, cwd workspace), the discriminated unions for step kinds and context sources, and the rejection of v1-excluded keys (timeout, retries, when, loop, checks, budget). Also holds the built-in slice-list schema.
+ * @hides A zod module. Hides key spellings, defaults (kind inferred from foreach, commit auto, onFailure stop, cwd workspace), the discriminated unions for step kinds and context sources, and the rejection of v1-excluded keys (timeout, retries, when, loop, checks, budget), and a git input's `context` (literal project files, no globs, no `..`, no duplicates; on a text or file input rejected as belonging on a git input). Also holds the built-in slice-list schema.
  * @interface Parsed YAML in → typed pipeline draft or schema errors with YAML paths. Slices JSON in → slice list or errors. Types are inferred from the schema, never written by hand.
  * @dependsOn pipeline, step-definition, context-source, output-spec, input-spec, slice, validation-error
  * @rejected Hand-written TypeScript types plus a separate validator: two definitions of the same shape that drift with every new key.
  */
 import { z } from 'zod';
+import type { DeepReadonly } from '../pipeline/pipeline.js';
 import type { Checked } from '../validation/validation-error.js';
 import { toValidationErrors } from './issue-mapper.js';
 import { oneOf } from './one-of.js';
@@ -31,20 +32,33 @@ const valueInputFields = {
 };
 const fileInputSchema = z.strictObject({ type: z.literal('file'), ...valueInputFields });
 const textInputSchema = z.strictObject({ type: z.literal('text'), ...valueInputFields });
+/** One repo context file: a literal path in the project, never a glob. */
+const repoContextFileSchema = insidePath('must be a file inside the project root (relative, no `..`)')
+  .refine(path => !/[*?[\]{}]/.test(path), 'must be a literal file path, not a glob');
 const gitInputSchema = z.strictObject({
   type: z.literal('git'),
   description: z.string().optional(),
   base: nonEmpty,
   /** Default path of the repo when the run request gives none. */
   default: z.string().optional(),
+  /** The repo's agent conventions: project files every agent node working on this repo gets. */
+  context: z.array(repoContextFileSchema).default([]).superRefine((files, ctx) => {
+    files.forEach((file, i) => {
+      if (files.indexOf(file) !== i) {
+        ctx.addIssue({ code: 'custom', path: [i], message: `\`${file}\` is listed twice` });
+      }
+    });
+  }),
 });
 
 const inputBodySchema = oneOf<[typeof fileInputSchema, typeof textInputSchema, typeof gitInputSchema]>('an input', raw => {
   switch (raw['type']) {
     case 'file':
-      return fileInputSchema;
     case 'text':
-      return textInputSchema;
+      if ('context' in raw) {
+        return { error: '`context` belongs on a git input: it is the repo\'s context for the agents working on it', path: 'context', code: 'unsupported-key' };
+      }
+      return raw['type'] === 'file' ? fileInputSchema : textInputSchema;
     case 'git':
       return gitInputSchema;
     default:
@@ -267,11 +281,12 @@ export type PipelineDraft = z.output<typeof pipelineDraftSchema>;
 
 /**
  * @entity input-spec
- * @holds One declared pipeline input: name, type (file, text or git), required, default. A git input is a repo: its name is the repo name and it has a `base` branch.
+ * @holds One declared pipeline input: name, type (file, text or git), required, default. A git input is a repo: its name is the repo name and it has a `base` branch, and an optional `context`: an ordered list of files in the project that hold the repo's agent conventions.
+ * @invariant Only git inputs have `context`; each entry is a literal file under the project root: no globs, no `..`, no duplicates.
  * @invariant Input names are unique and kebab-case; a git input's name is how the repo is addressed everywhere (context, templates, cwd, refs, events, CLI).
  * @dependsOn pipeline-schema
  */
-export type InputSpec = PipelineDraft['inputs'][string];
+export type InputSpec = DeepReadonly<PipelineDraft['inputs'][string]>;
 
 /**
  * @entity step-definition

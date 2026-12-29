@@ -1,7 +1,7 @@
 /**
  * @mechanic pipeline-validator
  * @responsibility Check the references in a schema-valid pipeline draft and collect every problem as a validation error.
- * @hides A composite of small check rules (Composite/Chain): unique ids, `step:` refs only backwards, slice sources and `foreach` targets, repo names in context, cwd and templates, files exist, outputs of type slices only on agent steps, template variables (through template-engine). New checks are new rules.
+ * @hides A composite of small check rules (Composite/Chain): unique ids, `step:` refs only backwards, slice sources and `foreach` targets, repo names in context, cwd and templates, files exist (instructions, `file:` context and a git input's repo context at `inputs.<name>.context[<i>]`), outputs of type slices only on agent steps, template variables (through template-engine). New checks are new rules.
  * @interface Pipeline draft + project root → validation errors (empty = valid).
  * @dependsOn pipeline-schema, template-engine, validation-error, step-definition
  * @rejected One long validate function in the loader: every new key touches it, and single rules can't be tested alone.

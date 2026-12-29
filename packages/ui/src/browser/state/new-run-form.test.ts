@@ -9,7 +9,7 @@ const entry: PipelineEntry = {
     { name: 'scope', type: 'file', required: true },
     { name: 'note', type: 'text', required: true, default: 'hi' },
     { name: 'style', type: 'text', required: false },
-    { name: 'backend', type: 'git', base: 'main' },
+    { name: 'backend', type: 'git', base: 'main', context: [] },
   ],
   steps: [{ id: 'plan', kind: 'agent' }, { id: 'build', kind: 'stack' }],
 };

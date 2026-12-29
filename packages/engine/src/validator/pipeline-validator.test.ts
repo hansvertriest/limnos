@@ -149,6 +149,12 @@ describe('pipeline validator', () => {
     ]);
   });
 
+  it('checks that a git input\'s repo context files exist under the project root', async () => {
+    expect(await check([agent('a')], { backend: { type: 'git', base: 'main', context: ['context/a.md', 'context/repos/backend/AGENTS.md'] } })).toEqual([
+      ['file-not-found', 'inputs.backend.context[1]'],
+    ]);
+  });
+
   it('rejects instructions and file sources outside the project root', async () => {
     expect(await check([agent('a', { instructions: '/etc/hosts', context: [{ file: '../x.md' }, { file: 'context/../../y.md' }] })])).toEqual([
       ['file-outside-project', 'steps[0].instructions'],

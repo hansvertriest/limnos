@@ -3,12 +3,17 @@ import type { FileSystem } from '../../config/engine-config.js';
 import type { ValidationError } from '../../validation/validation-error.js';
 import type { RuleContext, ValidationRule } from '../pipeline-validator.js';
 
-/** Instructions files and `file:` context sources are relative paths inside the project root, and exist. */
+/** Instructions files, `file:` context sources and git inputs' repo context are relative paths inside the project root, and exist. */
 export class FilesExistRule implements ValidationRule {
   constructor(private readonly fileSystem: FileSystem) {}
 
   public async check({ outline, projectRoot }: RuleContext): Promise<ValidationError[]> {
     const references: { file: string; path: string }[] = [];
+    for (const input of Object.values(outline.draft.inputs)) {
+      if (input.type === 'git') {
+        input.context.forEach((file, i) => references.push({ file, path: `inputs.${input.name}.context[${i}]` }));
+      }
+    }
     for (const entry of outline.entries) {
       if (entry.step.kind !== 'agent') {
         continue;

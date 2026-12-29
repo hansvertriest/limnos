@@ -1,7 +1,7 @@
 /**
  * @mechanic pipeline-loader
  * @responsibility Turn a pipeline file into a valid pipeline or a list of validation errors.
- * @hides A service. Hides YAML parsing (with source positions for error paths), path resolution against the project root, the order schema → reference checks, and collecting the list of referenced files the snapshot needs. Loads from a run's snapshot folder the same way.
+ * @hides A service. Hides YAML parsing (with source positions for error paths), path resolution against the project root, the order schema → reference checks, and collecting the list of referenced files the snapshot needs (instructions, `file:` context and the git inputs' repo context). Loads from a run's snapshot folder the same way.
  * @interface Path (or a snapshot folder) → pipeline | validation-error[].
  * @dependsOn pipeline-schema, pipeline-validator, pipeline, validation-error, engine-config
  * @rejected Letting the runner parse YAML lazily as it reaches each step: errors show up halfway through a paid run.
@@ -75,6 +75,11 @@ function position(document: Document, lineCounter: LineCounter, path: string): {
 
 function referencedFiles(draft: PipelineDraft): string[] {
   const files = new Set<string>();
+  for (const input of Object.values(draft.inputs)) {
+    if (input.type === 'git') {
+      input.context.forEach(file => files.add(file));
+    }
+  }
   const steps = draft.steps.flatMap(step => step.kind === 'stack' ? step.steps : [step]);
   for (const step of steps) {
     if (step.kind !== 'agent') {

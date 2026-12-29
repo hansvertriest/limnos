@@ -25,7 +25,7 @@ describe('pipeline schema', () => {
     expect(plan).toMatchObject({ kind: 'agent', git: { commit: 'auto' }, onFailure: 'stop', context: [], outputs: [] });
     expect(test).toMatchObject({ kind: 'command', cwd: 'workspace' });
     expect(result.value.defaults.permissionMode).toBe('acceptEdits');
-    expect(result.value.inputs['app']).toEqual({ name: 'app', type: 'git', base: 'main' });
+    expect(result.value.inputs['app']).toEqual({ name: 'app', type: 'git', base: 'main', context: [] });
   });
 
   it('infers kind stack from foreach', () => {
@@ -59,6 +59,33 @@ describe('pipeline schema', () => {
       'steps[0].context[1].paths[1]',
       'steps[0].context[2].paths',
     ]);
+  });
+
+  it('takes repo context files on a git input, in the order written', () => {
+    const result = parsePipelineDraft({ name: 'demo', inputs: { app: { type: 'git', base: 'main', context: ['context/repos/app/AGENTS.md', 'context/style.md'] } }, steps: [{ id: 'plan', kind: 'agent', prompt: 'Plan.' }] });
+    expect(result.ok && result.value.inputs['app']?.type === 'git' && result.value.inputs['app'].context).toEqual(['context/repos/app/AGENTS.md', 'context/style.md']);
+  });
+
+  it('rejects repo context that is a glob, leaves the project, is listed twice or sits on a text or file input', () => {
+    const steps = [{ id: 'plan', kind: 'agent', prompt: 'Plan.' }];
+    const result = parsePipelineDraft({
+      name: 'demo',
+      inputs: {
+        app: { type: 'git', base: 'main', context: ['context/*.md', '../x.md', '/etc/x.md', 'a.md', 'a.md'] },
+        scope: { type: 'file', context: ['a.md'] },
+        note: { type: 'text', context: ['a.md'] },
+      },
+      steps,
+    });
+    expect(errorsOf(result)).toEqual([
+      { code: 'invalid-value', path: 'inputs.app.context[0]' },
+      { code: 'invalid-value', path: 'inputs.app.context[1]' },
+      { code: 'invalid-value', path: 'inputs.app.context[2]' },
+      { code: 'invalid-value', path: 'inputs.app.context[4]' },
+      { code: 'unsupported-key', path: 'inputs.scope.context' },
+      { code: 'unsupported-key', path: 'inputs.note.context' },
+    ]);
+    expect(result.ok ? '' : result.errors.find(e => e.path === 'inputs.scope.context')?.message).toContain('belongs on a git input');
   });
 
   it('rejects the keys v1 leaves out, timeout included', () => {

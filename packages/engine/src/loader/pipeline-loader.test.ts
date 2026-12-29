@@ -13,7 +13,7 @@ describe('pipeline loader (through the engine facade)', () => {
     }
     expect(result.pipeline.name).toBe('feature-from-scope');
     expect(result.pipeline.sourceFile).toBe(`${projectRoot}/pipelines/feature-from-scope.yaml`);
-    expect(result.pipeline.referencedFiles).toEqual(['context/scope.md', 'context/slice.md', 'context/implement.md', 'context/code-style.md', 'context/report.md']);
+    expect(result.pipeline.referencedFiles).toEqual(['context/repos/backend/AGENTS.md', 'context/scope.md', 'context/slice.md', 'context/implement.md', 'context/code-style.md', 'context/report.md']);
     expect(result.pipeline.steps.map(s => s.kind)).toEqual(['agent', 'agent', 'stack', 'agent']);
     expect(Object.isFrozen(result.pipeline.steps[0])).toBe(true);
   });
