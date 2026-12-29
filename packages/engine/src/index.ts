@@ -2,7 +2,7 @@
 // Nothing else is reachable from outside the package (rule r1).
 export { createEngine } from './api/engine.js';
 export type { Engine, LoadResult, PauseResult, PipelineFile, PreviewResult, RunHandle, StartResult } from './api/engine.js';
-export type { PreviewAction, PreviewExtraContext, PreviewNode, PreviewReplay, PreviewWarning, RerunPreview } from './rerun/rerun-preview-result.js';
+export type { PreviewAction, PreviewExtraContext, PreviewNode, PreviewNodeContext, PreviewReplay, PreviewWarning, RerunPreview } from './rerun/rerun-preview-result.js';
 export type { EngineEvent, EventBody, EventEnvelope, EventType, LogStream } from './events/engine-event.js';
 export type { EventFilter, EventListener } from './events/event-bus.js';
 export type { ExtraContextFile, ExtraContextRequest, ExtraContextText, RerunRequest, RunRequest } from './run/run-request.js';

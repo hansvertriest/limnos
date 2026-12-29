@@ -107,7 +107,7 @@ function extraContextLabel({ entry, relation, target, acrossSlices, slice }: Sel
     return `Additional context from the user for this step (${where}), ${rerun}`;
   }
   if (acrossSlices) {
-    return `Fixed in the previous PR: ${where}${slice !== undefined ? ` (${slice.title})` : ''}, ${rerun}`;
+    return `Fixed in the previous PR: ${where}${slice?.title !== undefined ? ` (${slice.title})` : ''}, ${rerun}`;
   }
   return `Fixed in an earlier step: ${where}, ${rerun}`;
 }

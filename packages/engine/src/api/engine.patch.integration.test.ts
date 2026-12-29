@@ -176,6 +176,30 @@ describe('patch rerun', () => {
     expect(await Promise.all(second.map(entry => readFile(entry.path, 'utf8')))).toEqual(['Use JWT.\n', 'Fix the s2 UI.\n', 'Fix the s1 API.\n']);
   });
 
+  it('previews what each node will receive, with targets in user form, and warns about an inherited target that matches nothing', async () => {
+    behaviour.slices = () => ids('s1', 's2');
+    const parent = await parentRun();
+    // An inherited entry whose slice is gone (written by hand: the planner would refuse it as new).
+    const runFile = join(root.dir, 'runs', parent.id, 'run.json');
+    const record = JSON.parse(await readFile(runFile, 'utf8')) as Run;
+    await writeFile(runFile, JSON.stringify({ ...record, extraContext: [{ kind: 'text', addedBy: parent.id, note: 'old', path: runFile, target: { step: 'build', slice: 'gone' } }] }));
+    const result = await engine.planRerun({
+      parent: parent.id, from: { step: 'build' }, mode: 'patch',
+      extraContext: { texts: ['Use JWT.', { text: 'Fix s1.', target: 'build:01' }, { text: 'Fix s2.', target: 'build:s2' }] },
+    });
+    if (!result.ok) {
+      throw new Error(JSON.stringify(result.errors));
+    }
+    const p = result.preview;
+    expect(p.extraContext.map(entry => entry.target)).toEqual(['build:gone', undefined, 'build:s1', 'build:s2']);
+    expect(p.warnings).toEqual([`extra context from rerun ${parent.id} for \`build:gone\` matches nothing in patch-demo; it is left out`]);
+    const row = (path: string) => p.nodes.find(node => node.path === path)?.extraContext;
+    expect(row('build/01-s1/implement')).toEqual([{ entry: 1, relation: 'run-wide' }, { entry: 2, relation: 'own' }]);
+    expect(row('build/02-s2/implement')).toEqual([{ entry: 1, relation: 'run-wide' }, { entry: 3, relation: 'own' }, { entry: 2, relation: 'earlier', acrossSlices: true }]);
+    expect(row('slice')).toBeUndefined();
+    expect(row('stamp')).toBeUndefined();
+  });
+
   it('leaves another slice\'s note out of a slice\'s fingerprint', async () => {
     behaviour.slices = () => ids('s1', 's2');
     const parent = await parentRun();

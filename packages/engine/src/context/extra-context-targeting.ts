@@ -21,8 +21,8 @@ export type TargetRelation = 'own' | 'earlier' | 'later' | 'unknown';
 /** Where a target lies relative to a point (`from`, `to`): `contains` = the target contains the point. */
 export type TargetPlacement = 'before' | 'same' | 'contains' | 'inside' | 'after' | 'unknown';
 
-/** The slice fields targeting reads. */
-export type SliceRef = Pick<Slice, 'id' | 'title'>;
+/** The slice fields targeting reads: the id orders it, the title (when known) names it. */
+export type SliceRef = Pick<Slice, 'id'> & Partial<Pick<Slice, 'title'>>;
 
 /** One entry a node receives. */
 export interface SelectedEntry<E extends TargetedEntry = ExtraContextEntry> {
