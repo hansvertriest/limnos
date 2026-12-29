@@ -54,10 +54,11 @@ All under `/api`.
 | `GET /runs/:id` | | `RunView`: `{ run, nodes, refs, owned, pauseRequested, pauseAfter? }` (the pending pause request of a running run: `pauseRequested` for a plain one, Pause now, that pauses after the current step; `pauseAfter` for a target chosen at launch, canonical user form like `build:02-api`, with `pauseRequested: false`; both gone once it paused or ended); `nodes` in run order, each a `StepRun` plus `label` |
 | `GET /runs/:id/pipeline` | | The run's snapshot pipeline: `{ valid: true, pipeline }` or `{ valid: false, errors }` |
 | `GET /runs/:id/extra-context` | | `ExtraContextItem[]` (inherited first, each with its text) |
-| `GET /runs/:id/nodes/:path/output/:name` | | `NodeOutput` `{ name, text, type, hash }`: `type` is the output's type from the snapshot's output spec (`md`, `json`, `slices`, `text` for an untyped one, `summary` for an agent's final message), `hash` the sha-256 of its bytes (hex), the hash a viewed mark is set on |
-| `GET /runs/:id/nodes/:path/transcript` | | `TranscriptEntry[]` |
-| `GET /runs/:id/nodes/:path/logs/stdout` (or `stderr`) | | `{ stream, text }`; `text` is `null` when the node wrote nothing there |
-| `GET /runs/:id/nodes/:path/context` | | `{ label, path, text }[]`: the files the engine wrote into the node's `context/` folder (text inputs, the current slice) |
+| `GET /runs/:id/nodes/:path/output/:name` | | `NodeOutput` `{ name, text, type, hash }`, or `{ name, type, tooLarge }` for an output over the [shown limit](#files-too-large-to-show) (then no text or hash: it can't be viewed or commented): `type` is the output's type from the snapshot's output spec (`md`, `json`, `slices`, `text` for an untyped one, `summary` for an agent's final message), `hash` the sha-256 of its bytes (hex), the hash a viewed mark is set on |
+| `GET /runs/:id/nodes/:path/transcript` | | `TranscriptEntry[]`, or `{ tooLarge }` when the transcript file is over the shown limit |
+| `GET /runs/:id/nodes/:path/logs/stdout` (or `stderr`) | | `{ stream, text, tooLarge? }`; `text` is `null` when the node wrote nothing there, and when the log is `tooLarge` |
+| `GET /runs/:id/nodes/:path/context` | | `{ label, path, text?, tooLarge? }[]`: the files the engine wrote into the node's `context/` folder (text inputs, the current slice); a file over the shown limit has `tooLarge` instead of `text`, and is streamed by its index in this list |
+| `GET /runs/:id/nodes/:path/raw/output/:name` (or `raw/logs/:stream`, `raw/transcript`, `raw/context/:index`, `raw/instructions`) | | The file itself, streamed as `text/plain; charset=utf-8` (see [Files too large to show](#files-too-large-to-show)); `404` when the node has no such file |
 | `GET /runs/:id/review` | | `RunReview`: `{ runId, runStatus, partial, prs }`, one `PrSummary` per repo of the run (see [Review](#review-dyffle)) |
 | `GET /runs/:id/review/:repo` | | `PrReview`: the full review of one repo's PR; `404` for a repo the run doesn't have |
 | `GET /runs/:id/steps` | | `StepReviewList` `{ runId, entries, progress }`: the review's Steps group (see [Step review](#step-review)) |
@@ -114,6 +115,21 @@ marks the row the run pauses after (`pausesAfter: true`). Send it as JSON, or as
 server deletes the staged copies when the call returns. The run records an uploaded file's
 `source` as `upload:<original name>` (the browser's file name, last segment only), not the staged
 path, which no longer exists once the call has returned.
+
+## Files too large to show
+
+limnos shows a file as text only up to `MAX_SHOWN_BYTES` (1 MiB). The server `stat`s every file a
+view reads first and never reads one over the limit into a response: the route answers
+`tooLarge: { bytes, limit }` (its size and the limit, in bytes) where the text would be. This
+holds for a node's outputs, logs, transcript and context files, the instructions in
+`StepProvenance`, and the Steps group's outputs (`StepReviewList` marks such an output
+`tooLarge`; it counts as not present in the outputs progress).
+
+The view then offers **Open raw**: the raw routes stream the file as `text/plain; charset=utf-8`
+(`Content-Disposition: inline`, `X-Content-Type-Options: nosniff`), for opening in a new tab. A
+raw route finds the file by what names it (an output name, a log stream, an index in
+`GET …/context`) among the recorded node's files, never by a path from the URL, so an encoded
+`..%2F` or an unknown name answers `404` (`400` for a malformed node path).
 
 ## Review (dyffle)
 
