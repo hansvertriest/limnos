@@ -11,6 +11,7 @@ import { MAX_RUNDOWN_CHARS, MAX_SPEAK_CHARS, MAX_SPEECH_BYTES, routes, SPEECH_AU
 import type { SpeechStatus, TranscriptionResult } from '../../contract/ui-api-contract.js';
 import { SpeechError } from './speech-services.js';
 import type { Synthesizer, Transcriber } from './speech-services.js';
+import { RundownError } from './spoken-rundown.js';
 import type { RundownRequest, SpokenRundown } from './spoken-rundown.js';
 
 const NO_TRANSCRIBER = 'Speech to text is not available: no Whisper server is configured (`limnos ui --whisper-url`), or it does not answer.';
@@ -92,11 +93,11 @@ export class SpeechHttpApi {
         response.write(chunk);
       }
       if (!response.headersSent && !gone.signal.aborted) {
-        throw new SpeechError('the rundown gave no text');
+        throw new RundownError('the rundown gave no text');
       }
       response.end();
     } catch (error) {
-      if (!(error instanceof SpeechError)) {
+      if (!(error instanceof RundownError)) {
         throw error;
       }
       if (!gone.signal.aborted) {

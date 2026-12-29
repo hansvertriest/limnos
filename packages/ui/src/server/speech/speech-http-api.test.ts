@@ -5,6 +5,7 @@ import { MAX_RUNDOWN_CHARS, MAX_SPEAK_CHARS, routes } from '../../contract/ui-ap
 import { SpeechHttpApi } from './speech-http-api.js';
 import { SpeechError } from './speech-services.js';
 import type { Synthesizer, Transcriber } from './speech-services.js';
+import { RundownError } from './spoken-rundown.js';
 import type { RundownRequest, SpokenRundown } from './spoken-rundown.js';
 
 class FakeTranscriber implements Transcriber {
@@ -56,12 +57,12 @@ class FakeRundown implements SpokenRundown {
     });
     for (const [index, chunk] of this.chunks.entries()) {
       if (index === this.failAfter) {
-        throw new SpeechError('model down');
+        throw new RundownError('model down');
       }
       yield chunk;
     }
     if (this.failAfter === this.chunks.length) {
-      throw new SpeechError('model down');
+      throw new RundownError('model down');
     }
     while (this.hang && !signal.aborted) {
       await new Promise(resolve => setTimeout(resolve, 5));

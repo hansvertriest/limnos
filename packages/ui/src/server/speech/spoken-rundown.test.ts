@@ -1,7 +1,6 @@
 import type { Options, SDKMessage } from '@anthropic-ai/claude-agent-sdk';
 import { describe, expect, it } from 'vitest';
-import { SpeechError } from './speech-services.js';
-import { MAX_RUNDOWN_SPOKEN_CHARS, RUNDOWN_SYSTEM_PROMPT, rundownPrompt, SdkSpokenRundown } from './spoken-rundown.js';
+import { MAX_RUNDOWN_SPOKEN_CHARS, RundownError, RUNDOWN_SYSTEM_PROMPT, rundownPrompt, SdkSpokenRundown } from './spoken-rundown.js';
 import type { RundownQuery } from './spoken-rundown.js';
 
 const delta = (text: string): SDKMessage => ({ type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text } } }) as unknown as SDKMessage;
@@ -59,7 +58,7 @@ describe('SdkSpokenRundown', () => {
     let now = 0;
     const { query } = scripted([failed()]);
     const rundown = new SdkSpokenRundown({ query, env: {}, now: () => now, restMs: 1000 });
-    await expect(collect(rundown.rundown({ reply: 'x' }, new AbortController().signal))).rejects.toThrow(SpeechError);
+    await expect(collect(rundown.rundown({ reply: 'x' }, new AbortController().signal))).rejects.toThrow(RundownError);
     expect(await rundown.available()).toBe(false);
     now = 1000;
     expect(await rundown.available()).toBe(true);
@@ -73,7 +72,7 @@ describe('SdkSpokenRundown', () => {
 
   it('fails when the model says nothing', async () => {
     const { query } = scripted([]);
-    await expect(collect(new SdkSpokenRundown({ query, env: {} }).rundown({ reply: 'x' }, new AbortController().signal))).rejects.toThrow(SpeechError);
+    await expect(collect(new SdkSpokenRundown({ query, env: {} }).rundown({ reply: 'x' }, new AbortController().signal))).rejects.toThrow(RundownError);
   });
 
   it('ends quietly when the caller aborts', async () => {

@@ -4,13 +4,13 @@
  * @hides A browser class. Hides one request per entry id (never twice), the streamed text so far and its state (coming, done, failed), marking a rundown failed when the server answers an error, the stream is cut or no text came within the first-text timeout, and aborting every open request on clear.
  * @interface request(entryId, reply, asked?, earlier?); progress(entryId) → { text so far, state } or none; a `version` signal that ticks when any rundown grows or ends; clear() aborts and forgets all.
  * @dependsOn ui-api-client, ui-api-contract
- * @rejected Fetching inside reply-narration: it would stop being a pure, synchronous decision of what to say, and its tests would need a network.
- * @rejected Fetching inside speech-playback: playback says the utterances it is given; what a reply sounds like is not its secret.
+ * @rejected Fetching inside reply-narration: it would stop being a pure, synchronous decision of what to say, and its tests would need a network. Rejected too: Fetching inside speech-playback: playback says the utterances it is given; what a reply sounds like is not its secret.
  * @invariant A rundown is held only in memory for the voice: never stored or shown (r14).
  */
 import { signal } from '@preact/signals';
 import type { ReadonlySignal } from '@preact/signals';
 import type { RundownBody } from '../../contract/ui-api-contract';
+import type { UiApiClient } from '../api/ui-api-client';
 
 /** `coming`: on its way (maybe with some text); `done`: all of it is here; `failed`: say the reply literally. */
 export type RundownState = 'coming' | 'done' | 'failed';
@@ -27,9 +27,7 @@ export interface RundownSource {
 }
 
 /** The part of the API client the feed uses. */
-export interface RundownApi {
-  rundown(body: RundownBody, signal: AbortSignal): AsyncIterable<string>;
-}
+export type RundownApi = Pick<UiApiClient, 'rundown'>;
 
 export interface RundownFeedOptions {
   /** How long the first text may take; past it the reply is said literally. */

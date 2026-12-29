@@ -2,15 +2,16 @@
  * @mechanic spoken-rundown
  * @responsibility Turn one finished Review Buddy reply into a short, conversational spoken rundown of it, streamed as plain prose.
  * @hides A server-side service, an Adapter over the Agent SDK's query() with no tools, one turn and partial messages on. Hides the rewrite prompt (the only place its wording lives: two to four short spoken sentences, the gist first, no lists and no list reading, no code, paths, symbols or tables verbatim but said in words such as 'the orders service', what the user needs to decide said last as a question, nothing repeated from what was already said this turn, the reply's language), the model (a small fast one, Haiku by default, from speech-settings), the length budget, a first-text timeout, a short rest after the backend failed, and aborting when the caller drops it.
- * @interface rundown({ reply, asked?, earlier? }, signal) → an async stream of plain-text chunks, throwing a SpeechError when it fails; available() → whether it can run (on in speech-settings, and the Claude backend has not just failed).
+ * @interface rundown({ reply, asked?, earlier? }, signal) → an async stream of plain-text chunks, throwing a RundownError when it fails; available() → whether it can run (on in speech-settings, and the Claude backend has not just failed).
  * @dependsOn speech-settings
- * @rejected The buddy writes a spoken version alongside each reply: it doubles the buddy's output and slows the on-screen reply for everyone, the two tracks drift apart, and the spoken block would have to be kept out of the screen, the log and the recap.
- * @rejected Attaching the rundown to every buddy entry in the buddy session: it pays for a rewrite of every reply even with voice off, and couples the conversation log to one browser's voice session.
+ * @rejected The buddy writes a spoken version alongside each reply: it doubles the buddy's output and slows the on-screen reply for everyone, the two tracks drift apart, and the spoken block would have to be kept out of the screen, the log and the recap. Rejected too: Attaching the rundown to every buddy entry in the buddy session: it pays for a rewrite of every reply even with voice off, and couples the conversation log to one browser's voice session.
  * @invariant Only this module words a rundown or calls a model for one (r13).
  */
 import { query as sdkQuery } from '@anthropic-ai/claude-agent-sdk';
 import type { Options, SDKMessage } from '@anthropic-ai/claude-agent-sdk';
-import { SpeechError } from './speech-services.js';
+
+/** A rundown failed (the model erred, said nothing, or not in time); the route answers 502 and logs the message. */
+export class RundownError extends Error {}
 
 /** One finished reply to say, with what it answers and what was already said aloud this turn. */
 export interface RundownRequest {
@@ -22,7 +23,7 @@ export interface RundownRequest {
 /** Writes spoken rundowns. The seam the speech routes and tests use. */
 export interface SpokenRundown {
   available(): Promise<boolean>;
-  /** The rundown of `request`, chunk by chunk; ends early and quietly when `signal` aborts. Throws a {@link SpeechError}. */
+  /** The rundown of `request`, chunk by chunk; ends early and quietly when `signal` aborts. Throws a {@link RundownError}. */
   rundown(request: RundownRequest, signal: AbortSignal): AsyncIterable<string>;
 }
 
@@ -134,7 +135,7 @@ export class SdkSpokenRundown implements SpokenRundown {
             return;
           }
         } else if (message.type === 'result' && message.is_error) {
-          throw new SpeechError(`the rundown failed: ${message.subtype === 'success' ? message.result : (message.errors ?? []).join('; ') || message.subtype}`);
+          throw new RundownError(`the rundown failed: ${message.subtype === 'success' ? message.result : (message.errors ?? []).join('; ') || message.subtype}`);
         }
       }
     } catch (error) {
@@ -142,7 +143,7 @@ export class SdkSpokenRundown implements SpokenRundown {
         return;
       }
       this.rest(length);
-      throw error instanceof SpeechError ? error : new SpeechError(`the rundown failed: ${error instanceof Error ? error.message : String(error)}`);
+      throw error instanceof RundownError ? error : new RundownError(`the rundown failed: ${error instanceof Error ? error.message : String(error)}`);
     } finally {
       clearTimeout(timer);
       signal.removeEventListener('abort', onAbort);
@@ -150,11 +151,11 @@ export class SdkSpokenRundown implements SpokenRundown {
     }
     if (timedOut) {
       this.rest(length);
-      throw new SpeechError('the rundown model gave no text in time');
+      throw new RundownError('the rundown model gave no text in time');
     }
     if (length === 0 && !signal.aborted) {
       this.rest(length);
-      throw new SpeechError('the rundown model gave no text');
+      throw new RundownError('the rundown model gave no text');
     }
   }
 
