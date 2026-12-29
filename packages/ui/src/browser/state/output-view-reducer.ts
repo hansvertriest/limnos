@@ -4,7 +4,7 @@
  * @mechanic output-view-store
  */
 import type { NodeOutput, OutputLineComment, OutputReview, StepProvenance } from '../../contract/ui-api-contract';
-import { commentableLines, LOADING_WORDS, loadErrorWords, outputPlan, takesComments } from '../presentation/output-presentation';
+import { commentableLines, LOADING_WORDS, loadErrorWords, outputPlan, takesComments, tooLargeAvailability } from '../presentation/output-presentation';
 import type { OutputAvailability } from '../presentation/output-presentation';
 import type { OutputTab, OutputViewState } from './output-view-state';
 
@@ -45,7 +45,7 @@ export class OutputViewReducer {
     }
     switch (action.type) {
       case 'loaded':
-        return { ...state, status: 'ready', words: null, content: action.content, plan: outputPlan(action.content.type, action.content.text ?? ''), error: null };
+        return { ...state, ...shown(action.content), error: null };
       case 'load-failed':
         return { ...state, status: 'error', words: loadErrorWords(action.message), content: null, plan: null };
       case 'provenance':
@@ -94,7 +94,16 @@ function opened(state: OutputViewState | null, action: Extract<OutputViewAction,
   }
   return action.content === null
     ? { ...base, status: 'loading', words: LOADING_WORDS, content: null, plan: null }
-    : { ...base, status: 'ready', words: null, content: action.content, plan: outputPlan(action.content.type, action.content.text ?? '') };
+    : { ...base, ...shown(action.content) };
+}
+
+/** An output as read: ready with its plan, or too large to show (no text, so no plan). */
+function shown(content: NodeOutput): Pick<OutputViewState, 'status' | 'words' | 'content' | 'plan'> {
+  if (content.tooLarge !== undefined) {
+    const words = tooLargeAvailability(content.tooLarge);
+    return { status: words.kind, words: { title: words.title, text: words.text }, content, plan: null };
+  }
+  return { status: 'ready', words: null, content, plan: outputPlan(content.type, content.text) };
 }
 
 /** Whether the output shown takes a comment on that line: an md or summary output, on a gutter anchor. */

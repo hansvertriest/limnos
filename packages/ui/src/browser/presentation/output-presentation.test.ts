@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { StepProvenance } from '../../contract/ui-api-contract';
-import { commentableLines, formatSize, inlineSpans, outputPlan, outputState, provenanceSections, STICKY_CONTENTS_FROM, takesComments } from './output-presentation';
+import { commentableLines, formatSize, inlineSpans, outputPlan, outputState, provenanceSections, STICKY_CONTENTS_FROM, takesComments, tooLargeText } from './output-presentation';
 
 describe('outputPlan: markdown', () => {
   it('maps every row to its source line, joining a paragraph and skipping fences and blank lines', () => {
@@ -162,6 +162,18 @@ describe('provenanceSections', () => {
 
 describe('formatSize', () => {
   it('words a size', () => {
-    expect([formatSize(812), formatSize(4300), formatSize(1_400_000)]).toEqual(['812 B', '4.2 KB', '1.3 MB']);
+    expect([formatSize(812), formatSize(4300), formatSize(1_400_000), formatSize(1024 * 1024)]).toEqual(['812 B', '4.2 KB', '1.3 MB', '1 MB']);
+  });
+});
+
+describe('too large to show', () => {
+  it('says the size and the limit', () => {
+    expect(tooLargeText({ bytes: 4.2 * 1024 * 1024, limit: 1024 * 1024 })).toBe('Too large to show: 4.2 MB (limit 1 MB)');
+  });
+
+  it('makes an over-limit output too large, not ready', () => {
+    const node = { label: 'scope', status: 'succeeded' as const, outputs: [{}] };
+    expect(outputState(node, { name: 'big.md', exists: true, tooLarge: { bytes: 2 * 1024 * 1024, limit: 1024 * 1024 } }))
+      .toEqual({ kind: 'too-large', title: 'Too large to show', text: '2 MB (limit 1 MB)' });
   });
 });

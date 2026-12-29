@@ -7,7 +7,7 @@
  * @rejected Deciding this inside the output components: line anchors for comments and the gutter must agree, and only pure functions are tested without a browser.
  */
 import { COMMENTABLE_OUTPUT_TYPES } from '../../contract/ui-api-contract';
-import type { StepOutputEntry, StepOutputReader, StepOutputType, StepProvenance, StepReviewNode } from '../../contract/ui-api-contract';
+import type { StepOutputEntry, StepOutputReader, StepOutputType, StepProvenance, StepReviewNode, TooLarge } from '../../contract/ui-api-contract';
 import { formatDuration, formatUsd } from './node-presentation';
 
 // ---- markdown ---------------------------------------------------------------------------------
@@ -328,10 +328,10 @@ function strings(value: unknown): string[] {
 /** Whether an output can be shown, and if not, the words its empty state says. */
 export type OutputAvailability =
   | { readonly kind: 'ready' }
-  | { readonly kind: 'missing' | 'no-outputs' | 'didnt-run'; readonly title: string; readonly text: string };
+  | { readonly kind: 'missing' | 'no-outputs' | 'didnt-run' | 'too-large'; readonly title: string; readonly text: string };
 
 /** Whether the output picked of a node can be shown, and the words for when it can't. */
-export function outputState(node: Pick<StepReviewNode, 'label' | 'status'> & { readonly outputs: readonly unknown[] }, output: Pick<StepOutputEntry, 'name' | 'exists'> | undefined): OutputAvailability {
+export function outputState(node: Pick<StepReviewNode, 'label' | 'status'> & { readonly outputs: readonly unknown[] }, output: Pick<StepOutputEntry, 'name' | 'exists' | 'tooLarge'> | undefined): OutputAvailability {
   if (node.status === 'pending' || node.status === 'skipped' || node.status === 'running') {
     const why = node.status === 'running' ? 'is still running' : node.status === 'skipped' ? 'was skipped' : "hasn't run";
     return { kind: 'didnt-run', title: "Step didn't run", text: `${node.label} ${why}, so it has no outputs to review yet.` };
@@ -343,7 +343,21 @@ export function outputState(node: Pick<StepReviewNode, 'label' | 'status'> & { r
     const when = node.status === 'failed' ? 'It failed before writing it.' : 'It finished without writing it.';
     return { kind: 'missing', title: 'Output missing', text: `${node.label} declares ${output.name}, but there is no such file. ${when}` };
   }
+  if (output.tooLarge !== undefined) {
+    return tooLargeAvailability(output.tooLarge);
+  }
   return { kind: 'ready' };
+}
+
+/** The state of an output over the shown limit: it isn't read, viewed or commented, only opened raw. */
+export function tooLargeAvailability(tooLarge: TooLarge): { readonly kind: 'too-large'; readonly title: string; readonly text: string } {
+  return { kind: 'too-large' as const, title: 'Too large to show', text: `${formatSize(tooLarge.bytes)} (limit ${formatSize(tooLarge.limit)})` };
+}
+
+/** `Too large to show: 4.2 MB (limit 1 MB)`: what every view says of a file over the shown limit. */
+export function tooLargeText(tooLarge: TooLarge): string {
+  const words = tooLargeAvailability(tooLarge);
+  return `${words.title}: ${words.text}`;
 }
 
 /** The words of the states the store adds: loading, and a load that failed. */
@@ -439,5 +453,5 @@ export function formatSize(bytes: number): string {
   if (bytes < 1024 * 1024) {
     return `${(bytes / 1024).toFixed(1)} KB`;
   }
-  return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+  return `${(bytes / 1024 / 1024).toFixed(1).replace(/\.0$/, '')} MB`;
 }

@@ -1,5 +1,6 @@
 import type { Pipeline, RunPipeline, Slice } from '../../contract/ui-api-contract';
 import { pathParts } from '../presentation/node-presentation';
+import { tooLargeText } from '../presentation/output-presentation';
 import { api } from '../services';
 import type { RunViewState } from '../state/run-view-state';
 import { useResource } from './use-resource';
@@ -61,7 +62,10 @@ export function useSlices(state: RunViewState, pipeline: Pipeline | undefined, s
       return [];
     }
     const output = await api.readOutput(state.run.id, source.step, source.output);
-    const parsed = JSON.parse(output.text ?? 'null') as { slices?: Slice[] } | Slice[];
+    if (output.tooLarge !== undefined) {
+      throw new Error(`Can't read the slice list. ${tooLargeText(output.tooLarge)}`);
+    }
+    const parsed = JSON.parse(output.text) as { slices?: Slice[] } | Slice[];
     return Array.isArray(parsed) ? parsed : parsed.slices ?? [];
   });
   return key === null ? { kind: 'ready', value: [] } : resource;

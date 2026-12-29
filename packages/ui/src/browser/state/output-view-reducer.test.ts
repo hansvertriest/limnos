@@ -47,3 +47,22 @@ describe('output-view-reducer comments', () => {
     expect(canComment(ready('json'), 1)).toBe(false);
   });
 });
+
+describe('output-view-reducer too large', () => {
+  const tooLarge = { bytes: 3 * 1024 * 1024, limit: 1024 * 1024 };
+
+  it('opens an over-limit output as too large: no plan, no comments', () => {
+    const state = reducer.reduce(null, {
+      type: 'open', runId: 'r', path: 'scope', label: 'scope', output: 'big.md',
+      availability: { kind: 'too-large', title: 'Too large to show', text: '3 MB (limit 1 MB)' }, viewed: false, content: null,
+    });
+    expect(state).toMatchObject({ status: 'too-large', plan: null, words: { title: 'Too large to show', text: '3 MB (limit 1 MB)' } });
+    expect(state === null ? true : canComment(state, 1)).toBe(false);
+  });
+
+  it('takes a load that answers too large (the file grew past the limit)', () => {
+    const state = reducer.reduce(ready(), { type: 'loaded', content: { name: 'scope.md', type: 'md', tooLarge } });
+    expect(state).toMatchObject({ status: 'too-large', plan: null, words: { text: '3 MB (limit 1 MB)' } });
+    expect(state?.content?.tooLarge).toEqual(tooLarge);
+  });
+});
