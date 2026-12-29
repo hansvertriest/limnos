@@ -7,7 +7,7 @@ import type { EngineEvent } from '../events/engine-event.js';
 import { EventBus } from '../events/event-bus.js';
 import type { ExecutionScope } from '../execution/execution-scope.js';
 import { ExecutorRegistry } from '../execution/step-executor.js';
-import type { StepExecutor } from '../execution/step-executor.js';
+import type { ExecutionSink, StepExecutor } from '../execution/step-executor.js';
 import type { StepInvocation } from '../execution/step-invocation.js';
 import { Fingerprinter } from '../fingerprint/fingerprinter.js';
 import { OutputCollector } from '../output/output-collector.js';
@@ -193,6 +193,26 @@ describe('StepRunner step warnings', () => {
     expect((await store.readRun(runId))?.warnings).toEqual([]);
     expect(events.filter(e => e.type === 'Warning')).toMatchObject([{ path: 'list', message: 'too many open questions', source: 'step' }]);
     expect(seen).toEqual(['1/1']);
+  });
+
+  it('drops a warn that comes after the node finished, leaving its final status alone (r19)', async () => {
+    let late: ExecutionSink | undefined;
+    const executor: StepExecutor = {
+      async execute(invocation, sink) {
+        late = sink;
+        await writeFile(join(invocation.outputDir, 'files.txt'), 'x');
+        return { ok: true, exitCode: 0, durationMs: 3 };
+      },
+    };
+    const stepRun = await runner(executor).run(request(command));
+    expect(stepRun.status).toBe('succeeded');
+    const outcome = await late?.warning('too late');
+    expect(outcome).toEqual({ kept: false, reason: 'the step has finished' });
+    const stored = await store.readStepRun(runId, 'list');
+    expect(stored?.status).toBe('succeeded');
+    expect(stored?.warnings).toBeUndefined();
+    expect((await store.readRun(runId))?.stepWarnings ?? []).toEqual([]);
+    expect(events.filter(e => e.type === 'Warning')).toEqual([]);
   });
 
   it('keeps the warnings of a failed node and never changes its outcome (r19)', async () => {

@@ -34,6 +34,14 @@ describe('StepWarnings', () => {
     expect(collector.list()).toHaveLength(WARNINGS_PER_NODE);
   });
 
+  it('drops every text once closed, keeping what it had', () => {
+    const collector = new StepWarnings().open('scope');
+    collector.add('before');
+    collector.close();
+    expect(collector.add('after')).toEqual({ kept: false, reason: 'the step has finished' });
+    expect(collector.list()).toEqual(['before']);
+  });
+
   it('gives each execution a fresh collector, and builds the run entry', () => {
     const warnings = new StepWarnings();
     warnings.open('scope').add('old');

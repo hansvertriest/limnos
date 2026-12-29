@@ -2,7 +2,7 @@
  * @mechanic step-warnings
  * @responsibility Own every rule about a step's own warnings: which raw warning texts a node keeps and how each one reads.
  * @hides An engine service with one collector per node execution: trimming and collapsing a text to one line, dropping empty texts and duplicates, the 300-character cap (cut with an ellipsis) and the cap of 10 per node, and the shape of the run-level entry.
- * @interface open(step-path) → a collector; collector.add(raw) → the kept warning or why it was dropped; collector.list() → the node's warnings; runEntry(path, message) → the run's entry.
+ * @interface open(step-path) → a collector; collector.add(raw) → the kept warning or why it was dropped; collector.list() → the node's warnings; collector.close() → later texts are dropped; runEntry(path, message) → the run's entry.
  * @dependsOn step-path
  * @rejected Applying the caps where each warning comes in (the tool and the file reader): two copies that drift, and a third for a future YAML rule source.
  * @invariant A warning never changes a node's status, outputs or commits, or the run's flow (r19).
@@ -26,6 +26,8 @@ export interface WarningCollector {
   add(raw: string): WarningOutcome;
   /** The kept warnings, in the order given. */
   list(): readonly string[];
+  /** Ends the execution: every later `add` is dropped, so a late warning can't touch the finished node. */
+  close(): void;
 }
 
 export class StepWarnings {
@@ -37,9 +39,13 @@ export class StepWarnings {
   /** A fresh collector for one execution of the node at `path` (a patched or fresh node starts clean). */
   public open(path: string): WarningCollector {
     const kept: string[] = [];
+    let closed = false;
     return {
       path,
       add: raw => {
+        if (closed) {
+          return { kept: false, reason: 'the step has finished' };
+        }
         const message = this.normalize(raw);
         if (message === '') {
           return { kept: false, reason: 'the warning is empty' };
@@ -54,6 +60,9 @@ export class StepWarnings {
         return { kept: true, message };
       },
       list: () => [...kept],
+      close: () => {
+        closed = true;
+      },
     };
   }
 

@@ -348,8 +348,13 @@ class WarningRecorder {
     return this.chain.then(() => outcome);
   }
 
-  /** Resolves once every kept warning is written and published. */
+  /**
+   * Closes the recorder and resolves once every kept warning is written and published. A `warn`
+   * that comes in later (an in-flight tool call after a cancel or `maxTurns`) is answered "not
+   * recorded" and writes nothing, so it can never put the running step-run over the final one (r19).
+   */
   public settled(): Promise<void> {
+    this.collector.close();
     return this.chain;
   }
 
