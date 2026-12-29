@@ -81,7 +81,7 @@ resume <run-id> [--quiet|--verbose]
 cancel <run-id>
 list [--pipeline <name>] [--limit N] [--json]
 show <run-id> [--step <id>[:<slice>[/<sub-step>]]] [--repo <name>] [--transcript] [--json]
-ui [--host <addr>] [--port N] [--no-open] [--whisper-url <url>] [--tts-url <url>] [--tts-model <model>] [--tts-voice <voice>]
+ui [--host <addr>] [--port N] [--no-open] [--whisper-url <url>] [--tts-url <url>] [--tts-model <model>] [--tts-voice <voice>] [--no-rundown] [--rundown-model <model>]
 ```
 
 ## The UI
@@ -116,6 +116,16 @@ the TTS server's model and voice; they default to Kokoro-FastAPI's `kokoro` and 
 
 ```sh
 npx limnos ui --tts-url http://127.0.0.1:8880 --tts-voice bf_emma
+```
+
+A long reply isn't read out as written: the voice says a short spoken rundown of it (two to four
+sentences, the gist first, what you need to decide last), written by Haiku through the same Claude
+backend the buddy uses. Short, plain replies, fix cards and the closing summary are said as they are,
+and the screen always keeps the full reply. `--no-rundown` reads every reply literally;
+`--rundown-model <model>` (or `LIMNOS_RUNDOWN_MODEL`) picks another model:
+
+```sh
+npx limnos ui --tts-url http://127.0.0.1:8880 --rundown-model claude-haiku-4-5
 ```
 
 Without a Whisper server the mic is off; without a TTS server replies stay text only. See

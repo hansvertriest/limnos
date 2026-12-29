@@ -80,9 +80,10 @@ All under `/api`.
 | `POST /runs/:id/review/:repo/buddy/fixes/:fid/save` | | `200 SavedFix` `{ file }`: Save to project file wrote a pipeline fix's change into the project's pipeline file (for `pipeline.yaml`) or `<project>/<target>`; `409` with the reason when it isn't a pipeline fix or the diff doesn't apply to that file as it is now |
 | `GET /runs/:id/review/:repo/buddy/fixes.md` | | `200 FixesMarkdown` `{ markdown, file? }`: the fix list as `fixes.md` renders it, and that file's absolute path. The Rerun with fixes panel puts it in as extra context. |
 | `GET /runs/:id/fixes` | | `200 RunFixes` `{ runId, markdown, file?, prs, suggestedPipeline? }`: every PR's fix list of the run in one markdown, a `## Repo <name>` section per repo with fixes and a line naming the reviews not finished yet; `file` is `.limnos/reviews/<run>/run-fixes.md`, written on each call; `repos` is each repo's `{ repo, fixes, done, started }`. What Rerun with fixes carries. With a logged pipeline fix in any PR's list, `suggestedPipeline` is `{ dir, fixes, steps, diff, error? }`: every pipeline fix applied to the run's snapshot, in PR order, written to `dir` (`.limnos/reviews/<run>/suggested-pipeline/`, rebuilt only when the run's pipeline fixes changed, in a staging folder renamed into place, one build per run at a time; removed when the build fails); `steps` the top-level steps the fixes concern; `diff` every changed file against the snapshot; `error` why it couldn't be built (a fix that no longer applies, an invalid result, an unreadable pipeline), and then `dir` is not usable |
-| `GET /speech` | | `SpeechStatus`: `{ transcribe, speak }`, each true when its service is configured and answers (see [Speech](#speech)) |
+| `GET /speech` | | `SpeechStatus`: `{ transcribe, speak, rundown }`, each true when its service is configured and answers; `rundown` never without `speak` (see [Speech](#speech)) |
 | `POST /speech/transcribe` | the recording (`content-type: audio/wav`, `audio/webm`, `audio/ogg`, `audio/mpeg` or `audio/mp4`) | `200 { text }` (`''` when nothing was heard); `415` another type, `400` empty, `413` over 25 MB, `503` no Whisper, `502` Whisper failed |
 | `POST /speech/speak` | `{ text }` (at most 4000 characters) | `200` the audio bytes (`content-type` from the TTS server, usually `audio/mpeg`); `400` bad or empty text, `503` no TTS, `502` it failed |
+| `POST /speech/rundown` | `{ reply, asked?, earlier? }` (each at most 20000 characters) | `200` the reply's spoken rundown as a `text/plain` stream; `400` bad or empty body, `413` too large, `503` rundowns off or not available, `502` the model failed before any text (a failure part way cuts the connection) |
 | `POST /runs/:id/rerun/preview` | `RerunBody` | `200 RerunPreview` (from `planRerun`, nothing is created), or `422`. `pipelineDir` (a folder laid out like a snapshot, relative to the project root, e.g. a suggested pipeline) excludes `snapshot` and `pipeline`, and goes with Reforge only: with `mode: patch` both rerun routes answer `422` (path `mode`) |
 | `POST /runs/:id/rerun` | `RerunBody` | `201 { runId }`, or `422`. The server owns the run. |
 | `POST /runs/:id/cancel` | `{ force? }` (optional) | `202 { runId, cancelled: true, force }`, or `409` if this server doesn't own the run. `force: true` kills the current step at once, like a second Ctrl-C in the CLI |
@@ -306,10 +307,18 @@ passes requests on, so nothing goes to a cloud service unless you point it at on
   `{ model, voice, input, response_format: "mp3" }`; the model and voice come from `--tts-model` /
   `LIMNOS_TTS_MODEL` and `--tts-voice` / `LIMNOS_TTS_VOICE`, by default `kokoro` and `af_heart`.
 
+- **Spoken rundown**: a long buddy reply is said as a short rundown, written by a small Claude model
+  (`haiku` unless `--rundown-model` / `LIMNOS_RUNDOWN_MODEL` names another) through the Agent SDK, so
+  it goes to the same Claude backend the buddy uses, with nothing the buddy didn't see: no tools, one
+  turn, no saved session. It is on unless `limnos ui --no-rundown`, and only offered with a TTS
+  server. The rewrite prompt lives only in `server/speech/spoken-rundown.ts`. When no text comes
+  within 8 s, or the model fails, the rundown fails and the browser reads the reply literally; after
+  a failure before any text, rundowns rest for a minute.
+
 A flag wins over its variable. A service counts as available when any HTTP request to its URL gets
 an answer; that is asked at most every 30 s, and again right after a failed request. The reason a
 service failed is logged on the server, not sent to the browser. When the browser drops a
-`speak` request (Stop), the request to the TTS server is aborted too.
+`speak` or `rundown` request (Stop), the request to the TTS server or the model is aborted too.
 
 ## Event streams (SSE)
 

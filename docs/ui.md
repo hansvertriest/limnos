@@ -200,10 +200,19 @@ load and when the window comes back.
   message with the review's selection, marked `voice: true` (the 🎙 bubble). When a fix card is
   pending, "log it" / "yes, log it" logs it and "no change" / "skip" declines it instead; a logged
   card is confirmed with a short spoken "Logged."
-- **Reading aloud.** With a TTS server the buddy's prose (never code), new fix cards ("Proposed a
-  fix: … Log it, or no change?") and the closing summary are read sentence by sentence, each sentence
-  once (`voice/reply-narration.ts`), and the sentence being read is highlighted. **Stop**, or pressing
-  to talk, silences it at once; sentences that arrive while you hold are read when you let go.
+- **Reading aloud.** With a TTS server the buddy's replies, new fix cards ("Proposed a fix: … Log it,
+  or no change?") and the closing summary are said sentence by sentence, each sentence once
+  (`voice/reply-narration.ts`), and the sentence being said is highlighted.
+- **Spoken rundown.** When the server offers it (`SpeechStatus.rundown`), a reply that isn't short
+  and plain (more than two sentences, or a list, table, heading, quote or code) is said as its
+  rundown: once the reply is final (closed by a tool call or the end of the turn),
+  `voice/rundown-feed.ts` asks `POST /api/speech/rundown` with the reply, the user's question and what
+  was already said this turn, and its sentences are said as they stream. The phase stays `thinking`
+  until it comes. Fix cards and the closing summary after it wait their turn and stay literal, as
+  does "Logged." A rundown that fails (an error, or no text within 10 s) falls back to the reply as
+  written. A rundown is only spoken: the chat, the buddy log and the recap keep the full reply, and
+  text-only mode never asks for one. Without rundowns replies are read literally as they stream. **Stop**, or pressing
+  to talk, silences it at once and drops the rundowns on their way; sentences that arrive while you hold are read when you let go.
   Hands-free doesn't listen while it reads (the mic would hear the reply).
 - **Phases** (`voicePhase`): `unavailable` (no speech to text), `off`, `starting`, `blocked` (the mic
   was refused), `ready` (push to talk) or `listening` (hands-free), `hearing`, `transcribing`,
@@ -260,7 +269,7 @@ like a second Ctrl-C in the CLI.
 | `router/` | `ui-router`: hash codec and the `route` signal |
 | `state/` | `run-view-store` / `RunViewReducer` (snapshot + events → run view state), `review-store` / `ReviewReducer` / `ReviewMarks` (PR reviews, selection, viewed marks), `buddy-store` / `BuddyReducer` (the Review Buddy), `rerun-form`, `fix-rerun` (Rerun with fixes), `voice-store` / `VoiceReducer` (the buddy's voice conversation), `new-run-form` |
 | `presentation/` | `node-presentation`: display status, metal, marks and labels, preview actions included; `review-presentation`: change list groups, finding and checks wording, the summary strip and badge |
-| `voice/` | `voice-listener` (mic → utterances, held or by voice activity, with `speech-gate` and `wav`), `speech-playback` (the TTS queue), `reply-narration` (what is still to be said, and "log it" / "no change"), `talk-control` (Space and the hold button as one press and release) |
+| `voice/` | `voice-listener` (mic → utterances, held or by voice activity, with `speech-gate` and `wav`), `speech-playback` (the TTS queue), `reply-narration` (what is still to be said, and "log it" / "no change"), `rundown-feed` (the spoken rundowns, per reply), `talk-control` (Space and the hold button as one press and release) |
 | `ui/` | the screens and their parts (Preact components) |
 
 ## Rules the browser code keeps
