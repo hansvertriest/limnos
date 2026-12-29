@@ -20,7 +20,8 @@
 // 6. The step-output review: the picker's Steps group, an md output with a line comment (kept over
 //    a reload, another edited and removed), the Viewed tick and the picker's count, a slices output,
 //    How it was made, a step that didn't run (the paused run's `report`), the step's buddy ("About:
-//    the whole step") with a logged output fix, and Rerun with fixes from the step with a `## Step`
+//    the whole step") with a logged output fix, an output too large to show with its Open raw link
+//    (a run of its own, so it adds no step to the demo pipeline), and Rerun with fixes from the step with a `## Step`
 //    section in its note.
 //
 // Options: --keep (leave the temp project and print its path), --only <screen> (one screen),
@@ -124,6 +125,21 @@ steps:
     run: echo done
 `;
 
+/** One step whose md output is just over the shown limit (1 MiB), for the too-large screen. */
+const LARGE = `name: check-large
+description: A step whose output is too large to show.
+inputs:
+  notes: { type: git, base: main }
+steps:
+  - id: dump
+    kind: command
+    cwd: output
+    git: { commit: none }
+    run: head -c 1048600 /dev/zero | tr '\\0' x > dump.md
+    outputs:
+      - { name: dump, file: dump.md, type: md }
+`;
+
 const BROKEN = `name: Broken_Pipeline
 inputs:
   app: { type: git, base: main }
@@ -174,6 +190,7 @@ async function setUpProject() {
   await writeFile(join(root, 'pipelines/check-demo.yaml'), PIPELINE);
   await writeFile(join(root, 'pipelines/broken.yaml'), BROKEN);
   await writeFile(join(root, 'pipelines/check-slow.yaml'), SLOW);
+  await writeFile(join(root, 'pipelines/check-large.yaml'), LARGE);
   // `app` looks like a NestJS project, so its review runs dyffle; `notes` is plain, for the fallback.
   await makeRepo(join(root, 'app'), APP_FILES);
   await makeRepo(join(root, 'notes'), { 'README.md': '# notes\n' });
@@ -221,11 +238,12 @@ async function makeRuns(root) {
     snapshot: true,
     extraContext: { texts: ['Sessions must be revocable per device.'] },
   }), 'the rerun');
+  const large = await finish(await engine.startRun({ pipeline: 'pipelines/check-large.yaml', repos: { notes: join(root, 'notes') } }), 'the large run');
   const paused = await pausedRun(engine, root);
   const pausing = await pausingRun(engine, root);
   const target = await targetRun(engine, root);
   return {
-    parent: parent.id, rerun: rerun.id, paused: paused.id, pausing: pausing.runId, target: target.runId,
+    parent: parent.id, rerun: rerun.id, large: large.id, paused: paused.id, pausing: pausing.runId, target: target.runId,
     stop: async () => {
       await pausing.stop();
       await target.stop();
@@ -496,7 +514,7 @@ function screens(runs) {
       },
     },
     ...reviewScreens(runs.parent),
-    ...stepScreens(runs.parent, runs.paused),
+    ...stepScreens(runs.parent, runs.paused, runs.large),
     ...pipelineScreens(runs.rerun),
   ];
 }
@@ -557,7 +575,7 @@ function stepReview(runId, path, output) {
  * slices output, the How it was made tab, a step of the paused run that didn't run, the step's
  * buddy with a logged output fix, and Rerun with fixes opened from the step with a `## Step` section.
  */
-function stepScreens(runId, pausedId) {
+function stepScreens(runId, pausedId, largeId) {
   const scope = stepReview(runId, 'scope', 'scope');
   return [
     { name: 'step-picker', hash: scope, act: async page => {
@@ -599,6 +617,25 @@ function stepScreens(runId, pausedId) {
       await page.waitForSelector('.ovw .ovm section, .ovw .ovban', { timeout: 10000 });
       if (await page.locator('.ovw .ovban').count() > 0) {
         throw new Error(`How it was made failed: ${await page.locator('.ovw .ovban').textContent()}`);
+      }
+    } },
+    { name: 'step-too-large', hash: stepReview(largeId, 'dump', 'dump'), act: async page => {
+      await stepReady(page, 'dump');
+      const note = page.locator('.ovw [data-too-large]');
+      await note.waitFor({ timeout: 5000 }).catch(() => {
+        throw new Error('the output just over 1 MiB shows no too-large note');
+      });
+      if (!(await note.textContent()).includes('Too large to show')) {
+        throw new Error(`the too-large note says "${await note.textContent()}"`);
+      }
+      const link = note.locator('a.tlgr', { hasText: 'Open raw' });
+      if (await link.count() !== 1) {
+        throw new Error('the too-large note has no Open raw link');
+      }
+      const raw = await link.getAttribute('href');
+      const status = await page.evaluate(async href => (await fetch(href)).status, raw);
+      if (status !== 200) {
+        throw new Error(`the raw URL ${raw} answered ${status}`);
       }
     } },
     { name: 'step-didnt-run', hash: stepReview(pausedId, 'report', 'report'), act: async page => {
