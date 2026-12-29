@@ -87,6 +87,18 @@ describe('RundownFeed', () => {
     expect(api.signals[0]?.aborted).toBe(true);
   });
 
+  it('fails and aborts a rundown that stalls after its first text', async () => {
+    const api = new FakeApi();
+    const feed = new RundownFeed(api, { firstTextMs: 1000, idleMs: 10 });
+    feed.request('e1', 'reply');
+    api.push('One. ');
+    await flush();
+    expect(feed.progress('e1')).toEqual({ text: 'One. ', state: 'coming' });
+    await new Promise(resolve => setTimeout(resolve, 30));
+    expect(feed.progress('e1')).toEqual({ text: 'One. ', state: 'failed' });
+    expect(api.signals[0]?.aborted).toBe(true);
+  });
+
   it('clear aborts every open request and forgets them', async () => {
     const api = new FakeApi();
     const feed = new RundownFeed(api);

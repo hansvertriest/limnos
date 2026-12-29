@@ -82,10 +82,45 @@ describe('SdkSpokenRundown', () => {
     expect(await collect(new SdkSpokenRundown({ query, env: {} }).rundown({ reply: 'x' }, abort.signal))).toBe('One. ');
   });
 
-  it('stops at the length budget', async () => {
-    const { query } = scripted([delta('a'.repeat(MAX_RUNDOWN_SPOKEN_CHARS - 10)), delta('b'.repeat(50)), delta('never')]);
+  it('stops at the length budget, at the last sentence end within it', async () => {
+    const sentence = 'The orders service skips its lock. ';
+    const many = sentence.repeat(Math.ceil(MAX_RUNDOWN_SPOKEN_CHARS / sentence.length) + 2);
+    const { query } = scripted([delta(many.slice(0, 300)), delta(many.slice(300)), delta('never')]);
     const text = await collect(new SdkSpokenRundown({ query, env: {} }).rundown({ reply: 'x' }, new AbortController().signal));
-    expect(text).toHaveLength(MAX_RUNDOWN_SPOKEN_CHARS);
+    expect(text.length).toBeLessThanOrEqual(MAX_RUNDOWN_SPOKEN_CHARS);
+    expect(text.length).toBeGreaterThan(MAX_RUNDOWN_SPOKEN_CHARS - sentence.length);
+    expect(text.endsWith('lock.')).toBe(true);
+  });
+
+  it('cuts at a word end when no sentence ends within the budget', async () => {
+    const { query } = scripted([delta('word '.repeat(MAX_RUNDOWN_SPOKEN_CHARS))]);
+    const text = await collect(new SdkSpokenRundown({ query, env: {} }).rundown({ reply: 'x' }, new AbortController().signal));
+    expect(text.length).toBeLessThanOrEqual(MAX_RUNDOWN_SPOKEN_CHARS);
+    expect(text.endsWith('word')).toBe(true);
+  });
+
+  it('fails when the model stalls between chunks', async () => {
+    const calls: Options[] = [];
+    const query: RundownQuery = params => {
+      calls.push(params.options);
+      return (async function* () {
+        yield delta('First sentence. ');
+        await new Promise((resolve, reject) => {
+          params.options.abortController?.signal.addEventListener('abort', () => reject(new Error('aborted')));
+          setTimeout(resolve, 1000);
+        });
+        yield delta('Too late.');
+      })();
+    };
+    const rundown = new SdkSpokenRundown({ query, env: {}, idleMs: 20 });
+    const chunks: string[] = [];
+    await expect((async () => {
+      for await (const chunk of rundown.rundown({ reply: 'x' }, new AbortController().signal)) {
+        chunks.push(chunk);
+      }
+    })()).rejects.toThrow(/stalled/);
+    expect(chunks).toEqual(['First sentence. ']);
+    expect(await rundown.available()).toBe(true);
   });
 });
 

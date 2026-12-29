@@ -204,13 +204,15 @@ load and when the window comes back.
   or no change?") and the closing summary are said sentence by sentence, each sentence once
   (`voice/reply-narration.ts`), and the sentence being said is highlighted.
 - **Spoken rundown.** When the server offers it (`SpeechStatus.rundown`), a reply that isn't short
-  and plain (more than two sentences, or a list, table, heading, quote or code) is said as its
-  rundown: once the reply is final (closed by a tool call or the end of the turn),
+  and plain (more than two sentences, or a list, table, heading, quote or code block, or code in a
+  reply of more than one sentence) is said as its rundown: once the reply is final (closed by a tool
+  call, so the status leaves `streaming`, or the end of the turn),
   `voice/rundown-feed.ts` asks `POST /api/speech/rundown` with the reply, the user's question and what
   was already said this turn, and its sentences are said as they stream. The phase stays `thinking`
   until it comes. Fix cards and the closing summary after it wait their turn and stay literal, as
-  does "Logged." A rundown that fails (an error, or no text within 10 s) falls back to the reply as
-  written. A rundown is only spoken: the chat, the buddy log and the recap keep the full reply, and
+  does "Logged." A rundown that fails (an error, no text within 10 s, or a 6 s silence after its first text) falls back to the reply as
+  written; when some of it was said already, the reply as written goes on from about as far as the
+  rundown got (one written sentence per spoken one), saying nothing twice. A rundown is only spoken: the chat, the buddy log and the recap keep the full reply, and
   text-only mode never asks for one. Without rundowns replies are read literally as they stream. **Stop**, or pressing
   to talk, silences it at once and drops the rundowns on their way; sentences that arrive while you hold are read when you let go.
   Hands-free doesn't listen while it reads (the mic would hear the reply).

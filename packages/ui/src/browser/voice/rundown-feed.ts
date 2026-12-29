@@ -1,7 +1,7 @@
 /**
  * @mechanic rundown-feed
  * @responsibility Fetch and hold the spoken rundown of each buddy reply the voice asks for, per entry, while it streams.
- * @hides A browser class. Hides one request per entry id (never twice), the streamed text so far and its state (coming, done, failed), marking a rundown failed when the server answers an error, the stream is cut or no text came within the first-text timeout, and aborting every open request on clear.
+ * @hides A browser class. Hides one request per entry id (never twice), the streamed text so far and its state (coming, done, failed), marking a rundown failed when the server answers an error, the stream is cut, no text came within the first-text timeout or the stream went quiet past the idle timeout, and aborting every open request on clear.
  * @interface request(entryId, reply, asked?, earlier?); progress(entryId) → { text so far, state } or none; a `version` signal that ticks when any rundown grows or ends; clear() aborts and forgets all.
  * @dependsOn ui-api-client, ui-api-contract
  * @rejected Fetching inside reply-narration: it would stop being a pure, synchronous decision of what to say, and its tests would need a network. Rejected too: Fetching inside speech-playback: playback says the utterances it is given; what a reply sounds like is not its secret.
@@ -32,6 +32,8 @@ export type RundownApi = Pick<UiApiClient, 'rundown'>;
 export interface RundownFeedOptions {
   /** How long the first text may take; past it the reply is said literally. */
   readonly firstTextMs?: number;
+  /** How long the stream may go quiet once text came; past it the rundown fails (the rest is said literally). */
+  readonly idleMs?: number;
 }
 
 interface Request {
@@ -76,12 +78,18 @@ export class RundownFeed implements RundownSource {
 
   private async read(entryId: string, request: Request, body: RundownBody): Promise<void> {
     const current = (): boolean => this.requests.get(entryId) === request;
-    const timer = setTimeout(() => {
-      if (current() && request.progress.text === '') {
-        this.settle(request, 'failed');
-        request.abort.abort();
-      }
-    }, this.options.firstTextMs ?? 10_000);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    // The first text, then every next chunk, must come in time: a stalled rundown must not hold the voice.
+    const arm = (ms: number): void => {
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        if (current() && request.progress.state === 'coming') {
+          this.settle(request, 'failed');
+          request.abort.abort();
+        }
+      }, ms);
+    };
+    arm(this.options.firstTextMs ?? 10_000);
     try {
       for await (const chunk of this.api.rundown(body, request.abort.signal)) {
         if (!current() || request.progress.state !== 'coming') {
@@ -89,6 +97,7 @@ export class RundownFeed implements RundownSource {
         }
         request.progress = { text: request.progress.text + chunk, state: 'coming' };
         this.ticks.value += 1;
+        arm(this.options.idleMs ?? 6000);
       }
       if (current() && request.progress.state === 'coming') {
         this.settle(request, request.progress.text.trim() === '' ? 'failed' : 'done');

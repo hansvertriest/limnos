@@ -311,8 +311,10 @@ passes requests on, so nothing goes to a cloud service unless you point it at on
   (`haiku` unless `--rundown-model` / `LIMNOS_RUNDOWN_MODEL` names another) through the Agent SDK, so
   it goes to the same Claude backend the buddy uses, with nothing the buddy didn't see: no tools, one
   turn, no saved session. It is on unless `limnos ui --no-rundown`, and only offered with a TTS
-  server. The rewrite prompt lives only in `server/speech/spoken-rundown.ts`. When no text comes
-  within 8 s, or the model fails, the rundown fails and the browser reads the reply literally; after
+  server. The rewrite prompt lives only in `server/speech/spoken-rundown.ts`. The text streams a
+  whole sentence at a time, and stops at about 700 characters at a sentence end (a word end when no
+  sentence fits). When no text comes within 8 s, the model goes quiet for 4 s after it started, or
+  the model fails, the rundown fails and the browser reads the reply literally; after
   a failure before any text, rundowns rest for a minute.
 
 A flag wins over its variable. A service counts as available when any HTTP request to its URL gets

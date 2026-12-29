@@ -1,7 +1,7 @@
 /**
  * @mechanic spoken-rundown
  * @responsibility Turn one finished Review Buddy reply into a short, conversational spoken rundown of it, streamed as plain prose.
- * @hides A server-side service, an Adapter over the Agent SDK's query() with no tools, one turn and partial messages on. Hides the rewrite prompt (the only place its wording lives: two to four short spoken sentences, the gist first, no lists and no list reading, no code, paths, symbols or tables verbatim but said in words such as 'the orders service', what the user needs to decide said last as a question, nothing repeated from what was already said this turn, the reply's language), the model (a small fast one, Haiku by default, from speech-settings), the length budget, a first-text timeout, a short rest after the backend failed, and aborting when the caller drops it.
+ * @hides A server-side service, an Adapter over the Agent SDK's query() with no tools, one turn and partial messages on. Hides the rewrite prompt (the only place its wording lives: two to four short spoken sentences, the gist first, no lists and no list reading, no code, paths, symbols or tables verbatim but said in words such as 'the orders service', what the user needs to decide said last as a question, nothing repeated from what was already said this turn, the reply's language), the model (a small fast one, Haiku by default, from speech-settings), the length budget (cut at a sentence end, or a word end, and released a sentence at a time), a first-text timeout and an idle timeout between chunks, a short rest after the backend failed, and aborting when the caller drops it.
  * @interface rundown({ reply, asked?, earlier? }, signal) → an async stream of plain-text chunks, throwing a RundownError when it fails; available() → whether it can run (on in speech-settings, and the Claude backend has not just failed).
  * @dependsOn speech-settings
  * @rejected The buddy writes a spoken version alongside each reply: it doubles the buddy's output and slows the on-screen reply for everyone, the two tracks drift apart, and the spoken block would have to be kept out of the screen, the log and the recap. Rejected too: Attaching the rundown to every buddy entry in the buddy session: it pays for a rewrite of every reply even with voice off, and couples the conversation log to one browser's voice session.
@@ -35,6 +35,8 @@ export interface SdkSpokenRundownOptions {
   readonly model?: string;
   /** How long the first text may take before the rundown counts as failed. */
   readonly firstTextMs?: number;
+  /** How long the model may go quiet between chunks once it started, before the rundown counts as failed. */
+  readonly idleMs?: number;
   /** After a failure, how long `available()` says no, so the voice reads literally without waiting each time. */
   readonly restMs?: number;
   readonly query?: RundownQuery;
@@ -112,11 +114,18 @@ export class SdkSpokenRundown implements SpokenRundown {
     const onAbort = (): void => abort.abort();
     signal.addEventListener('abort', onAbort, { once: true });
     let timedOut = false;
-    const timer = setTimeout(() => {
-      timedOut = true;
-      abort.abort();
-    }, this.options.firstTextMs ?? 8000);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    // First the first-text timeout, then after every chunk the idle timeout: a stalled model fails too.
+    const arm = (ms: number): void => {
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        timedOut = true;
+        abort.abort();
+      }, ms);
+    };
+    arm(this.options.firstTextMs ?? 8000);
     let length = 0;
+    const text = new SpokenBudget();
     try {
       for await (const message of this.query({ prompt: rundownPrompt(request), options: this.sessionOptions(abort) })) {
         if (abort.signal.aborted) {
@@ -127,11 +136,13 @@ export class SdkSpokenRundown implements SpokenRundown {
           if (delta === undefined || delta === '') {
             continue;
           }
-          clearTimeout(timer);
-          const room = MAX_RUNDOWN_SPOKEN_CHARS - length;
-          yield delta.slice(0, room);
+          arm(this.options.idleMs ?? 4000);
           length += delta.length;
-          if (length >= MAX_RUNDOWN_SPOKEN_CHARS) {
+          const { ready, full } = text.add(delta);
+          if (ready !== '') {
+            yield ready;
+          }
+          if (full) {
             return;
           }
         } else if (message.type === 'result' && message.is_error) {
@@ -143,6 +154,9 @@ export class SdkSpokenRundown implements SpokenRundown {
         return;
       }
       this.rest(length);
+      if (timedOut) {
+        throw new RundownError(timeoutMessage(length));
+      }
       throw error instanceof RundownError ? error : new RundownError(`the rundown failed: ${error instanceof Error ? error.message : String(error)}`);
     } finally {
       clearTimeout(timer);
@@ -151,11 +165,18 @@ export class SdkSpokenRundown implements SpokenRundown {
     }
     if (timedOut) {
       this.rest(length);
-      throw new RundownError('the rundown model gave no text in time');
+      throw new RundownError(timeoutMessage(length));
     }
-    if (length === 0 && !signal.aborted) {
+    if (signal.aborted) {
+      return;
+    }
+    if (length === 0) {
       this.rest(length);
       throw new RundownError('the rundown model gave no text');
+    }
+    const rest = text.rest();
+    if (rest !== '') {
+      yield rest;
     }
   }
 
@@ -183,6 +204,80 @@ export class SdkSpokenRundown implements SpokenRundown {
       env: { ...env, CLAUDE_AGENT_SDK_CLIENT_APP: CLIENT_APP },
     };
   }
+}
+
+function timeoutMessage(length: number): string {
+  return length === 0 ? 'the rundown model gave no text in time' : 'the rundown model stalled';
+}
+
+/** A sentence end: its punctuation and closing quotes or brackets. */
+const SPOKEN_SENTENCE_END = /[.!?…]+["'”’)\]]*/g;
+
+/**
+ * The rundown's text within the length budget, released a whole sentence at a time (the voice says
+ * only complete sentences anyway), so the budget cuts at a sentence end, or a word end when the
+ * first sentence alone is too long, never mid-word.
+ */
+class SpokenBudget {
+  private given = 0;
+  private held = '';
+
+  /** Adds a delta; answers what may go out now, and whether the budget is used up (nothing more goes out). */
+  public add(delta: string): { readonly ready: string; readonly full: boolean } {
+    this.held += delta;
+    const room = MAX_RUNDOWN_SPOKEN_CHARS - this.given;
+    if (this.held.length > room) {
+      const fits = this.held.slice(0, room + 1);
+      const sentence = lastEnd(fits, true);
+      const cut = sentence > 0 ? sentence : lastSpace(fits);
+      const ready = this.held.slice(0, Math.min(cut, room)).trimEnd();
+      this.held = '';
+      this.given = MAX_RUNDOWN_SPOKEN_CHARS;
+      return { ready, full: true };
+    }
+    const end = lastEnd(this.held, false);
+    if (end === 0) {
+      return { ready: '', full: false };
+    }
+    const ready = this.held.slice(0, end);
+    this.held = this.held.slice(end);
+    this.given += ready.length;
+    return { ready, full: false };
+  }
+
+  /** What is still held when the model is done. */
+  public rest(): string {
+    const rest = this.held;
+    this.held = '';
+    return rest;
+  }
+}
+
+/**
+ * Where the last sentence of `text` ends, 0 for none. With `atEnd` false only a sentence end that
+ * whitespace follows counts, and the whitespace is included; with `atEnd` the end of `text` counts too.
+ */
+function lastEnd(text: string, atEnd: boolean): number {
+  let end = 0;
+  for (const match of text.matchAll(SPOKEN_SENTENCE_END)) {
+    const after = match.index + match[0].length;
+    const space = /^\s+/.exec(text.slice(after))?.[0];
+    if (space !== undefined) {
+      end = atEnd ? after : after + space.length;
+    } else if (atEnd && after === text.length) {
+      end = after;
+    }
+  }
+  return end;
+}
+
+/** Where the last whitespace of `text` is, 0 for none: a word ends there. */
+function lastSpace(text: string): number {
+  let at = 0;
+  for (const match of text.matchAll(/\s/g)) {
+    at = match.index;
+  }
+  return at;
 }
 
 function textDelta(event: unknown): string | undefined {
