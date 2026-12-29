@@ -2,7 +2,7 @@
  * @mechanic review-presentation
  * @responsibility Decide how a run's review is shown: the picker's groups, names and states for PRs and step outputs, the checks wording, the summary strip and the outputs progress.
  * @hides How a PR is named in the picker (`PR 2 of 3 · title`), how a step output is named (`build › 02 auth-api › implement › summary`) with its type, viewed tick and fix count, the Steps group above the PRs (and the `Steps` optgroup of the phone's select), which checks state a PR shows and its words, summing the strip over the PRs with changes, and the outputs progress (`outputs 3/9 viewed`), kept apart from the reviewed badge.
- * @interface Pure functions over ui-api-contract review shapes: prName, prState, checksView, reviewSummary, summaryParts, prCounts, noChangesReason, plural, stepOutputName, stepGroups, outputsProgress.
+ * @interface Pure functions over ui-api-contract review shapes: prName, prState, checksView, reviewSummary, summaryParts, reviewButtonLabel, prCounts, noChangesReason, plural, stepOutputName, stepGroups, outputsProgress.
  * @dependsOn ui-api-contract
  * @rejected Deciding this inside the review components: the summary strip and the review screen word the same counts, and only pure functions are tested without a browser.
  */
@@ -116,6 +116,18 @@ export function prCounts(pr: PrSummary): string {
   }
   const symbols = pr.counts.symbols.added + pr.counts.symbols.modified + pr.counts.symbols.removed;
   return `${plural(symbols, 'symbol')}${pr.counts.needsLook > 0 ? ` · ${pr.counts.needsLook} ⚠` : ''}`;
+}
+
+/**
+ * The run header's review action: `Review so far ▸` while the run runs, `Review changes ▸` when a PR
+ * has changes (or the PR list is still loading), else `Review outputs ▸`: a run without code changes
+ * or without repos still has its step outputs to review.
+ */
+export function reviewButtonLabel(status: RunReview['runStatus'], hasRepos: boolean, summary: ReviewSummary | null): string {
+  if (status === 'running') {
+    return 'Review so far ▸';
+  }
+  return hasRepos && (summary === null || summary.changed) ? 'Review changes ▸' : 'Review outputs ▸';
 }
 
 /** The strip's sentence parts, e.g. `3 PRs`, `8 changed symbols in backend and frontend`, `2 need a look`. */

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { checksView, noChangesReason, outputsProgress, plural, prCounts, prName, prState, reviewSummary, stepGroups, stepOutputName, summaryParts } from './review-presentation';
+import { checksView, noChangesReason, outputsProgress, plural, prCounts, prName, prState, reviewButtonLabel, reviewSummary, stepGroups, stepOutputName, summaryParts } from './review-presentation';
 import { runReview, stepList, stepNode, stepOutput, summary } from '../state/review-fixtures.test-support';
 
 describe('review-presentation', () => {
@@ -39,6 +39,17 @@ describe('review-presentation', () => {
     expect(summaryParts(reviewSummary(runReview([summary({ files: 0 })])))).toEqual(['this run changed no code']);
     expect(summaryParts(reviewSummary(runReview([summary({ counts: undefined, checks: { status: 'unsupported' } })]))))
       .toEqual(['1 PR', '2 changed files in backend (+10 −4)']);
+  });
+
+  it('labels the review action by what the run has to review', () => {
+    const changed = reviewSummary(runReview([summary()]));
+    const unchanged = reviewSummary(runReview([summary({ files: 0 })]));
+    expect(reviewButtonLabel('succeeded', true, changed)).toBe('Review changes ▸');
+    expect(reviewButtonLabel('succeeded', true, null)).toBe('Review changes ▸');
+    expect(reviewButtonLabel('failed', true, unchanged)).toBe('Review outputs ▸');
+    expect(reviewButtonLabel('paused', false, null)).toBe('Review outputs ▸');
+    expect(reviewButtonLabel('running', false, null)).toBe('Review so far ▸');
+    expect(reviewButtonLabel('running', true, unchanged)).toBe('Review so far ▸');
   });
 
   it('says why a PR has no changes', () => {

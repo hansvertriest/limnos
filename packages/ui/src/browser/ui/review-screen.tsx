@@ -221,7 +221,7 @@ function isShown(state: ReviewState, shown: ReviewShown): boolean {
 
 /**
  * The picker: the Steps group (run order, stack slices nested, outputs viewed of present), then the
- * PRs per repo in stack order (or, when the PR list failed, its error and Retry in their place),
+ * PRs per repo in stack order (or, when the PR list failed, its error and Retry in their place; when the run has none, an empty state),
  * and prev / next over both. On a phone, a select with a `Steps` optgroup.
  */
 function Picker({ state, view }: { readonly state: ReviewState; readonly view: View | undefined }) {
@@ -268,6 +268,12 @@ function Picker({ state, view }: { readonly state: ReviewState; readonly view: V
               <span class="nm">Couldn't load the PRs: {state.listError.message}</span>
               <button type="button" class="sec" onClick={() => review.reload()}>Retry</button>
             </div>
+          </div>
+        )}
+        {list !== null && list.prs.length === 0 && (
+          <div data-group="prs">
+            <div class="rvkg stg">PRs <span class="cnt">none</span></div>
+            <div class="rvki prnone"><span class="nm">No PRs: this run has no repos to commit code to. Its step outputs are above.</span></div>
           </div>
         )}
         {groups.map(group => (

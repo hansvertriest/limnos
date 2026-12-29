@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import type { Run, RunReview } from '../../contract/ui-api-contract';
-import { reviewSummary, summaryParts } from '../presentation/review-presentation';
+import { reviewButtonLabel, reviewSummary, summaryParts } from '../presentation/review-presentation';
 import { api, router } from '../services';
 import { useResource } from './use-resource';
 
@@ -32,21 +32,16 @@ export function useRunReview(run: Run): RunReview | null {
 }
 
 /**
- * The run header's review action: Review changes ▸ (Review so far ▸ while running), or a dimmed No code changes.
+ * The run header's review action, always a link to the review: Review changes ▸, Review outputs ▸ for a
+ * run without code changes (its step outputs are still reviewable), Review so far ▸ while running.
  * It is the header's primary, except on a paused run, where Resume is.
  */
 export function ReviewButton({ run, review }: { readonly run: Run; readonly review: RunReview | null }) {
-  if (Object.keys(run.repos).length === 0) {
-    return null;
-  }
   const summary = review === null ? null : reviewSummary(review);
   const cls = run.status === 'paused' ? 'sec' : 'pri';
-  if (summary !== null && !summary.changed && run.status !== 'running') {
-    return <button class={cls} disabled title="No step committed code to the run's repos">No code changes</button>;
-  }
   return (
     <a class={cls} style={{ textDecoration: 'none' }} href={router.href({ screen: 'review', runId: run.id })}>
-      {run.status === 'running' ? 'Review so far ▸' : 'Review changes ▸'}
+      {reviewButtonLabel(run.status, Object.keys(run.repos).length > 0, summary)}
     </a>
   );
 }

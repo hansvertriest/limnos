@@ -57,6 +57,20 @@ describe('review-store reducer', () => {
     expect(fold(listed, { type: 'steps-failed', message: 'boom' }).shown).toEqual(pr('backend'));
   });
 
+  it('opens a run without repos on its first step output, with no PRs and no error, in either order of arrival', () => {
+    const none = runReview([]);
+    const expected = step('scope', 'scope.md');
+    const listFirst = fold(reducer.initial('r'), { type: 'list', review: none }, { type: 'steps', steps });
+    const stepsFirst = fold(reducer.initial('r'), { type: 'steps', steps }, { type: 'list', review: none });
+    for (const state of [listFirst, stepsFirst]) {
+      expect(state.shown).toEqual(expected);
+      expect(state.listError).toBeNull();
+      expect(state.stepsError).toBeNull();
+      expect(prGroups(state.list ?? none)).toEqual([]);
+      expect(neighbours(state).next).toBeDefined();
+    }
+  });
+
   it('keeps the Steps group usable when the PR list fails: the first step output, or the one the URL names, and a later list keeps it', () => {
     const failed: ReviewAction = { type: 'list-failed', message: 'boom', missing: false };
     expect(fold(reducer.initial('r'), failed).shown).toBeNull();
