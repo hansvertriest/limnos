@@ -1,4 +1,5 @@
 import type { ComponentChildren, JSX } from 'preact';
+import { useRef, useState } from 'preact/hooks';
 import type { RunSummary, RunView } from '../../contract/ui-api-contract';
 import type { Route } from '../router/ui-router';
 import {
@@ -173,7 +174,9 @@ function CrackedRow({ run }: { readonly run: RunSummary }) {
 /**
  * A link into a finished run that lands on one node and tab. A run summary has no nodes, so a
  * click fetches the run view (the same `GET /api/runs/:id` the run screen loads) and picks the
- * node from it. The href is the plain run, for a new tab or when the fetch fails.
+ * node from it. The href is the plain run, for a new tab or when the fetch fails. Repeat clicks
+ * are ignored while the fetch is pending, and a late answer only navigates if the route is still
+ * the one the click was made on.
  */
 function LandingLink({ run, pick, class: className, children }: {
   readonly run: RunSummary;
@@ -182,20 +185,36 @@ function LandingLink({ run, pick, class: className, children }: {
   readonly children: ComponentChildren;
 }) {
   const plain: Route = { screen: 'run', runId: run.id };
+  const pending = useRef(false);
+  const [busy, setBusy] = useState(false);
   const land = async (event: MouseEvent): Promise<void> => {
     if (event.metaKey || event.ctrlKey || event.shiftKey || event.button !== 0) {
       return;
     }
     event.preventDefault();
+    if (pending.current) {
+      return;
+    }
+    pending.current = true;
+    setBusy(true);
+    const from = router.href(router.route.peek());
     let target: RunTarget | undefined;
     try {
       target = pick((await api.getRun(run.id)).nodes);
     } catch {
       target = undefined;
+    } finally {
+      pending.current = false;
+      setBusy(false);
+    }
+    if (router.href(router.route.peek()) !== from) {
+      return;
     }
     router.navigate(target === undefined ? plain : { ...plain, node: target.node, ...target.tab !== undefined ? { tab: target.tab } : {} });
   };
-  return <a class={className} href={router.href(plain)} onClick={event => void land(event)}>{children}</a>;
+  return (
+    <a class={className} href={router.href(plain)} aria-busy={busy} onClick={event => void land(event)}>{children}</a>
+  );
 }
 
 /** The empty state: the forge is cold, and how to light it. */
