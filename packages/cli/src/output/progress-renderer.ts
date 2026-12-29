@@ -1,7 +1,7 @@
 /**
  * @mechanic progress-renderer
  * @responsibility Render a live run's events as terminal progress.
- * @hides An Observer on a RunHandle. Hides the pause lines (requested, a target as "will pause after <step[:slice]>" (r28), withdrawn, paused before a node with how to resume or rerun from there, resumed), TTY colours, indentation by step-path, quiet/default/verbose levels (verbose streams command output and agent messages), reused nodes dimmed and changed-step warnings with their components, and the final line; patched nodes marked, replayed commits per repo, and a replay conflict handed to the agent (repo, files).
+ * @hides An Observer on a RunHandle. Hides the pause lines (requested, a target as "will pause after <step[:slice]>" (r28), withdrawn, paused before a node with how to resume or rerun from there, resumed), TTY colours, indentation by step-path, quiet/default/verbose levels (verbose streams command output and agent messages), reused nodes dimmed and changed-step warnings with their components, a step's own warning as `⚠ <step[:slice]>: <message>` under its node at every level including quiet, and the final line (with the count of step warnings); patched nodes marked, replayed commits per repo, and a replay conflict handed to the agent (repo, files).
  * @interface attach(RunHandle, level) → detach.
  * @dependsOn engine-api, engine-event, step-path-codec
  * @rejected Printing from inside the engine: rejected by the engine ↔ client contract.
@@ -21,15 +21,19 @@ export class ProgressRenderer {
   ) {}
 
   public attach(handle: Pick<RunHandle, 'subscribe'>, level: ProgressLevel): () => void {
+    const tally = { stepWarnings: 0 };
     return handle.subscribe(event => {
-      for (const line of this.lines(event, level)) {
+      if (event.type === 'Warning' && event.source === 'step') {
+        tally.stepWarnings++;
+      }
+      for (const line of this.lines(event, level, tally.stepWarnings)) {
         this.out(line);
       }
     });
   }
 
   /** The lines an event prints at a level; most events print one line or none. */
-  private lines(event: EngineEvent, level: ProgressLevel): string[] {
+  private lines(event: EngineEvent, level: ProgressLevel, stepWarnings: number): string[] {
     const quiet = level === 'quiet';
     switch (event.type) {
       case 'RunStarted':
@@ -39,9 +43,9 @@ export class ProgressRenderer {
           ...event.extraContext > 0 ? [`  ${this.paint('dim', `extra context: ${event.extraContext} entr${event.extraContext === 1 ? 'y' : 'ies'}`)}`] : [],
         ];
       case 'RunFinished':
-        return [`${this.paint('green', '✓')} run ${event.runId} succeeded in ${seconds(event.durationMs)}`];
+        return [`${this.paint('green', '✓')} run ${event.runId} succeeded in ${seconds(event.durationMs)}${this.warned(stepWarnings)}`];
       case 'RunFailed':
-        return [`${this.paint('red', '✗')} run ${event.runId} failed${event.path !== undefined ? ` at ${event.path}` : ''} after ${seconds(event.durationMs)}: ${event.error}`];
+        return [`${this.paint('red', '✗')} run ${event.runId} failed${event.path !== undefined ? ` at ${event.path}` : ''} after ${seconds(event.durationMs)}: ${event.error}${this.warned(stepWarnings)}`];
       case 'PauseRequested':
         return event.after !== undefined
           ? [`${this.paint('yellow', '‖')} will pause after ${event.after}`]
@@ -81,6 +85,10 @@ export class ProgressRenderer {
         }
         return quiet ? [] : [`${this.indent(event.path)}  ${this.paint('dim', `⇄ ${event.repo}  replayed ${event.commits.length} commit(s)${event.tip !== undefined ? ` → ${short(event.tip)}` : ''}`)}`];
       case 'Warning':
+        if (event.source === 'step') {
+          // A step's own warning prints at every level, quiet included.
+          return [`${this.indent(event.path)}${this.paint('yellow', '⚠')} ${userForm(event.path)}: ${event.message}`];
+        }
         return [
           `${this.indent(event.path)}${this.paint('yellow', '!')} ${event.message}`,
           ...event.changed !== undefined ? [`${this.indent(event.path)}  ${this.paint('dim', `changed: ${event.changed.join(', ')}; its outputs are reused as they are`)}`] : [],
@@ -90,6 +98,11 @@ export class ProgressRenderer {
       case 'Message':
         return level === 'verbose' ? this.message(event.path, event.role, event.text) : [];
     }
+  }
+
+  /** The final line's count of step warnings, when there were any. */
+  private warned(count: number): string {
+    return count > 0 ? `  ${this.paint('yellow', `⚠ ${count} step warning${count === 1 ? '' : 's'}`)}` : '';
   }
 
   private stream(path: string, text: string): string[] {
@@ -130,6 +143,15 @@ export function pausePoint(storagePath: string): { readonly label: string; reado
   }
   const { step, slice } = parsed.value;
   return { label: stepPathCodec.format(parsed.value, 'user'), from: stepPathCodec.format(slice !== undefined ? { step, slice } : { step }, 'user') };
+}
+
+/** A storage path in user form (`build:02-auth/verify`), as it is when it doesn't parse. */
+export function userForm(storagePath: string | undefined): string {
+  if (storagePath === undefined) {
+    return '?';
+  }
+  const parsed = stepPathCodec.parseStorage(storagePath);
+  return parsed.ok ? stepPathCodec.format(parsed.value, 'user') : storagePath;
 }
 
 export function seconds(ms: number): string {

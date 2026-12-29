@@ -1,7 +1,7 @@
 /**
  * @mechanic output-formatter
  * @responsibility Render the engine's returned data for the terminal or as JSON.
- * @hides Strategy: a text formatter and a JSON formatter (`--json`). Hides tables, a paused run (paused before which node, how to resume or rerun from there) and a pending pause request (plain: 'pausing'; a target: 'will pause after <step[:slice]>', r28), the step/slice tree, durations and cost formatting, validation errors with their YAML paths, a run's mode and extra context (in `show`, and marked in `list`), a patched marker on nodes with the commits they replayed and the conflicts they resolved, and a rerun preview (`rerun --dry-run`: per node reuse / run / patch / fresh / skip, the restore tips, the commits a patch replays, warnings, the pause target and the row it pauses after).
+ * @hides Strategy: a text formatter and a JSON formatter (`--json`). Hides tables, a paused run (paused before which node, how to resume or rerun from there) and a pending pause request (plain: 'pausing'; a target: 'will pause after <step[:slice]>', r28), the step/slice tree, durations and cost formatting, validation errors with their YAML paths, a run's mode and extra context (in `show`, and marked in `list`), step warnings (a mark and count on nodes and on runs in `list`, a Step warnings section in `show`, apart from the engine's warnings; `--json` passes the stored fields through), a patched marker on nodes with the commits they replayed and the conflicts they resolved, and a rerun preview (`rerun --dry-run`: per node reuse / run / patch / fresh / skip, the restore tips, the commits a patch replays, warnings, the pause target and the row it pauses after).
  * @interface format(validation-errors | run summaries | run + step-runs | refs | output | rerun-preview-result) → string.
  * @dependsOn engine-api, pipeline, validation-error, run, step-run, refs, step-path-codec, progress-renderer, rerun-preview-result
  * @rejected Formatting inside each command: list and show would format runs differently and --json would be re-implemented five times.
@@ -9,7 +9,7 @@
 import { relative } from 'node:path';
 import { stepPathCodec } from '@limnos/engine';
 import type { LoadResult, Pipeline, PreviewAction, Refs, RerunPreview, RunDetails, RunSummary, StepRun, TranscriptEntry, ValidationError } from '@limnos/engine';
-import { agentFacts, cost, pausePoint, seconds, short } from './progress-renderer.js';
+import { agentFacts, cost, pausePoint, seconds, short, userForm } from './progress-renderer.js';
 
 /** One output of a step, with its contents. */
 export interface OutputView {
@@ -57,7 +57,7 @@ export class TextFormatter implements OutputFormatter {
       return 'no runs yet';
     }
     return table(['ID', 'PIPELINE', 'STATUS', 'PARENT', 'MODE', 'DURATION', 'COST'], runs.map(run => [
-      run.id, run.pipeline, runStatus(run), run.parent ?? '-', `${run.mode ?? '-'}${run.hasExtraContext ? ' +context' : ''}`, run.durationMs !== undefined ? seconds(run.durationMs) : '-', cost(run.costUsd),
+      run.id, run.pipeline, `${runStatus(run)}${warnMark(run.stepWarnings)}`, run.parent ?? '-', `${run.mode ?? '-'}${run.hasExtraContext ? ' +context' : ''}`, run.durationMs !== undefined ? seconds(run.durationMs) : '-', cost(run.costUsd),
     ]));
   }
 
@@ -101,6 +101,14 @@ export class TextFormatter implements OutputFormatter {
         lines.push(entry.kind === 'text' ? `  text  ${JSON.stringify(entry.note)}  (${by})` : `  file  ${this.path(entry.path)}  (${by}, from ${this.path(entry.source)})`);
       }
     }
+    const stepWarnings = run.stepWarnings ?? [];
+    if (stepWarnings.length > 0) {
+      // The steps' own warnings, apart from the engine's warnings above (r21).
+      lines.push('', 'step warnings');
+      for (const warning of stepWarnings) {
+        lines.push(`  ⚠ ${userForm(warning.path)}: ${warning.message}`);
+      }
+    }
     lines.push('', 'steps', ...this.tree(steps, repo));
     lines.push('', 'branches');
     for (const binding of Object.values(run.repos).filter(b => repo === undefined || b.name === repo)) {
@@ -120,6 +128,9 @@ export class TextFormatter implements OutputFormatter {
 
   public step(step: StepRun, outputs: readonly OutputView[]): string {
     const lines = [...this.stepLines(step), ...this.tokenLines(step)];
+    for (const warning of step.warnings ?? []) {
+      lines.push(`  ⚠ ${warning}`);
+    }
     for (const output of outputs) {
       lines.push('', `--- ${output.name}  ${this.path(output.path)}`, output.content === undefined ? '(missing)' : output.content.trimEnd());
     }
@@ -206,8 +217,9 @@ export class TextFormatter implements OutputFormatter {
       const parsed = stepPathCodec.parseStorage(step.path);
       const slice = parsed.ok && parsed.value.slice !== undefined ? stepPathCodec.format({ step: parsed.value.step, slice: parsed.value.slice }, 'storage') : undefined;
       if (slice !== undefined && slice !== current) {
-        const status = sliceStatus(steps.filter(s => s.path.startsWith(`${slice}/`)));
-        lines.push(`    ${MARK[status]} ${slice}  slice  ${status}`);
+        const nodes = steps.filter(s => s.path.startsWith(`${slice}/`));
+        const status = sliceStatus(nodes);
+        lines.push(`    ${MARK[status]} ${slice}  slice  ${status}${warnMark(nodes.reduce((n, s) => n + (s.warnings?.length ?? 0), 0))}`);
       }
       current = slice;
       lines.push(...this.stepLines(step, repo));
@@ -224,7 +236,7 @@ export class TextFormatter implements OutputFormatter {
     ].filter(fact => fact !== undefined);
     const status = step.status === 'reused' && step.reusedFrom !== undefined ? `reused from ${step.reusedFrom}` : step.status;
     const patched = step.patchedFrom !== undefined ? `  patched from ${step.patchedFrom}` : '';
-    const lines = [`${indent}${MARK[step.status]} ${step.path}  ${step.kind}  ${status}${patched}${facts.length > 0 ? `  ${facts.join('  ')}` : ''}`];
+    const lines = [`${indent}${MARK[step.status]} ${step.path}  ${step.kind}  ${status}${patched}${warnMark(step.warnings?.length ?? 0)}${facts.length > 0 ? `  ${facts.join('  ')}` : ''}`];
     if (step.error !== undefined) {
       lines.push(`${indent}    error: ${step.error}`);
     }
@@ -357,6 +369,11 @@ function sliceStatus(nodes: readonly StepRun[]): StepRun['status'] {
     return 'reused';
   }
   return all('succeeded', 'reused') ? 'succeeded' : 'pending';
+}
+
+/** A step-warning mark with its count, or nothing. */
+function warnMark(count: number): string {
+  return count > 0 ? ` ⚠${count}` : '';
 }
 
 function json(value: unknown): string {

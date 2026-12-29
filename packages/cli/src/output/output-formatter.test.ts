@@ -86,4 +86,23 @@ describe('TextFormatter', () => {
     expect(text).toContain('replay\n  a  build/02-api/implement  1 commit: 1111111');
     expect(formatter.rerunPreview({ ...preview, replay: {} })).toContain('replay\n  no commits to replay');
   });
+
+  it('marks warned nodes and runs with their count, and lists step warnings in show apart from the engine\'s', () => {
+    const warned: StepRun = { ...command, path: 'build/02-api/check', warnings: ['3 tests skipped', 'slow'] };
+    expect(formatter.nodes([warned]).split('\n')).toEqual(['    ✓ build/02-api  slice  succeeded ⚠2', '      ✓ build/02-api/check  command  succeeded ⚠2  0.3s  exit 0']);
+    expect(formatter.step(warned, [])).toContain('  ⚠ 3 tests skipped\n  ⚠ slow');
+    const run = {
+      formatVersion: 4, id: 'r1', pipeline: 'p', pipelineFile: '/p.yaml', inputs: {}, repos: {}, status: 'succeeded', startedAt: '2026-12-23T00:00:00Z', costUsd: 0, tokens: { input: 0, output: 0 },
+      warnings: ['reused step `lint` changed since run r0: definition'], extraContext: [],
+      stepWarnings: [{ path: 'scope', message: 'too many open questions' }, { path: 'build/02-api/check', message: '3 tests skipped' }],
+    } as const;
+    const text = formatter.run({ run, steps: [warned] }, undefined);
+    expect(text).toContain('  warning: reused step `lint` changed since run r0: definition');
+    expect(text).toContain('step warnings\n  ⚠ scope: too many open questions\n  ⚠ build:02/check: 3 tests skipped');
+    const summary = { id: 'r1', pipeline: 'p', status: 'succeeded', hasExtraContext: false, startedAt: 't', costUsd: 0 } as const;
+    const list = formatter.runList([{ ...summary, stepWarnings: 2 }, { ...summary, id: 'r2', stepWarnings: 0 }]);
+    expect(list).toMatch(/r1 +p +succeeded ⚠2 /);
+    expect(list).toMatch(/r2 +p +succeeded +-/);
+  });
 });
+

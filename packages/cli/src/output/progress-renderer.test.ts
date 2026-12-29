@@ -109,4 +109,32 @@ describe('ProgressRenderer', () => {
     ]);
     expect(renderRerun(true)[3]).toBe('  \u001b[2m= scope reused from r0\u001b[0m');
   });
+
+  it('prints a step\'s own warning under its node at every level, and counts them on the final line', () => {
+    const warned: EngineEvent[] = [
+      { ...base, seq: 1, type: 'StepStarted', path: 'build/02-auth/verify', kind: 'command' },
+      { ...base, seq: 2, type: 'Warning', path: 'build/02-auth/verify', message: '3 tests skipped', source: 'step' },
+      { ...base, seq: 3, type: 'Warning', path: 'scope', message: 'reused step changed' },
+      { ...base, seq: 4, type: 'Warning', path: 'scope', message: 'too many open questions', source: 'step' },
+      { ...base, seq: 5, type: 'RunFinished', durationMs: 2000, costUsd: 0 },
+    ];
+    const at = (level: ProgressLevel): string[] => {
+      const lines: string[] = [];
+      new ProgressRenderer(line => lines.push(line), false).attach({
+        subscribe(listener: EventListener) {
+          warned.forEach(listener);
+          return () => undefined;
+        },
+      }, level);
+      return lines;
+    };
+    expect(at('quiet')).toEqual([
+      '      ⚠ build:02/verify: 3 tests skipped',
+      '  ! reused step changed',
+      '  ⚠ scope: too many open questions',
+      '✓ run r1 succeeded in 2.0s  ⚠ 2 step warnings',
+    ]);
+    expect(at('default')).toContain('      ⚠ build:02/verify: 3 tests skipped');
+  });
 });
+
