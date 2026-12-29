@@ -1,6 +1,6 @@
 /**
  * @entity run
- * @holds A run's record (run.json): formatVersion (3), id (`20261223-1412-a3f`), pipeline name, input values, repo bindings, parent + from + mode (reruns), extra context, to, status (running, paused, succeeded, failed), for a paused run the node it paused before, timings, cost and token totals, warnings (e.g. changed earlier steps, dropped slices), and the owner (pid and host of the process that executes it). A list view uses a summary of it (id, pipeline, status, mode, parent, duration, cost); the summary and the details also carry the run's pending pause request, read from its file.
+ * @holds A run's record (run.json): formatVersion (4), id (`20261223-1412-a3f`), pipeline name, input values, repo bindings, parent + from + mode (reruns), extra context (entries with their targets), to, status (running, paused, succeeded, failed), for a paused run the node it paused before, timings, cost and token totals, warnings (e.g. changed earlier steps, dropped slices, inherited extra-context targets that match nothing), and the owner (pid and host of the process that executes it). A list view uses a summary of it (id, pipeline, status, mode, parent, duration, cost); the summary and the details also carry the run's pending pause request, read from its file.
  * @invariant formatVersion is written on every run; readers refuse a format they don't know.
  * @invariant A parent run is never changed by its reruns.
  * @invariant Status is written after every state change, so a crashed run is still readable.
@@ -12,10 +12,10 @@ import type { RepoBinding } from './repo-binding.js';
 import type { StepRun, TokenUsage } from './step-run.js';
 
 /** The version of the `runs/<id>/` layout this engine writes and reads. */
-export const RUN_FORMAT_VERSION = 3;
+export const RUN_FORMAT_VERSION = 4;
 
-/** Older layout versions this engine still reads (a v1 run reads as a reforge without extra context). */
-export const READABLE_FORMAT_VERSIONS: readonly number[] = [1, 2, RUN_FORMAT_VERSION];
+/** Older layout versions this engine still reads (a v1 run reads as a reforge without extra context, a v2 or v3 run's extra context as run-wide). */
+export const READABLE_FORMAT_VERSIONS: readonly number[] = [1, 2, 3, RUN_FORMAT_VERSION];
 
 export interface Run {
   readonly formatVersion: number;

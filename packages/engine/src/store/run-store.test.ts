@@ -71,25 +71,46 @@ describe('RunStore', () => {
     expect((await store.listRuns())[0]).toMatchObject({ id, mode: 'patch', hasExtraContext: true });
   });
 
-  it('copies extra context into extra-context/<added-by>/: texts as note.md, files under their names', async () => {
+  it('reads a v3 run with every entry run-wide, and the texts of its shared note.md as one text', async () => {
+    const id = '20261223-1000-aaa';
+    const note = join(store.runDir(id), 'extra-context', id, 'note.md');
+    const v3 = run(id, {
+      parent: '20261222-0900-bbb', from: 'build', mode: 'patch',
+      extraContext: [
+        { kind: 'text', addedBy: id, note: 'one', path: note },
+        { kind: 'file', addedBy: id, source: '/orig/a.md', path: '/x/a.md' },
+        { kind: 'text', addedBy: id, note: 'two', path: note },
+      ],
+    });
+    await mkdir(store.runDir(id), { recursive: true });
+    await writeFile(join(store.runDir(id), 'run.json'), JSON.stringify({ ...v3, formatVersion: 3 }));
+    expect((await store.readRun(id))?.extraContext).toEqual([
+      { kind: 'text', addedBy: id, note: 'one\n\n---\n\ntwo', path: note },
+      { kind: 'file', addedBy: id, source: '/orig/a.md', path: '/x/a.md' },
+    ]);
+  });
+
+  it('copies extra context into extra-context/<added-by>/: each text as note-<n>.md, files under their names, targets kept', async () => {
     const id = await store.createRun();
     const parent = '20261222-0900-bbb';
     await writeFile(join(root, 'notes.md'), 'use JWT');
-    await writeFile(join(root, 'note.md'), 'clash');
+    await writeFile(join(root, 'note-1.md'), 'clash');
     const stored = await store.snapshotExtraContext(id, [
       { kind: 'text', addedBy: parent, note: 'first' },
       { kind: 'file', addedBy: parent, source: '/orig/notes.md', from: join(root, 'notes.md') },
-      { kind: 'text', addedBy: id, note: 'second' },
+      { kind: 'text', addedBy: id, note: 'second', target: { step: 'build', slice: 'auth-api' } },
       { kind: 'text', addedBy: id, note: 'third' },
-      { kind: 'file', addedBy: id, source: join(root, 'note.md'), from: join(root, 'note.md') },
+      { kind: 'file', addedBy: id, source: join(root, 'note-1.md'), from: join(root, 'note-1.md'), target: { step: 'review' } },
     ]);
     const dir = join(store.runDir(id), 'extra-context');
     expect(stored.map(entry => entry.path)).toEqual([
-      join(dir, parent, 'note.md'), join(dir, parent, 'notes.md'), join(dir, id, 'note.md'), join(dir, id, 'note.md'), join(dir, id, '2-note.md'),
+      join(dir, parent, 'note-1.md'), join(dir, parent, 'notes.md'), join(dir, id, 'note-1.md'), join(dir, id, 'note-2.md'), join(dir, id, '2-note-1.md'),
     ]);
     expect(stored[1]).toMatchObject({ kind: 'file', source: '/orig/notes.md' });
-    expect(await readFile(join(dir, id, 'note.md'), 'utf8')).toBe('second\n\n---\n\nthird\n');
+    expect(stored.map(entry => entry.target)).toEqual([undefined, undefined, { step: 'build', slice: 'auth-api' }, undefined, { step: 'review' }]);
+    expect(await readFile(join(dir, id, 'note-2.md'), 'utf8')).toBe('third\n');
     await store.writeRun(run(id, { extraContext: stored }));
+    expect((await store.readRun(id))?.extraContext).toEqual(stored);
     const items = await store.readExtraContext(id);
     expect(items?.map(item => item.text)).toEqual(['first', 'use JWT', 'second', 'third', 'clash']);
     expect((await store.listRuns())[0]?.hasExtraContext).toBe(true);

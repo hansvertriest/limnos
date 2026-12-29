@@ -82,7 +82,7 @@ describe('a command-only run over two repos', () => {
 
     const runJson = JSON.parse(await readFile(join(dir, 'run.json'), 'utf8')) as Record<string, unknown>;
     expect(runJson).toMatchObject({
-      formatVersion: 3, id: run.id, pipeline: 'command-demo', status: 'succeeded', owner: { pid: process.pid, host: hostname() },
+      formatVersion: 4, id: run.id, pipeline: 'command-demo', status: 'succeeded', owner: { pid: process.pid, host: hostname() },
       repos: { a: { path: a, base: 'main', baseSha: git(a, 'rev-parse', 'main'), worktree: join(dir, 'workspace/a'), branch } },
       inputs: { note: { type: 'text', value: 'hello from limnos' }, brief: { type: 'file', path: join(dir, 'inputs/brief.md') } },
     });

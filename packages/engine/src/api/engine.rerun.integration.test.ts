@@ -308,7 +308,7 @@ describe('rerun with extra context', () => {
       `Additional context from the user for rerun ${second.id}`,
     ]);
     // The inherited note is a copy inside the new run.
-    expect((contexts.at(-1) ?? [])[1]?.path).toBe(join(root.dir, 'runs', second.id, 'extra-context', first.id, 'note.md'));
+    expect((contexts.at(-1) ?? [])[1]?.path).toBe(join(root.dir, 'runs', second.id, 'extra-context', first.id, 'note-1.md'));
     // The slicer ran with extra context in `second`; reusing it later is no fingerprint change.
     const { run: third } = await rerun(second.id, { step: 'build' });
     expect(third).toMatchObject({ status: 'succeeded', warnings: [] });

@@ -1,4 +1,4 @@
-# Run storage layout (`formatVersion` 3)
+# Run storage layout (`formatVersion` 4)
 
 Every run lives in its own folder, `runs/<id>/`. This layout is a **client contract**: any client
 (the CLI, a UI, a dyffle exporter, a script) may read it without going through the engine. The
@@ -8,11 +8,15 @@ A change to this layout bumps `formatVersion` (in `run.json`, `RUN_FORMAT_VERSIO
 `run/run.ts`) and updates this document. The engine refuses to read a run with a version it doesn't
 know, and clients should do the same.
 
-The engine writes version 3 and still reads versions 1 and 2. What v3 added: the run status
-`paused` with the `run.json` fields `pausedBefore` and `pausedAt`, the `pause-request.json` file
-and the events `PauseRequested`, `PauseCancelled`, `RunPaused` and `RunResumed`. A v2 run reads as
-it is, keeping its `mode` and `extraContext` (it simply never paused). A v1 run reads as a v2 run without extra
-context (`extraContext: []`), and a v1 rerun reads as `mode: reforge`. What v2 added: the
+The engine writes version 4 and still reads versions 1, 2 and 3. What v4 changed: each
+extra-context text has its own `note-<n>.md` instead of one shared `note.md` per run, and an
+extra-context entry may have a `target`. A v3 or v2 run reads with every entry run-wide (no
+`target`), and the texts of one run that shared its `note.md` read as one text entry (the texts
+joined by the `---` separator they had in the file). What v3 added: the run status `paused` with
+the `run.json` fields `pausedBefore` and `pausedAt`, the `pause-request.json` file and the events
+`PauseRequested`, `PauseCancelled`, `RunPaused` and `RunResumed`; a v2 run otherwise reads as it is,
+keeping its `mode` (it simply never paused). A v1 run reads without extra context
+(`extraContext: []`), and a v1 rerun reads as `mode: reforge`. What v2 added: the
 `extra-context/` folder and the `run.json` fields `mode` and `extraContext`. Patch mode added only
 optional fields (`patchedFrom`, `replayed` and `resolvedConflicts` in `status.json`, the fingerprint
 component `basis`, the `Replayed` event and `StepStarted.patch`), so it is still version 2: a reader
@@ -39,7 +43,7 @@ runs/<id>/
   inputs/              copies of file inputs: <name><ext>
   extra-context/       the user's extra context (reruns), one folder per run that added entries
     <run-id>/
-      note.md          the texts that run added
+      note-<n>.md      each text that run added, numbered from 1 (v2 and v3: one `note.md` for all)
       <file name>      copies of the files that run added
   steps/               one folder per node (see below)
   workspace/
@@ -55,9 +59,9 @@ runs/<id>/
   to `context/input-<name>.txt` of each node that uses it as context.
 - **`extra-context/`** holds the extra context the user gave a rerun (`limnos rerun
   --context-text/--context-file`), including the entries the run inherited from its parent. Each
-  run that added entries has a folder named by its id: its texts go into one `note.md` (several
-  texts are separated by a line `---` with a blank line on each side), its files are copied under
-  their names (a clash gets a number prefix, `2-notes.md`). Inherited entries are copied from the
+  run that added entries has a folder named by its id: each of its texts goes into its own
+  `note-<n>.md` (`note-1.md`, `note-2.md`, … in the order the run added them), its files are copied
+  under their names (a clash, also with a `note-<n>.md`, gets a number prefix, `2-notes.md`). Inherited entries are copied from the
   parent, so a run folder is complete on its own. The folder is written when the run is created
   and never changed after.
 - **`workspace/<repo>/`** is a worktree of the source repo. The source checkout is never touched.
@@ -138,7 +142,7 @@ only read it, if at all: a run with a `claim.json` is being taken up right now.
 
 | Field | Type | Meaning |
 |---|---|---|
-| `formatVersion` | number | `3` |
+| `formatVersion` | number | `4` |
 | `id` | string | The run id |
 | `pipeline` | string | The pipeline's `name` |
 | `pipelineFile` | string | Absolute path of the pipeline file the run started from (the snapshot is in `pipeline/`) |
@@ -157,7 +161,7 @@ only read it, if at all: a run with a `claim.json` is being taken up right now.
 | `costUsd` | number | Total agent cost of the nodes this run executed (reused nodes count 0) |
 | `tokens` | `{ input, output }` | Token totals, same rule |
 | `error` | string? | Why the run failed; `the run was cancelled` after a cancel (Ctrl-C) |
-| `warnings` | string[] | E.g. reused steps whose fingerprint changed |
+| `warnings` | string[] | E.g. reused steps whose fingerprint changed, inherited extra-context targets that match nothing |
 | `owner` | `{ pid, host }`? | The process that executes the run (its pid, and `os.hostname()`); absent in runs written before it was recorded |
 
 An extra context entry (`extraContext[]`), in the order the agent gets them:
@@ -168,11 +172,23 @@ An extra context entry (`extraContext[]`), in the order the agent gets them:
 | `addedBy` | The id of the run that added the entry (this run, or an ancestor for an inherited one) |
 | `note` | `text`: the text |
 | `source` | `file`: absolute path of the file the user first gave, or `upload:<name>` for a file uploaded through a client (the UI) whose staged copy is gone |
-| `path` | Absolute path of the entry's file in `extra-context/<addedBy>/` (`note.md` for a text) |
+| `path` | Absolute path of the entry's file in `extra-context/<addedBy>/` (`note-<n>.md` for a text) |
+| `target` | `{ step, slice?, subStep? }`? What the entry is for: a top-level step (a stack step stands for all its nodes), a slice of a stack by its slice **id** (never its index, so the target survives a regenerated slice list), or a sub-step of a slice. Absent: the whole run. Inherited entries keep their target |
 
-Every agent node that runs again in the rerun gets every entry as a context path, labelled
-`Additional context from the user for rerun <addedBy>` (a file: `…: <file name>`). Reused nodes
-never get them.
+Only agent nodes that run again in the rerun get entries, each as a context path, and each node
+only the entries meant for it, in this order and with these labels (`<target>` in user form with
+the slice id, e.g. `build:auth-api/implement`; a file's label ends in `: <file name>`):
+
+| Which entries | Label |
+|---|---|
+| Without a target | `Additional context from the user for rerun <addedBy>` |
+| Whose target contains the node (the node itself, its slice or its stack step) | `Additional context from the user for this step (<target>), rerun <addedBy>` |
+| Whose target is an earlier slice of the node's stack | `Fixed in the previous PR: <target> (<slice title>), rerun <addedBy>` |
+| Whose target is any other earlier node or step | `Fixed in an earlier step: <target>, rerun <addedBy>` |
+
+Entries whose target comes later in the run, or matches nothing in its pipeline and slice lists,
+are left out; an inherited target that matches nothing is recorded in `warnings`. Reused nodes
+never get extra context.
 
 A repo binding (`repos.<name>`):
 

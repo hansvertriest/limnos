@@ -1,7 +1,7 @@
 /**
  * @mechanic run-store
  * @responsibility Be the only reader and writer of the documented `runs/<id>/` layout.
- * @hides A repository (Repository pattern) over the file system. Hides the folder layout, file names, formatVersion, run-id generation, atomic writes (write-then-rename so a crash never leaves a half file), the pipeline/context/input snapshot, the `extra-context/` folder (per run that added entries, its texts as `note.md` and copies of its files), transcript appends, copying a reused node from a parent run, seeding a patched node's output dir with copies of its previous outputs, and scratch stores (a temporary folder for dry runs that reads existing runs from the real one). the pause request file, the claim file (`claim.json`, created exclusively), Layout version 3: it writes 3 and still reads 1 and 2, a v1 run reading as a reforge without extra context.
+ * @hides A repository (Repository pattern) over the file system. Hides the folder layout, file names, formatVersion, run-id generation, atomic writes (write-then-rename so a crash never leaves a half file), the pipeline/context/input snapshot, the `extra-context/` folder (per run that added entries, each text as its own `note-<n>.md` and copies of its files; each entry's target recorded in run.json), transcript appends, copying a reused node from a parent run, seeding a patched node's output dir with copies of its previous outputs, scratch stores (a temporary folder for dry runs that reads existing runs from the real one), the pause request file and the claim file (`claim.json`, created exclusively). Layout version 4: it writes 4 and still reads 3, 2 and 1; a v3 or v2 run reads with every entry untargeted (its shared `note.md` as one text entry), a v1 run as a reforge without extra context.
  * @interface createRun() → run id + folders; writePauseRequest(id, { after? }) / readPauseRequest(id) → pause-request | none / removePauseRequest(id); create/read/removeClaim(id) (an exclusive create); snapshot(pipeline files, inputs, root); snapshotExtraContext(bound entries) → stored entries; readExtraContext(id) → entries with their text; write/read run, step-run, refs; nodeDirs(step-path) → output and context dirs; appendTranscript / appendLog / appendEvent; copyNode(parent, run, step-path) → the node's state with its paths moved into the run; seedOutputs(previous result, run, step-path) → copies of a patched node's previous outputs in its output dir; listRuns(filter) → summaries, each with its pending pause request; readOutput, readTranscript; readLog(id, step-path, stream) → a command's stdout or stderr; readContext(id, step-path) → the files in the node's context folder with their labels; nodeFiles(id, step-run) → where its outputs, transcript, logs and context files are, unread; scratch() → a scratch store and its dispose().
  * @dependsOn run, step-run, refs, step-path-codec, pipeline, engine-event, validation-error, extra-context, pause-request
  * @rejected Each component writing its own files: the layout is a public contract, and scattered writers break it silently.
@@ -16,7 +16,7 @@ import type { EngineEvent, LogStream } from '../events/engine-event.js';
 import type { Pipeline } from '../pipeline/pipeline.js';
 import type { BoundExtraContext, ExtraContextEntry, ExtraContextItem } from '../run/extra-context.js';
 import type { Refs } from '../run/refs.js';
-import { READABLE_FORMAT_VERSIONS, summarize } from '../run/run.js';
+import { READABLE_FORMAT_VERSIONS, RUN_FORMAT_VERSION, summarize } from '../run/run.js';
 import type { PauseRequest } from '../run/pause-request.js';
 import type { InputValue, Run, RunClaim, RunSummary } from '../run/run.js';
 import type { StepRun } from '../run/step-run.js';
@@ -87,8 +87,9 @@ const PIPELINE_FILE = 'pipeline.yaml';
 /** The pipeline file of a run's snapshot, relative to its snapshot folder. */
 export const SNAPSHOT_PIPELINE_FILE = PIPELINE_FILE;
 const EXTRA_CONTEXT_DIR = 'extra-context';
-const NOTE_FILE = 'note.md';
-/** Separates the texts of one run in its `note.md`. */
+/** A text's file (`note-<n>.md`), and a v2 run's shared `note.md`: names a copied file never takes. */
+const NOTE_FILE = /^note(?:-\d+)?\.md$/;
+/** Separated the texts of one run in a v2 `note.md`. */
 const NOTE_SEPARATOR = '\n\n---\n\n';
 const ID_ATTEMPTS = 20;
 /** The run id format `createRun` makes (`20261223-1412-a3f`). */
@@ -215,39 +216,36 @@ export class RunStore {
   }
 
   /**
-   * Copies extra context into `extra-context/<added-by>/`: the texts a run added go into one
-   * `note.md`, its files keep their names (a clash gets a number prefix). An entry without
-   * `addedBy` is this run's. Returns the stored entries in the same order.
+   * Copies extra context into `extra-context/<added-by>/`: each text a run added gets its own
+   * `note-<n>.md` (numbered from 1 per run that added it), its files keep their names (a clash
+   * gets a number prefix). Targets are kept as they are. An entry without `addedBy` is this run's.
+   * Returns the stored entries in the same order.
    */
   public async snapshotExtraContext(id: string, bound: readonly BoundExtraContext[]): Promise<ExtraContextEntry[]> {
     const root = join(this.runDir(id), EXTRA_CONTEXT_DIR);
     const entries = bound.map(entry => ({ ...entry, addedBy: entry.addedBy ?? id }));
-    const notes = new Map<string, string[]>();
-    for (const entry of entries) {
-      if (entry.kind === 'text') {
-        notes.set(entry.addedBy, [...notes.get(entry.addedBy) ?? [], entry.note]);
-      }
-    }
-    for (const [addedBy, texts] of notes) {
-      const file = this.inside(root, join(addedBy, NOTE_FILE));
-      await mkdir(dirname(file), { recursive: true });
-      await writeFile(file, `${texts.join(NOTE_SEPARATOR)}\n`);
-    }
+    const notes = new Map<string, number>();
     const taken = new Set<string>();
     const stored: ExtraContextEntry[] = [];
     for (const entry of entries) {
+      const target = entry.target !== undefined ? { target: entry.target } : {};
       if (entry.kind === 'text') {
-        stored.push({ kind: 'text', addedBy: entry.addedBy, note: entry.note, path: this.inside(root, join(entry.addedBy, NOTE_FILE)) });
+        const n = (notes.get(entry.addedBy) ?? 0) + 1;
+        notes.set(entry.addedBy, n);
+        const file = this.inside(root, join(entry.addedBy, `note-${n}.md`));
+        await mkdir(dirname(file), { recursive: true });
+        await writeFile(file, `${entry.note}\n`);
+        stored.push({ kind: 'text', addedBy: entry.addedBy, note: entry.note, path: file, ...target });
         continue;
       }
       let name = basename(entry.source);
-      for (let n = 2; name === NOTE_FILE || taken.has(join(entry.addedBy, name)); n++) {
+      for (let n = 2; NOTE_FILE.test(name) || taken.has(join(entry.addedBy, name)); n++) {
         name = `${n}-${basename(entry.source)}`;
       }
       taken.add(join(entry.addedBy, name));
       const copy = this.inside(root, join(entry.addedBy, name));
       await copyInto(entry.from, copy);
-      stored.push({ kind: 'file', addedBy: entry.addedBy, source: entry.source, path: copy });
+      stored.push({ kind: 'file', addedBy: entry.addedBy, source: entry.source, path: copy, ...target });
     }
     return stored;
   }
@@ -691,14 +689,29 @@ function contextLabel(name: string): string {
 }
 
 /**
- * A run as this version reads it. v3 only added optional fields, so a v2 run reads as it is;
- * a v1 run reads as v2 does: a rerun is a reforge, and there is no extra context.
+ * An older run as v4 reads it. v1: a rerun is a reforge, and there is no extra context. v2 and v3
+ * (v3 only added the pause fields): every entry is run-wide, and the texts of one run, which shared
+ * its `note.md`, read as one text.
  */
 function upgrade(run: Run): Run {
-  if (run.formatVersion !== 1) {
+  if (run.formatVersion === RUN_FORMAT_VERSION) {
     return run;
   }
-  return { ...run, ...run.parent !== undefined ? { mode: 'reforge' } : {}, extraContext: [] };
+  if (run.formatVersion === 1) {
+    return { ...run, ...run.parent !== undefined ? { mode: 'reforge' } : {}, extraContext: [] };
+  }
+  const entries: ExtraContextEntry[] = [];
+  for (const entry of run.extraContext) {
+    const { target: _none, ...untargeted } = entry;
+    const shared = entries.findIndex(e => e.kind === 'text' && entry.kind === 'text' && e.path === entry.path);
+    const earlier = entries[shared];
+    if (earlier?.kind === 'text' && entry.kind === 'text') {
+      entries[shared] = { ...earlier, note: `${earlier.note}${NOTE_SEPARATOR}${entry.note}` };
+    } else {
+      entries.push(untargeted);
+    }
+  }
+  return { ...run, extraContext: entries };
 }
 
 function timestamp(date: Date): string {
