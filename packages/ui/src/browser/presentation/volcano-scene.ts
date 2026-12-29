@@ -13,11 +13,12 @@
 export type VolcanoActivity = 'cold' | 'dormant' | 'smoulder' | 'erupt';
 
 /**
- * The colour of a cell, as the stylesheet's class: `sw` smoke lit warm by the crater, `sm` smoke,
- * `sf` thin old smoke, `em` an ember, `lv` molten lava, `lc` cooling lava, `rk` rock, `rr` grey ash
- * (the cold volcano's smoke).
+ * The colour of a cell, as the stylesheet's class: `v-sw` smoke lit warm by the crater, `v-sm` smoke,
+ * `v-sf` thin old smoke, `v-em` an ember, `v-lv` molten lava, `v-lc` cooling lava, `v-rk` rock,
+ * `v-rr` grey ash (the cold volcano's smoke). The `v-` prefix keeps them clear of the app's other
+ * classes (`.sm` is a small button), so no rule outside the volcano can change a cell's width.
  */
-export type VolcanoTone = 'sw' | 'sm' | 'sf' | 'em' | 'lv' | 'lc' | 'rk' | 'rr';
+export type VolcanoTone = 'v-sw' | 'v-sm' | 'v-sf' | 'v-em' | 'v-lv' | 'v-lc' | 'v-rk' | 'v-rr';
 
 /** A run of cells in one tone; `null` is empty sky. */
 export interface VolcanoRun {
@@ -39,7 +40,10 @@ export function seededRandom(seed: number): Random {
   };
 }
 
-/** `@` is molten lava in the crater, `!` a lava flow down a flank; anything else is rock. */
+/**
+ * `@` is molten lava in the crater, `!` a lava flow down a flank; anything else is rock. A `!` in the
+ * ground row is rock (`_`) while nothing flows, so the volcano's foot has no gaps.
+ */
 const MOUNTAIN: readonly string[] = [
   '                    __@@@@@@__',
   '                  ,/ @@@@@@@@ \\.',
@@ -200,18 +204,19 @@ export class VolcanoScene {
       const f = p.age / p.life;
       if (p.kind === 'ember') {
         cell.ch = EMBER[Math.min(EMBER.length - 1, Math.floor(f * EMBER.length))] ?? '.';
-        cell.tone = grey ? 'rr' : 'em';
+        cell.tone = grey ? 'v-rr' : 'v-em';
         cell.ember = true;
       } else if (!cell.ember) {
         // Embers glow over smoke.
         cell.ch = SMOKE[Math.min(SMOKE.length - 1, Math.floor(f * SMOKE.length))] ?? '.';
-        cell.tone = grey ? 'rr' : f < 0.18 ? 'sw' : f < 0.6 ? 'sm' : 'sf';
+        cell.tone = grey ? 'v-rr' : f < 0.18 ? 'v-sw' : f < 0.6 ? 'v-sm' : 'v-sf';
       }
     }
     const lines: VolcanoLine[] = sky.map(row => merge(row));
-    for (const art of MOUNTAIN) {
-      lines.push(merge(Array.from({ length: WIDTH }, (_, x) => this.mountainCell(art[x] ?? ' ', x))));
-    }
+    MOUNTAIN.forEach((art, y) => {
+      const ground = y === MOUNTAIN.length - 1;
+      lines.push(merge(Array.from({ length: WIDTH }, (_, x) => this.mountainCell(art[x] ?? ' ', x, ground))));
+    });
     return lines;
   }
 
@@ -220,28 +225,28 @@ export class VolcanoScene {
     const flowing = this.activity === 'erupt';
     return Array.from({ length: CHANNEL_ROWS }, (_, i) => merge([
       flowing
-        ? { ch: FLOW[(this.tick + i) % FLOW.length] ?? '|', tone: this.random() < 0.4 ? 'lv' : 'lc' }
-        : { ch: ':', tone: 'rk' },
+        ? { ch: FLOW[(this.tick + i) % FLOW.length] ?? '|', tone: this.random() < 0.4 ? 'v-lv' : 'v-lc' }
+        : { ch: ':', tone: 'v-rk' },
     ]));
   }
 
-  private mountainCell(art: string, x: number): { readonly ch: string; readonly tone: VolcanoTone | null } {
+  private mountainCell(art: string, x: number, ground: boolean): { readonly ch: string; readonly tone: VolcanoTone | null } {
     const quiet = this.activity === 'cold' || this.activity === 'dormant';
     const hot = this.activity === 'erupt' || this.bursting;
     if (art === '@') {
       if (quiet) {
-        return { ch: x % 2 === 1 ? '_' : '.', tone: 'rk' };
+        return { ch: x % 2 === 1 ? '_' : '.', tone: 'v-rk' };
       }
-      return { ch: pick(MOLTEN, this.random), tone: this.random() < (hot ? 0.7 : 0.45) ? 'lv' : 'lc' };
+      return { ch: pick(MOLTEN, this.random), tone: this.random() < (hot ? 0.7 : 0.45) ? 'v-lv' : 'v-lc' };
     }
     if (art === '!') {
       // The flanks run with lava only while it erupts.
       if (quiet || !hot) {
-        return { ch: ' ', tone: null };
+        return ground ? { ch: '_', tone: 'v-rk' } : { ch: ' ', tone: null };
       }
-      return { ch: pick(FLOW, this.random), tone: this.random() < 0.35 ? 'lv' : 'lc' };
+      return { ch: pick(FLOW, this.random), tone: this.random() < 0.35 ? 'v-lv' : 'v-lc' };
     }
-    return art === ' ' ? { ch: ' ', tone: null } : { ch: art, tone: 'rk' };
+    return art === ' ' ? { ch: ' ', tone: null } : { ch: art, tone: 'v-rk' };
   }
 }
 

@@ -30,14 +30,14 @@ describe('volcano-scene', () => {
 
   it('lies still when dormant: no embers, no molten lava, at most a wisp of smoke', () => {
     const lines = run('dormant', 40);
-    expect(count(lines, ['em', 'lv', 'lc'])).toBe(0);
-    expect(count(lines, ['sw', 'sm', 'sf'])).toBeLessThan(4);
-    expect(count(lines, ['rk'])).toBeGreaterThan(50);
+    expect(count(lines, ['v-em', 'v-lv', 'v-lc'])).toBe(0);
+    expect(count(lines, ['v-sw', 'v-sm', 'v-sf'])).toBeLessThan(4);
+    expect(count(lines, ['v-rk'])).toBeGreaterThan(50);
   });
 
   it('goes grey when cold: nothing but rock', () => {
     const lines = run('cold', 60);
-    expect(count(lines, ['sw', 'sm', 'sf', 'em', 'lv', 'lc'])).toBe(0);
+    expect(count(lines, ['v-sw', 'v-sm', 'v-sf', 'v-em', 'v-lv', 'v-lc'])).toBe(0);
     expect(scene('cold', 60).heat).toBe(0);
   });
 
@@ -58,17 +58,33 @@ describe('volcano-scene', () => {
 
   it('smokes harder in a burst than between bursts', () => {
     // A burst runs over ticks 110..115 when smouldering; the plume is thick right after it.
-    const after = count(run('smoulder', 116), ['sw', 'sm', 'sf']);
-    const before = count(run('smoulder', 108), ['sw', 'sm', 'sf']);
+    const after = count(run('smoulder', 116), ['v-sw', 'v-sm', 'v-sf']);
+    const before = count(run('smoulder', 108), ['v-sw', 'v-sm', 'v-sf']);
     expect(after).toBeGreaterThan(before);
-    expect(count(run('smoulder', 112), ['lv'])).toBeGreaterThan(0);
+    expect(count(run('smoulder', 112), ['v-lv'])).toBeGreaterThan(0);
   });
 
   it('runs lava down the channel only while runs are in the fire', () => {
     const flowing = scene('erupt', 10).channel();
     expect(flowing).toHaveLength(4);
-    expect(count(flowing, ['lv', 'lc'])).toBe(4);
-    expect(count(scene('smoulder', 10).channel(), ['lv', 'lc'])).toBe(0);
+    expect(count(flowing, ['v-lv', 'v-lc'])).toBe(4);
+    expect(count(scene('smoulder', 10).channel(), ['v-lv', 'v-lc'])).toBe(0);
+  });
+
+  it('names every tone with the v- prefix, so no app-wide class can restyle a cell', () => {
+    const tones = new Set([...run('erupt', 30), ...run('smoulder', 112), ...run('cold', 10), ...scene('erupt', 5).channel()]
+      .flat().map(r => r.tone).filter(tone => tone !== null));
+    expect(tones.size).toBeGreaterThan(4);
+    for (const tone of tones) {
+      expect(tone).toMatch(/^v-[a-z]{2}$/);
+    }
+  });
+
+  it('keeps the volcano foot solid when nothing flows', () => {
+    for (const lines of [run('dormant', 20), run('cold', 20), run('smoulder', 20)]) {
+      const ground = lines.at(-1)?.map(r => r.text).join('').trim() ?? '';
+      expect(ground).toMatch(/^_+\/_+\\_+$/);
+    }
   });
 
   it('replays exactly with the same seed', () => {
