@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'preact/hooks';
-import type { ExtraContextItem } from '../../contract/ui-api-contract';
+import type { ShownExtraContextItem } from '../../contract/ui-api-contract';
 import { ApiFailure } from '../api/ui-api-client';
 import {
   axisTicks, cancelAction, displayNode, displayRun, formatDuration, formatTime, formatTokens, formatUsd, pauseAction, pauseTargetText, shortSha,
@@ -96,7 +96,7 @@ function RunHeader({ state }: { readonly state: RunViewState }) {
   };
   const reforgeFrom = pointOf(run.status === 'paused' && run.pausedBefore !== undefined ? run.pausedBefore : failedNode?.path ?? state.nodes[0]?.path ?? '');
   const children = (runsList.runs.value ?? []).filter(r => r.parent === run.id);
-  const extra = useResource<ExtraContextItem[]>(run.extraContext.length > 0 ? `extra:${run.id}` : null, () => api.getExtraContext(run.id));
+  const extra = useResource<ShownExtraContextItem[]>(run.extraContext.length > 0 ? `extra:${run.id}` : null, () => api.getExtraContext(run.id));
   const doCancel = async (): Promise<void> => {
     try {
       await api.cancel(run.id, { force: force && run.status !== 'paused' });

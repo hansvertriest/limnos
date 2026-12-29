@@ -10,7 +10,7 @@ import { signal } from '@preact/signals';
 import type { ReadonlySignal } from '@preact/signals';
 import { StreamMux } from './stream-mux';
 import { RERUN_FILES_FIELD, RERUN_REQUEST_FIELD, routes } from '../../contract/ui-api-contract';
-import type { ApiError, BuddyContext, BuddyFrame, BuddyView, CancelBody, CancelResult, ExtraContextItem, FixesMarkdown, FixPatch, LogStream, NodeContextEntry, NodeLog, NodeOutput, NodeTranscript, OutputCommentBody, OutputCommentPatch, OutputOverallBody, OutputReview, OutputViewedBody, PauseAnswer, PipelineEntry, RawFile, RerunBody, RerunPreview, RunFixes, RunListFrame, RunPipeline, RunReview, RunStreamFrame, RunSummary, RunView, SavedFix, SpeechStatus, StartedRun, StartRunBody, StepProvenance, StepReviewList, TranscriptionResult, ValidationError } from '../../contract/ui-api-contract';
+import type { ApiError, BuddyContext, BuddyFrame, BuddyView, CancelBody, CancelResult, FixesMarkdown, FixPatch, LogStream, NodeContextEntry, NodeLog, NodeOutput, NodeTranscript, OutputCommentBody, OutputCommentPatch, OutputOverallBody, OutputReview, OutputViewedBody, PauseAnswer, PipelineEntry, RawFile, RerunBody, RerunPreview, RunFixes, RunListFrame, RunPipeline, RunReview, RunStreamFrame, RunSummary, RunView, SavedFix, ShownExtraContextItem, SpeechStatus, StartedRun, StartRunBody, StepProvenance, StepReviewList, TranscriptionResult, ValidationError } from '../../contract/ui-api-contract';
 
 /** A call the server answered with a non-2xx status, or that never reached it (`status` 0). */
 export class ApiFailure extends Error {
@@ -103,7 +103,7 @@ export class UiApiClient {
     return this.json('GET', routes.runPipeline(runId));
   }
 
-  public getExtraContext(runId: string): Promise<ExtraContextItem[]> {
+  public getExtraContext(runId: string): Promise<ShownExtraContextItem[]> {
     return this.json('GET', routes.extraContext(runId));
   }
 

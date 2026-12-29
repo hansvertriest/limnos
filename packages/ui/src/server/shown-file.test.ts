@@ -5,7 +5,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { MAX_SHOWN_BYTES } from '../contract/ui-api-contract.js';
-import { ShownFiles } from './shown-file.js';
+import { NodeTexts, ShownFiles } from './shown-file.js';
+import type { NodeTextsEngine } from './shown-file.js';
 
 describe('ShownFiles', () => {
   let dir: string;
@@ -68,5 +69,39 @@ describe('ShownFiles', () => {
     } finally {
       server.close();
     }
+  });
+});
+
+describe('NodeTexts.extraContext', () => {
+  let dir: string;
+
+  beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), 'shown-xc-'));
+  });
+
+  afterEach(async () => {
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  it('reads each file copy through the guard: its text, tooLarge over the limit, nothing when it is gone; a note as it is', async () => {
+    await writeFile(join(dir, 'small.md'), 'small');
+    await writeFile(join(dir, 'big.md'), 'x'.repeat(11));
+    const extraContext = [
+      { kind: 'text', addedBy: 'r', note: 'a note', path: join(dir, 'note.md') },
+      { kind: 'file', addedBy: 'r', source: '/s/small.md', path: join(dir, 'small.md') },
+      { kind: 'file', addedBy: 'r', source: '/s/big.md', path: join(dir, 'big.md') },
+      { kind: 'file', addedBy: 'r', source: '/s/gone.md', path: join(dir, 'gone.md') },
+    ] as const;
+    const engine = {
+      getRun: (id: string) => Promise.resolve(id === 'r' ? { run: { extraContext } } : undefined),
+    } as unknown as NodeTextsEngine;
+    const texts = new NodeTexts(engine, new ShownFiles(10));
+    expect(await texts.extraContext('r')).toEqual([
+      { entry: extraContext[0], text: 'a note' },
+      { entry: extraContext[1], text: 'small' },
+      { entry: extraContext[2], tooLarge: { bytes: 11, limit: 10 } },
+      { entry: extraContext[3] },
+    ]);
+    expect(await texts.extraContext('nope')).toBeUndefined();
   });
 });

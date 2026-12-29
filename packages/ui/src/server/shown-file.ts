@@ -1,8 +1,8 @@
 /**
  * @mechanic shown-file
- * @responsibility Read a file a view shows only when it is within the shown limit: `stat` it first, and answer its text, its size as too large, or that it is missing; do so for a node's outputs, logs, transcript and context files; and stream a file raw to an HTTP response.
+ * @responsibility Read a file a view shows only when it is within the shown limit: `stat` it first, and answer its text, its size as too large, or that it is missing; do so for a node's outputs, logs, transcript and context files, and a run's extra context copies; and stream a file raw to an HTTP response.
  * @hides The `stat` before every read (a file over the limit is never read), reading as UTF-8, and the raw response's headers (`text/plain; charset=utf-8`, `Content-Disposition: inline` with the file's name, `Content-Length`, `X-Content-Type-Options: nosniff`) over a stream, never a buffer.
- * @interface new ShownFiles(limit = MAX_SHOWN_BYTES); read(path) → {text} | {tooLarge} | {missing}; size(path) → bytes | undefined; stream(path, response, name) → whether the file was there. new NodeTexts(engine, files): output / log (runId, step, …) → the same; transcript → entries | {tooLarge} | {missing}; context → the engine-written files, each with what read found; path(runId, step, raw file) → the file on disk a view may show, for the raw route.
+ * @interface new ShownFiles(limit = MAX_SHOWN_BYTES); read(path) → {text} | {tooLarge} | {missing}; size(path) → bytes | undefined; stream(path, response, name) → whether the file was there. new NodeTexts(engine, files): output / log (runId, step, …) → the same; transcript → entries | {tooLarge} | {missing}; context → the engine-written files, each with what read found; extraContext(runId) → the run's extra context, a file copy over the limit as {tooLarge}; path(runId, step, raw file) → the file on disk a view may show, for the raw route.
  * @dependsOn ui-api-contract, engine-api
  * @rejected Reading the file and checking its length afterwards: a huge file would still be loaded into the server's memory.
  * @rejected A line-count limit: counting lines means reading the file, and a file under 1 MiB renders fine.
@@ -14,7 +14,7 @@ import { basename } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import type { Engine, LogStream, StepPath, TranscriptEntry } from '@limnos/engine';
 import { MAX_SHOWN_BYTES } from '../contract/ui-api-contract.js';
-import type { RawFile, TooLarge } from '../contract/ui-api-contract.js';
+import type { RawFile, ShownExtraContextItem, TooLarge } from '../contract/ui-api-contract.js';
 
 /** What a guarded read found. */
 export type ShownText =
@@ -93,7 +93,7 @@ export interface ShownContextFile {
 }
 
 /** The engine calls NodeTexts reads through. */
-export type NodeTextsEngine = Pick<Engine, 'nodeFiles' | 'readTranscript'>;
+export type NodeTextsEngine = Pick<Engine, 'nodeFiles' | 'readTranscript' | 'getRun'>;
 
 /** The node files a view shows, each read through the guard (Facade over engine.nodeFiles and ShownFiles). */
 export class NodeTexts {
@@ -140,6 +140,27 @@ export class NodeTexts {
       shown.push({ ...file, shown: await this.files.read(file.path) });
     }
     return shown;
+  }
+
+  /**
+   * The run's extra context, each file copy read through the guard (its path is the run record's);
+   * a text's note is the run record's own, so it is answered as it is. Undefined when there is no such run.
+   */
+  public async extraContext(runId: string): Promise<ShownExtraContextItem[] | undefined> {
+    const details = await this.engine.getRun(runId);
+    if (details === undefined) {
+      return undefined;
+    }
+    const items: ShownExtraContextItem[] = [];
+    for (const entry of details.run.extraContext) {
+      if (entry.kind === 'text') {
+        items.push({ entry, text: entry.note });
+        continue;
+      }
+      const shown = await this.files.read(entry.path);
+      items.push({ entry, ...shown.kind === 'text' ? { text: shown.text } : shown.kind === 'tooLarge' ? { tooLarge: shown.tooLarge } : {} });
+    }
+    return items;
   }
 
   /** Where a node file a view shows is on disk (the instructions file is step-review's); undefined when there is none. */

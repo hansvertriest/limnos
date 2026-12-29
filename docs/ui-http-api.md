@@ -53,7 +53,7 @@ All under `/api`.
 | `GET /runs?pipeline=&limit=` | | `RunSummary[]`, newest first |
 | `GET /runs/:id` | | `RunView`: `{ run, nodes, refs, owned, pauseRequested, pauseAfter? }` (the pending pause request of a running run: `pauseRequested` for a plain one, Pause now, that pauses after the current step; `pauseAfter` for a target chosen at launch, canonical user form like `build:02-api`, with `pauseRequested: false`; both gone once it paused or ended); `nodes` in run order, each a `StepRun` plus `label` |
 | `GET /runs/:id/pipeline` | | The run's snapshot pipeline: `{ valid: true, pipeline }` or `{ valid: false, errors }` |
-| `GET /runs/:id/extra-context` | | `ExtraContextItem[]` (inherited first, each with its text) |
+| `GET /runs/:id/extra-context` | | `ShownExtraContextItem[]` (inherited first, each with its text; a file copy over the shown limit has `tooLarge` instead) |
 | `GET /runs/:id/nodes/:path/output/:name` | | `NodeOutput` `{ name, text, type, hash }`, or `{ name, type, tooLarge }` for an output over the [shown limit](#files-too-large-to-show) (then no text or hash: it can't be viewed or commented): `type` is the output's type from the snapshot's output spec (`md`, `json`, `slices`, `text` for an untyped one, `summary` for an agent's final message), `hash` the sha-256 of its bytes (hex), the hash a viewed mark is set on |
 | `GET /runs/:id/nodes/:path/transcript` | | `TranscriptEntry[]`, or `{ tooLarge }` when the transcript file is over the shown limit |
 | `GET /runs/:id/nodes/:path/logs/stdout` (or `stderr`) | | `{ stream, text, tooLarge? }`; `text` is `null` when the node wrote nothing there, and when the log is `tooLarge` |
@@ -121,7 +121,7 @@ path, which no longer exists once the call has returned.
 limnos shows a file as text only up to `MAX_SHOWN_BYTES` (1 MiB). The server `stat`s every file a
 view reads first and never reads one over the limit into a response: the route answers
 `tooLarge: { bytes, limit }` (its size and the limit, in bytes) where the text would be. This
-holds for a node's outputs, logs, transcript and context files, the instructions in
+holds for a node's outputs, logs, transcript and context files, a run's extra context file copies, the instructions in
 `StepProvenance`, and the Steps group's outputs (`StepReviewList` marks such an output
 `tooLarge`; it counts as not present in the outputs progress).
 
