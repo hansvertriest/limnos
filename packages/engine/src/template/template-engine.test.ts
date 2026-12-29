@@ -65,7 +65,7 @@ describe('template engine render', () => {
   it('renders slice fields inside a stack', () => {
     const inStack: ExecutionScope = {
       ...scope,
-      slice: { slice: { id: 'auth-api', title: 'Auth', description: '' }, position: { index: 2, total: 3, id: 'auth-api' }, branch: 'limnos/r1/02-auth-api', slicesFile: '/s.json', previous: [] },
+      slice: { slice: { id: 'auth-api', title: 'Auth', description: '' }, position: { index: 2, total: 3, id: 'auth-api' }, slices: [], branch: 'limnos/r1/02-auth-api', slicesFile: '/s.json', previous: [] },
     };
     expect(engine.render('{{slice.index}} {{slice.title}} {{slice.repos}} {{slice.branch}}', inStack)).toBe('2 Auth backend limnos/r1/02-auth-api');
   });

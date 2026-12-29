@@ -40,7 +40,7 @@ export interface NodeRequest {
   readonly scope: ExecutionScope;
   readonly workspace: NodeWorkspace;
   /** Pipeline-level settings the step inherits. */
-  readonly pipeline: Pick<Pipeline, 'defaults' | 'env'>;
+  readonly pipeline: Pick<Pipeline, 'defaults' | 'env' | 'steps'>;
   readonly order: number;
   /** Aborts when the run is cancelled: the executor stops the step and it fails as cancelled. */
   readonly signal?: AbortSignal;
@@ -222,7 +222,7 @@ export class StepRunner {
     if (step.kind === 'command') {
       return { kind: 'command', command: this.templates.renderCommand(step.run, scope), cwd: this.cwd(step.cwd, scope), env, outputDir: dirs.out, repoDirs, context: [] };
     }
-    const context = await this.context.resolve(step.context, { scope, node: path, ...patch !== undefined ? { previousOutputs: patch.seeded } : {} });
+    const context = await this.context.resolve(step.context, { scope, node: path, pipeline, ...patch !== undefined ? { previousOutputs: patch.seeded } : {} });
     const defaults = pipeline.defaults;
     const model = step.model ?? defaults.model;
     const tools = step.tools ?? defaults.tools;

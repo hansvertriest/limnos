@@ -1,6 +1,6 @@
 /**
  * @entity execution-scope
- * @holds Internal. What a node can see at run time: run id, workspace path, repo bindings, input values, the output paths of every finished node, and inside a stack the current slice, its position, branch and the earlier slices' nodes; plus the node's output dir; and the run's extra context, present only for nodes that run again.
+ * @holds Internal. What a node can see at run time: run id, workspace path, repo bindings, input values, the output paths of every finished node, and inside a stack the current slice, its position, the stack's slice list, branch and the earlier slices' nodes; plus the node's output dir; and the run's whole extra context (every entry with its target), present only for nodes that run again. Which entries a node gets is not decided here but by extra-context-targeting.
  * @invariant Built only by the runners (pipeline-runner, stack-runner); grows as nodes finish and is never rewritten.
  * @invariant The single source both template-engine and context-resolver read from, so templates and context always agree.
  * @dependsOn repo-binding, slice, step-path, run, extra-context
@@ -22,7 +22,10 @@ export interface ExecutionScope {
   readonly slice?: SliceScope;
   /** The current node's output dir. */
   readonly outputDir: string;
-  /** The run's extra context; only in the scope of nodes that run again (never a reused node's). */
+  /**
+   * The run's whole extra context, every entry with its target; only in the scope of nodes that
+   * run again (never a reused node's). Which entries a node gets is extra-context-targeting's call.
+   */
   readonly extraContext?: readonly ExtraContextEntry[];
 }
 
@@ -30,6 +33,8 @@ export interface ExecutionScope {
 export interface SliceScope {
   readonly slice: Slice;
   readonly position: SlicePosition;
+  /** The stack's whole slice list, in order. */
+  readonly slices: readonly Slice[];
   readonly branch: string;
   /** Path of the slicer's `slices.json`. */
   readonly slicesFile: string;

@@ -97,7 +97,7 @@ async function scope(list: unknown = { slices }): Promise<ExecutionScope> {
 
 function run(steps = fakeSteps(), list?: unknown, reused?: ReusedNodes) {
   return scope(list).then(s => new StackRunner(steps, store, bus).run({
-    stack, scope: s, workspace, pipeline: { defaults: { permissionMode: 'acceptEdits' } }, order: 2, ...reused !== undefined ? { reused } : {},
+    stack, scope: s, workspace, pipeline: { defaults: { permissionMode: 'acceptEdits' }, steps: [] }, order: 2, ...reused !== undefined ? { reused } : {},
   }));
 }
 
@@ -166,7 +166,7 @@ describe('StackRunner', () => {
     abort.abort();
     const s = await scope();
     const { stepRun } = await new StackRunner(fakeSteps(), store, bus).run({
-      stack, scope: s, workspace, pipeline: { defaults: { permissionMode: 'acceptEdits' } }, order: 2, signal: abort.signal,
+      stack, scope: s, workspace, pipeline: { defaults: { permissionMode: 'acceptEdits' }, steps: [] }, order: 2, signal: abort.signal,
     });
     expect(stepRun).toMatchObject({ status: 'failed', error: 'slice 01-model: cancelled' });
     expect(opened).toEqual([]);

@@ -154,6 +154,39 @@ async function statuses(runId: string): Promise<string[]> {
 }
 
 describe('patch rerun', () => {
+  it('gives each slice of a two-slice patch its own notes, and slice 2 also slice 1\'s as the previous PR', async () => {
+    behaviour.slices = () => ids('s1', 's2');
+    const parent = await parentRun();
+    const { run } = await patch(parent.id, { step: 'build' }, {
+      extraContext: { texts: ['Use JWT.', { text: 'Fix the s1 API.', target: 'build:01' }, { text: 'Fix the s2 UI.', target: 'build:s2/implement' }] },
+    });
+    expect(run.status, run.error).toBe('succeeded');
+    expect(run.extraContext.map(entry => entry.target)).toEqual([undefined, { step: 'build', slice: 's1' }, { step: 'build', slice: 's2', subStep: 'implement' }]);
+    const labels = (prompt: string) => calls.find(call => call.invocation.prompt === prompt)?.invocation.context.filter(entry => entry.extra === true).map(entry => entry.label);
+    expect(labels('Implement s1.')).toEqual([
+      `Additional context from the user for rerun ${run.id}`,
+      `Additional context from the user for this step (build:s1), rerun ${run.id}`,
+    ]);
+    expect(labels('Implement s2.')).toEqual([
+      `Additional context from the user for rerun ${run.id}`,
+      `Additional context from the user for this step (build:s2/implement), rerun ${run.id}`,
+      `Fixed in the previous PR: build:s1 (S1), rerun ${run.id}`,
+    ]);
+    const second = calls.find(call => call.invocation.prompt === 'Implement s2.')?.invocation.context.filter(entry => entry.extra === true) ?? [];
+    expect(await Promise.all(second.map(entry => readFile(entry.path, 'utf8')))).toEqual(['Use JWT.\n', 'Fix the s2 UI.\n', 'Fix the s1 API.\n']);
+  });
+
+  it('leaves another slice\'s note out of a slice\'s fingerprint', async () => {
+    behaviour.slices = () => ids('s1', 's2');
+    const parent = await parentRun();
+    const { run } = await patch(parent.id, { step: 'build' }, { extraContext: { texts: [{ text: 'Fix the s2 UI.', target: 'build:s2' }] } });
+    expect(run.status, run.error).toBe('succeeded');
+    const component = async (id: string, slice: number) => (await engine.getStep(id, { step: 'build', slice: { index: slice }, subStep: 'implement' }))?.fingerprint?.components.extraContext;
+    // Slice 1 got nothing, like in the parent; slice 2 got the note.
+    expect(await component(run.id, 1)).toBe(await component(parent.id, 1));
+    expect(await component(run.id, 2)).not.toBe(await component(parent.id, 2));
+  });
+
   it('patches a middle slice (02 of 4) over 2 repos: 03 and 04 are restacked on top, the parent unchanged', async () => {
     const parent = await parentRun();
     const parentBranches = [branches(a, parent.id), branches(b, parent.id)];

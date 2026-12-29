@@ -40,7 +40,7 @@ export interface StackRequest {
   /** The scope after the steps before the stack. */
   readonly scope: ExecutionScope;
   readonly workspace: Pick<RunWorkspace, 'openSlice' | 'commitStep' | 'sliceBranch' | 'replay' | 'abortReplay'>;
-  readonly pipeline: Pick<Pipeline, 'defaults' | 'env'>;
+  readonly pipeline: Pick<Pipeline, 'defaults' | 'env' | 'steps'>;
   /** The stack's place among the top-level steps; its sub-nodes sort between it and the next step. */
   readonly order: number;
   /** In a rerun: the nodes to reuse. With the stack itself among them, the whole stack is reused. */
@@ -82,6 +82,8 @@ export interface StackResult {
 interface SliceJob {
   readonly slice: Slice;
   readonly position: SlicePosition;
+  /** The stack's whole slice list. */
+  readonly list: readonly Slice[];
   readonly nodes: readonly StepRun[];
 }
 
@@ -287,7 +289,7 @@ export class StackRunner {
     const branch = workspace.sliceBranch(sliceNode);
     const outputs: Record<string, Readonly<Record<string, string>>> = {};
     const warnings: string[] = [];
-    let scope: ExecutionScope = { ...request.scope, slice: { slice: job.slice, position: job.position, branch: branch.branch, slicesFile, previous: [...previous] } };
+    let scope: ExecutionScope = { ...request.scope, slice: { slice: job.slice, position: job.position, slices: job.list, branch: branch.branch, slicesFile, previous: [...previous] } };
     for (const [j, sub] of stack.steps.entries()) {
       const node = job.nodes[j];
       const parent = node === undefined ? undefined : reused.nodes.get(node.path);
@@ -349,7 +351,7 @@ export class StackRunner {
         await this.store.writeStepRun(scope.runId, pending);
         nodes.push(pending);
       }
-      jobs.push({ slice, position, nodes });
+      jobs.push({ slice, position, list: slices, nodes });
     }
     return jobs;
   }
@@ -395,7 +397,7 @@ export class StackRunner {
         replay: (node, ranges) => workspace.replay(node, this.sliceRanges(runId, node, ranges, branch.repos, warnings)),
         abortReplay: node => workspace.abortReplay(node),
       };
-      let scope: ExecutionScope = { ...request.scope, slice: { slice: job.slice, position: job.position, branch: branch.branch, slicesFile, previous: [...previous] } };
+      let scope: ExecutionScope = { ...request.scope, slice: { slice: job.slice, position: job.position, slices: job.list, branch: branch.branch, slicesFile, previous: [...previous] } };
       for (const [j, sub] of stack.steps.entries()) {
         const node = job.nodes[j];
         if (failure !== undefined) {

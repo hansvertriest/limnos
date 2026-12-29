@@ -73,7 +73,7 @@ function request(step: NodeRequest['step'], commit: CommitOutcome = { ok: true, 
   return {
     step, node: { step: step.id }, scope, order: 1,
     workspace: { commitStep: () => Promise.resolve(commit), replay: () => Promise.resolve({ replayed: {}, conflicts: [] }), abortReplay: () => Promise.resolve() },
-    pipeline: { defaults: { permissionMode: 'acceptEdits' }, env: { PIPE: 'p', STEP: '0' } },
+    pipeline: { defaults: { permissionMode: 'acceptEdits' }, env: { PIPE: 'p', STEP: '0' }, steps: [] },
   };
 }
 
