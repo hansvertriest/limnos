@@ -185,12 +185,20 @@ export class RunViewReducer {
 
   /**
    * A step's own warning (r21: told apart by `source`, never by its text): appended to its node and
-   * to the run's `stepWarnings`, never to the engine's warnings. `reduce` applies each sequence
-   * number once, and a snapshot already holds the warnings published before it.
+   * to the run's `stepWarnings`, never to the engine's warnings. Idempotent: the engine writes a
+   * warning before it publishes it (r8), so a snapshot read in between already holds a warning whose
+   * event comes after it. A node's texts are unique, so a text it (or the run, for that path) already
+   * has is skipped.
    */
   private stepWarning(state: RunViewState, path: string, message: string, time: string): RunViewState {
-    const warned = this.updateNode(state, path, undefined, node => ({ ...node, warnings: [...node.warnings ?? [], message] }), time);
-    return { ...warned, run: { ...warned.run, stepWarnings: [...warned.run.stepWarnings ?? [], { path, message }] } };
+    const warned = this.updateNode(state, path, undefined, node => node.warnings?.includes(message) === true
+      ? node
+      : { ...node, warnings: [...node.warnings ?? [], message] }, time);
+    const stepWarnings = warned.run.stepWarnings ?? [];
+    if (stepWarnings.some(w => w.path === path && w.message === message)) {
+      return warned;
+    }
+    return { ...warned, run: { ...warned.run, stepWarnings: [...stepWarnings, { path, message }] } };
   }
 
   /**

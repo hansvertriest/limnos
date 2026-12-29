@@ -245,5 +245,15 @@ describe('run-view-store reducer', () => {
     expect(held.nodes[0]?.warnings).toEqual(['w1']);
     expect(held.run.stepWarnings).toHaveLength(1);
   });
-});
 
+  it('skips a step warning the snapshot already holds when its event comes after the snapshot', () => {
+    seq = 0;
+    const snapshot = view([node('a', 0, { status: 'running', warnings: ['w1'] })], { run: run({ stepWarnings: [{ path: 'a', message: 'w1' }] }) });
+    // Written before the snapshot was read, published after its covered sequence number.
+    const late = fold(reducer.initial(snapshot, 0), ev({ type: 'Warning', message: 'w1', path: 'a', source: 'step' }));
+    expect(late.nodes[0]?.warnings).toEqual(['w1']);
+    expect(late.run.stepWarnings).toEqual([{ path: 'a', message: 'w1' }]);
+    const other = fold(late, ev({ type: 'Warning', message: 'w1', path: 'b', source: 'step' }));
+    expect(other.run.stepWarnings).toEqual([{ path: 'a', message: 'w1' }, { path: 'b', message: 'w1' }]);
+  });
+});
