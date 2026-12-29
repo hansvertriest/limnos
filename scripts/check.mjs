@@ -5,8 +5,11 @@
 //    command steps plus one slicer. Only agent steps may write a `slices` output, so the slicer is an
 //    agent step run by a stub executor that writes `slices.json` and a few transcript lines: no
 //    Agent SDK, no cost. The project also gets an invalid pipeline for the Validate screen.
-// 2. Makes one finished run and one rerun through the engine's public API (packages/engine/dist).
-// 3. Starts `limnos ui --no-open --port <free>` against the project.
+// 2. Makes one finished run and one rerun through the engine's public API (packages/engine/dist),
+//    plus a run that fails (a command that exits 1) and one left running (a slow command, cancelled
+//    once the screenshots are taken), so home shows Forged, Cracked and In the fire.
+// 3. Starts `limnos ui --no-open --port <free>` against the project, and a second one against a
+//    project with no runs, for home's empty state.
 // 4. Opens every screen with Playwright at desktop (1440×900) and phone (390×844), in dark and
 //    light, and saves screenshots to check-output/. Prints the console errors, page errors and
 //    failed requests per screen, and exits 1 if there were any.
@@ -142,6 +145,36 @@ steps:
       - { name: dump, file: dump.md, type: md }
 `;
 
+/** A run that cracks: its only step fails. */
+const CRACK = `name: check-crack
+description: A step that fails, for home's Cracked list.
+inputs:
+  app: { type: git, base: main }
+steps:
+  - id: temper
+    kind: command
+    cwd: output
+    git: { commit: none }
+    run: |
+      echo "the blade cracked in the quench" >&2
+      exit 1
+`;
+
+/** A run that stays in the fire while the screenshots are taken. */
+const FIRE = `name: check-fire
+description: A slow step, for home's In the fire list.
+inputs:
+  app: { type: git, base: main }
+steps:
+  - id: smelt
+    kind: command
+    cwd: output
+    git: { commit: none }
+    run: |
+      echo smelting
+      sleep 600
+`;
+
 const BROKEN = `name: Broken_Pipeline
 inputs:
   app: { type: git, base: main }
@@ -186,13 +219,17 @@ function git(cwd, ...gitArgs) {
   execFileSync('git', gitArgs, { cwd, env, stdio: 'pipe' });
 }
 
-async function setUpProject() {
+async function setUpProject({ empty = false } = {}) {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'limnos-check-')));
   await mkdir(join(root, 'pipelines'));
   await writeFile(join(root, 'pipelines/check-demo.yaml'), PIPELINE);
-  await writeFile(join(root, 'pipelines/broken.yaml'), BROKEN);
-  await writeFile(join(root, 'pipelines/check-slow.yaml'), SLOW);
-  await writeFile(join(root, 'pipelines/check-large.yaml'), LARGE);
+  if (!empty) {
+    await writeFile(join(root, 'pipelines/broken.yaml'), BROKEN);
+    await writeFile(join(root, 'pipelines/check-slow.yaml'), SLOW);
+    await writeFile(join(root, 'pipelines/check-large.yaml'), LARGE);
+    await writeFile(join(root, 'pipelines/check-crack.yaml'), CRACK);
+    await writeFile(join(root, 'pipelines/check-fire.yaml'), FIRE);
+  }
   // `app` looks like a NestJS project, so its review runs dyffle; `notes` is plain, for the fallback.
   await makeRepo(join(root, 'app'), APP_FILES);
   await makeRepo(join(root, 'notes'), { 'README.md': '# notes\n' });
@@ -222,12 +259,15 @@ async function makeRepo(repo, files) {
 async function makeRuns(root) {
   const { createEngine, stepPathCodec } = await import(join(ROOT, 'packages/engine/dist/index.js'));
   const engine = createEngine({ projectRoot: root, runsDir: join(root, 'runs'), overrides: { executors: { agent: stubAgent } } });
-  const finish = async (started, what) => {
+  const handleOf = (started, what) => {
     if (!started.ok) {
       throw new Error(`${what}: ${started.errors.map(e => `${e.code} ${e.message}`).join('; ')}`);
     }
-    const run = await started.handle.done;
-    if (run.status !== 'succeeded') {
+    return started.handle;
+  };
+  const finish = async (started, what, status = 'succeeded') => {
+    const run = await handleOf(started, what).done;
+    if (run.status !== status) {
       throw new Error(`${what} ended ${run.status}; see ${join(root, 'runs', run.id, 'run.log')}`);
     }
     return run;
@@ -241,14 +281,19 @@ async function makeRuns(root) {
     extraContext: { texts: ['Sessions must be revocable per device.'] },
   }), 'the rerun');
   const large = await finish(await engine.startRun({ pipeline: 'pipelines/check-large.yaml', repos: { notes: join(root, 'notes') } }), 'the large run');
+  const cracked = await finish(await engine.startRun({ pipeline: 'pipelines/check-crack.yaml', repos: { app: join(root, 'app') } }), 'the cracked run', 'failed');
+  // Left running until the screenshots are taken; `stop` cancels it.
+  const fire = handleOf(await engine.startRun({ pipeline: 'pipelines/check-fire.yaml', repos: { app: join(root, 'app') } }), 'the running run');
   const paused = await pausedRun(engine, root);
   const pausing = await pausingRun(engine, root);
   const target = await targetRun(engine, root);
   return {
-    parent: parent.id, rerun: rerun.id, large: large.id, paused: paused.id, pausing: pausing.runId, target: target.runId,
+    parent: parent.id, rerun: rerun.id, large: large.id, paused: paused.id, pausing: pausing.runId, target: target.runId, cracked: cracked.id, fire: fire.runId,
     stop: async () => {
       await pausing.stop();
       await target.stop();
+      fire.cancel({ force: true });
+      await fire.done;
     },
   };
 }
@@ -479,7 +524,7 @@ function screens(runs) {
   const run = `#/run/${runs.rerun}`;
   const slice = 'build/01-auth-api/implement';
   return [
-    { name: 'home', hash: '#/', ready: '.home pre.vol' },
+    { name: 'home', hash: '#/', ready: '.home .fcard', act: sameWidthRows },
     { name: 'runs', hash: '#/runs' },
     { name: 'run-outputs', hash: `${run}?node=slice&tab=out` },
     { name: 'run-transcript', hash: `${run}?node=slice&tab=tx` },
@@ -550,6 +595,26 @@ function screens(runs) {
     ...stepScreens(runs.parent, runs.paused, runs.large),
     ...pipelineScreens(runs.rerun),
   ];
+}
+
+/** The screens of the project with no runs. */
+const EMPTY_SCREENS = [{ name: 'home-empty', hash: '#/', ready: '.home .cold', act: sameWidthRows }];
+
+/**
+ * Home's volcano is a centred `<pre>`, so one row wider than the others pushes it off-centre and
+ * makes it jitter as the smoke moves: every row of every `pre.vol` must render at the same width.
+ */
+async function sameWidthRows(page) {
+  /* eslint-disable no-undef -- runs in the browser */
+  const widths = await page.evaluate(() => [...document.querySelectorAll('.home pre.vol')].map(pre => [...pre.children]
+    .map(row => Math.round((row.getClientRects()[0]?.width ?? 0) * 10) / 10)));
+  /* eslint-enable no-undef */
+  for (const [i, rows] of widths.entries()) {
+    const spread = Math.max(...rows) - Math.min(...rows);
+    if (spread > 0.5) {
+      throw new Error(`pre.vol #${i}: rows are ${Math.min(...rows)} to ${Math.max(...rows)}px wide`);
+    }
+  }
 }
 
 /**
@@ -1150,8 +1215,6 @@ const VIEWPORTS = [
 const THEMES = [{ name: 'dark', stored: 'basalt' }, { name: 'light', stored: 'ash' }];
 
 async function shoot(url, list) {
-  await rm(OUT, { recursive: true, force: true });
-  await mkdir(OUT, { recursive: true });
   const browser = await chromium.launch();
   const problems = [];
   try {
@@ -1276,21 +1339,29 @@ async function main() {
     if (remote.run === undefined) {
       throw new Error('--url needs --run <id>');
     }
+    await rm(OUT, { recursive: true, force: true });
+    await mkdir(OUT, { recursive: true });
     const problems = await shoot(remote.url, reviewScreens(remote.run, remote.pr, remote.plain, remote.second));
     console.log(`\nscreenshots in ${OUT}\n${problems.length} problem(s)`);
     process.exitCode = problems.length > 0 ? 1 : 0;
     return;
   }
   const root = await setUpProject();
+  const emptyRoot = await setUpProject({ empty: true });
   let ui;
+  let emptyUi;
   let runs;
   try {
     console.log(`project: ${root}`);
     runs = await makeRuns(root);
-    console.log(`runs: ${runs.parent} (first), ${runs.rerun} (rerun from build:session-store)`);
+    console.log(`runs: ${runs.parent} (first), ${runs.rerun} (rerun from build:session-store), ${runs.cracked} (cracked), ${runs.fire} (in the fire)`);
     ui = await startUi(root);
     console.log(`ui: ${ui.url}`);
-    const problems = await shoot(ui.url, screens(runs));
+    emptyUi = await startUi(emptyRoot);
+    console.log(`ui without runs: ${emptyUi.url}`);
+    await rm(OUT, { recursive: true, force: true });
+    await mkdir(OUT, { recursive: true });
+    const problems = [...await shoot(ui.url, screens(runs)), ...await shoot(emptyUi.url, EMPTY_SCREENS)];
     console.log(`\nscreenshots in ${OUT}`);
     if (problems.length > 0) {
       console.log(`${problems.length} problem(s)`);
@@ -1301,10 +1372,12 @@ async function main() {
   } finally {
     await ui?.stop();
     await runs?.stop();
+    await emptyUi?.stop();
     if (keep) {
-      console.log(`kept the project in ${root}`);
+      console.log(`kept the projects in ${root} and ${emptyRoot}`);
     } else {
       await rm(root, { recursive: true, force: true });
+      await rm(emptyRoot, { recursive: true, force: true });
     }
   }
 }
