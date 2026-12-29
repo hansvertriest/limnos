@@ -90,7 +90,8 @@ font-family:var(--sans);font-size:13px;line-height:1.4;color:var(--tx);backgroun
 #lm .pop p{margin:0 0 10px;color:var(--dm);font-size:12px;line-height:1.5}
 #lm .cb{display:flex;gap:8px;align-items:flex-start;margin:10px 0 12px;font-size:12px;cursor:pointer}
 #lm .cb i{width:14px;height:14px;border:1px solid var(--ln2);border-radius:3px;flex:none;margin-top:1px;display:grid;place-items:center;font-style:normal;font-size:10px}
-#lm .rv{flex:1;display:flex;min-height:0}
+/* Run screen: header, timeline and node detail scroll together as one page inside `main`. */
+#lm .rv{flex:none}
 #lm .tsh{display:flex;justify-content:space-between;padding:8px 16px;font-size:10.5px;letter-spacing:.1em;text-transform:uppercase;color:var(--ft)}
 #lm .trow{display:grid;grid-template-columns:12px 1fr auto;align-items:center;gap:9px;padding:6px 16px;cursor:pointer;border-left:2px solid transparent;width:100%}
 #lm .trow:hover{background:var(--pn)}
@@ -103,14 +104,14 @@ font-family:var(--sans);font-size:13px;line-height:1.4;color:var(--tx);backgroun
 #lm .mx{display:flex;gap:12px;font-size:11.5px;color:var(--dm);font-variant-numeric:tabular-nums;font-family:var(--mono);white-space:nowrap}
 #lm .mx .lv{color:var(--em)}
 #lm .tnote{padding:4px 16px 8px 46px;font-size:12px;color:var(--ft)}
-#lm .dt{flex:1;min-width:0;display:flex;flex-direction:column;min-height:0}
-#lm .dh{padding:14px 20px 0;flex:none}
+#lm .dt{min-width:0}
+#lm .dh{padding:14px 20px 0}
 #lm .dpath{font-family:var(--mono);font-size:13.5px;font-weight:500}
-#lm .tabs{display:flex;gap:18px;padding:0 20px;border-bottom:1px solid var(--ln);margin-top:12px;flex:none}
+#lm .tabs{display:flex;gap:18px;padding:0 20px;border-bottom:1px solid var(--ln);margin-top:12px;position:sticky;top:0;z-index:4;background:var(--bg)}
 #lm .tab{padding:8px 0;color:var(--dm);border-bottom:1.5px solid transparent;margin-bottom:-1px}
 #lm .tab.on{color:var(--tx);border-bottom-color:var(--tx)}
 #lm .tab:hover{color:var(--tx)}
-#lm .dc{flex:1;overflow:auto;padding:16px 20px 28px;min-height:0}
+#lm .dc{padding:16px 20px 28px}
 #lm .subt{display:flex;gap:6px;margin-bottom:12px}
 #lm .md{max-width:640px;line-height:1.6}
 #lm .md .h{font-size:15px;font-weight:600;margin:0 0 8px}
@@ -151,7 +152,7 @@ font-family:var(--sans);font-size:13px;line-height:1.4;color:var(--tx);backgroun
 #lm .ing.run{background:var(--pn);color:var(--dm);cursor:default}
 #lm .ing.hl{outline:0;box-shadow:inset 0 0 0 1px var(--tx)}
 #lm .sbase{border-top:2px solid var(--ln2);padding:6px 4px 0;color:var(--ft);font-family:var(--mono);font-size:11px;display:flex;justify-content:space-between}
-#lm .tl{flex:none;max-height:46%;overflow:auto;padding:10px 20px 14px;border-bottom:1px solid var(--ln)}
+#lm .tl{flex:none;padding:10px 20px 14px;border-bottom:1px solid var(--ln)}
 #lm .tlr{display:grid;grid-template-columns:190px 1fr 74px;align-items:center;gap:12px;height:23px;cursor:pointer;border-radius:4px;padding:0 6px}
 #lm .tlr:hover{background:var(--pn)}
 #lm .tlr.sel{background:var(--rs)}
@@ -358,8 +359,8 @@ font-family:var(--sans);font-size:13px;line-height:1.4;color:var(--tx);backgroun
    a phone has no room for (pipeline, rerun of, started). */
 @media (max-width:640px){
   #lm{height:auto;min-height:100vh;overflow:visible}
-  #lm .body,#lm main,#lm .rv,#lm .dt,#lm .dc,#lm .rr2,#lm .rrl,#lm .rrr,#lm .val,#lm .vl,#lm .vr{display:block;overflow:visible;min-height:0;flex:none}
-  #lm .tl{max-height:none;overflow:visible;padding:10px 12px 14px}
+  #lm .body,#lm main,#lm .rr2,#lm .rrl,#lm .rrr,#lm .val,#lm .vl,#lm .vr{display:block;overflow:visible;min-height:0;flex:none}
+  #lm .tl{padding:10px 12px 14px}
   #lm .top{gap:8px;padding:0 8px;position:sticky;top:0;z-index:6}
   #lm .logo{padding:0;gap:0;font-size:0}
   #lm .nv{padding:6px 7px;white-space:nowrap}
@@ -380,7 +381,7 @@ font-family:var(--sans);font-size:13px;line-height:1.4;color:var(--tx);backgroun
   #lm .xc .xt{flex-basis:100%;order:1}
   #lm .tlr,#lm .tlax{grid-template-columns:104px 1fr 52px;gap:8px}
   #lm .dh{padding:12px 14px 0}
-  #lm .tabs{padding:0 14px;gap:14px}
+  #lm .tabs{padding:0 14px;gap:14px;top:46px}
   #lm .dc{padding:14px 14px 24px}
   #lm .kv{grid-template-columns:96px 1fr}
   #lm .kv>span{min-width:0;overflow-wrap:anywhere}
