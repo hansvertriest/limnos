@@ -124,6 +124,8 @@ class FakeRundowns implements ConversationRundowns {
   public clear(): void {
     this.clears += 1;
     this.rundowns.clear();
+    // Like RundownFeed: clearing is a change its followers see.
+    this.version.value += 1;
   }
 
   public set(entryId: string, text: string, state: RundownProgress['state']): void {
@@ -361,6 +363,18 @@ describe('voice-store rundowns', () => {
     expect(world.rundowns.clears).toBe(clears + 2);
     world.voice.release();
     world.rundowns.set('e2', 'Too late.', 'done');
+    expect(world.playback.said).toEqual([]);
+  });
+
+  it('ending the session drops the rundowns on their way without asking them again', async () => {
+    const world = setup(RUNDOWN);
+    await on(world);
+    world.buddy.state.value = buddyState({ entries: [long()], status: 'idle' });
+    expect(world.rundowns.requests).toEqual(['e1']);
+    world.voice.stop();
+    expect(world.voice.state.value.session).toBe('off');
+    expect(world.rundowns.requests).toEqual(['e1']);
+    world.rundowns.set('e1', 'Too late.', 'done');
     expect(world.playback.said).toEqual([]);
   });
 

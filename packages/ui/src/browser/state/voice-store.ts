@@ -178,9 +178,11 @@ export class VoiceStore {
     this.deps.playback.stop();
     this.heldBack = [];
     this.afterRundown = [];
-    this.deps.rundowns?.clear();
+    this.narration.hush(this.deps.buddy.state.peek()?.view?.entries ?? []);
     this.subject = undefined;
     this.dispatch({ type: 'stopped' });
+    // Last: clearing ticks the feed, and a session still on would ask the dropped rundowns again.
+    this.deps.rundowns?.clear();
   }
 
   /** Push to talk: the talk control went down. Stops the reading, starts the session if needed, records. */

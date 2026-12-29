@@ -1,7 +1,7 @@
 /**
  * @mechanic reply-narration
  * @responsibility Decide what of the Review Buddy's conversation still has to be said aloud, so each reply is said once, as its spoken rundown or literally when it is already short and plain, and recognise a spoken answer to a fix card.
- * @hides How far each buddy reply has been said; which replies are said literally (at most two short sentences with no list, table, heading, quote or code: no rundown is asked) and which as a rundown (asked from rundown-feed once the reply is final, that is closed by a tool call or the end of the turn, with the user's message and what was said before in the turn); sentence splitting of the literal text and of the rundown as it streams (only complete sentences go out); falling back to the literal sentences when a rundown failed before any of it was said; holding back later utterances while an earlier reply's rundown is still coming, so the conversation order holds; without a feed (no rundown offered) reading a reply literally sentence by sentence while it streams; turning markdown into speakable text; announcing a fix card once ("Proposed a fix: …. Log it, or no change?") and the review's closing summary; skipping what was there before voice started; and the phrases that count as "log it" and "no change".
+ * @hides How far each buddy reply has been said; which replies are said literally (at most two short sentences with no list, table, heading, quote or code, or one sentence whose only markup is code spans: no rundown is asked) and which as a rundown (asked from rundown-feed once the reply is final, that is closed by a tool call (the status leaves `streaming`) or the end of the turn, with the user's message and what was said before in the turn); sentence splitting of the literal text and of the rundown as it streams (only complete sentences go out); falling back to the literal sentences when a rundown failed (before any of it was said: all of them; part way: from about as far as it got, one written sentence per spoken one, none said twice); holding back later utterances while an earlier reply's rundown is still coming, so the conversation order holds; without a feed (no rundown offered) reading a reply literally sentence by sentence while it streams; turning markdown into speakable text; announcing a fix card once ("Proposed a fix: …. Log it, or no change?") and the review's closing summary; skipping what was there before voice started; and the phrases that count as "log it" and "no change".
  * @interface `skip(entries)` marks what is there as said; `next(entries, status, feed?)` returns the new utterances (entry id + text) in conversation order and asks the feed for the rundowns it needs; `waiting(entries)` → whether a reply is waiting for its rundown; `hush(entries)` drops the rest of what is there; `speakable(md)`, `segments(text, final)`, `plainReply(md)`, `voiceDecision(text)` and `pendingProposal(entries)`.
  * @dependsOn ui-api-contract, rundown-feed
  * @rejected Narrating raw SSE frames: the buddy store already folds them into entries, and offsets into an entry's text survive a reconnect's snapshot. Rejected too: Reading a reply sentence by sentence while it streams when a rundown is offered: it reads lists, paths and code aloud and can't give the gist; the rundown waits for the reply (or the part a tool call closed) and costs about a second before the first sentence.
@@ -120,14 +120,23 @@ export function announcement(entry: BuddyEntry & { kind: 'proposal' }): string {
   return `Proposed a fix: ${problem}. Log it, or no change?`;
 }
 
-/** Markdown that is no plain prose: a list, table, heading, quote, code block or code span. */
-const NOT_PLAIN = /^\s*(?:```|~~~|[-*+]\s|\d+[.)]\s|\||#{1,6}\s|>)|`/m;
+/** Markdown that is no plain prose: a list, table, heading, quote or code block. */
+const NOT_PLAIN = /^\s*(?:```|~~~|[-*+]\s|\d+[.)]\s|\||#{1,6}\s|>)/m;
+const CODE_SPAN = /`/;
 /** Longer than this is no short reply, however few its sentences. */
 const PLAIN_CHARS = 280;
 
-/** A reply short and plain enough to say as it is: at most two sentences, nothing a rundown would put in words. */
+/**
+ * A reply short and plain enough to say as it is: at most two sentences, nothing a rundown would put
+ * in words. One sentence may name code ("I'll look at `orders.ts`." before a tool call): its code is
+ * said as its words, which costs less than a model call per tool call.
+ */
 export function plainReply(markdown: string): boolean {
-  return markdown.trim().length <= PLAIN_CHARS && !NOT_PLAIN.test(markdown) && segments(markdown, true).filter(segment => segment.speech !== '').length <= 2;
+  if (markdown.trim().length > PLAIN_CHARS || NOT_PLAIN.test(markdown)) {
+    return false;
+  }
+  const sentences = segments(markdown, true).filter(segment => segment.speech !== '').length;
+  return sentences <= (CODE_SPAN.test(markdown) ? 1 : 2);
 }
 
 /** Narration of one review subject's conversation (a PR's or a step's): what each entry has had said. */
@@ -163,13 +172,14 @@ export class ReplyNarration {
   }
 
   /**
-   * What is new to say, in conversation order. A reply is final once a later entry exists or the turn
-   * is over. With a `feed` (rundowns offered) a reply that isn't short and plain is said as its rundown
+   * What is new to say, in conversation order. A reply is final once a later entry exists or the buddy
+   * no longer streams it (a tool call closed it, or the turn is over). With a `feed` (rundowns offered) a reply that isn't short and plain is said as its rundown
    * once final, and what follows waits for it; without one, replies are read literally as they stream.
    */
   public next(entries: readonly BuddyEntry[], status: BuddyStatus, feed?: RundownSource): Utterance[] {
     const out: Utterance[] = [];
-    const turnRuns = status === 'thinking' || status === 'streaming';
+    // The server closes a reply's draft before it says `thinking` (a tool call): only `streaming` still grows the last reply.
+    const grows = status === 'streaming';
     const say = (entryId: string, texts: readonly string[]): void => {
       if (texts.length > 0) {
         out.push(...texts.map(text => ({ entryId, text })));
@@ -183,7 +193,7 @@ export class ReplyNarration {
           if (from === Number.POSITIVE_INFINITY) {
             continue;
           }
-          const final = index < entries.length - 1 || !turnRuns;
+          const final = index < entries.length - 1 || !grows;
           if (feed === undefined || (final && plainReply(entry.text))) {
             const fresh = segments(entry.text, final).filter(segment => segment.end > from);
             say(entry.id, speeches(fresh));
@@ -203,10 +213,11 @@ export class ReplyNarration {
           }
           const saidOfRundown = this.rundownSaid.get(entry.id) ?? 0;
           if (progress.state === 'failed') {
-            // Nothing of it said yet: the reply as written. Some said: the rest is dropped, never repeated.
-            if (saidOfRundown === 0) {
-              say(entry.id, speeches(segments(entry.text, true).filter(segment => segment.end > from)));
-            }
+            // Nothing of it said yet: the reply as written. Some said: the reply as written from about as far
+            // as the rundown got (one written sentence per spoken one), leaving out what was already said.
+            const literal = speeches(segments(entry.text, true).filter(segment => segment.end > from));
+            const saidAloud = new Set(this.spoken.get(entry.id) ?? []);
+            say(entry.id, literal.slice(saidAloud.size).filter(text => !saidAloud.has(text)));
             this.said.set(entry.id, Number.POSITIVE_INFINITY);
             this.pending.delete(entry.id);
             continue;
