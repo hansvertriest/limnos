@@ -222,4 +222,28 @@ describe('run-view-store reducer', () => {
     const gone = reducer.initial(view([node('a', 0, { status: 'succeeded' })]), 0, { node: 'nope' });
     expect(gone.selected).toBe('a');
   });
+
+  it('adds a step warning to its node and the run\'s stepWarnings once per sequence number, apart from engine warnings', () => {
+    seq = 0;
+    const start = reducer.initial(view([node('a', 0, { status: 'running' }), node('b', 1)]), 0);
+    const warning = ev({ type: 'Warning', message: 'two open questions', path: 'a', source: 'step' });
+    const warned = fold(start, warning, warning, ev({ type: 'Warning', message: 'scope changed', path: 'b', changed: ['inputs'] }));
+    expect(warned.nodes.find(n => n.path === 'a')?.warnings).toEqual(['two open questions']);
+    expect(warned.nodes.find(n => n.path === 'b')?.warnings).toBeUndefined();
+    expect(warned.run.stepWarnings).toEqual([{ path: 'a', message: 'two open questions' }]);
+    expect(warned.warnings).toEqual([{ message: 'scope changed', path: 'b', changed: ['inputs'] }]);
+    const again = fold(warned, ev({ type: 'Warning', message: 'no tests', path: 'a', source: 'step' }));
+    expect(again.nodes[0]?.warnings).toEqual(['two open questions', 'no tests']);
+    expect(again.run.stepWarnings).toHaveLength(2);
+  });
+
+  it('takes a snapshot\'s step warnings as they are and ignores the events it already holds', () => {
+    seq = 0;
+    const snapshot = view([node('a', 0, { status: 'succeeded', warnings: ['w1'] })], { run: run({ stepWarnings: [{ path: 'a', message: 'w1' }] }) });
+    const start = reducer.initial(snapshot, 3);
+    const held = fold(start, ev({ type: 'Warning', message: 'w1', path: 'a', source: 'step' }));
+    expect(held.nodes[0]?.warnings).toEqual(['w1']);
+    expect(held.run.stepWarnings).toHaveLength(1);
+  });
 });
+

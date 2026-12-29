@@ -169,6 +169,9 @@ export class RunViewReducer {
       case 'Message':
         return this.appendLive(next, event.path, { seq: event.seq, entry: { type: 'message', role: event.role, text: event.text } }, event.time, true);
       case 'Warning':
+        if (event.source === 'step' && event.path !== undefined) {
+          return this.stepWarning(next, event.path, event.message, event.time);
+        }
         return {
           ...next,
           warnings: [...next.warnings.filter(w => w.message !== event.message), {
@@ -178,6 +181,16 @@ export class RunViewReducer {
           }],
         };
     }
+  }
+
+  /**
+   * A step's own warning (r21: told apart by `source`, never by its text): appended to its node and
+   * to the run's `stepWarnings`, never to the engine's warnings. `reduce` applies each sequence
+   * number once, and a snapshot already holds the warnings published before it.
+   */
+  private stepWarning(state: RunViewState, path: string, message: string, time: string): RunViewState {
+    const warned = this.updateNode(state, path, undefined, node => ({ ...node, warnings: [...node.warnings ?? [], message] }), time);
+    return { ...warned, run: { ...warned.run, stepWarnings: [...warned.run.stepWarnings ?? [], { path, message }] } };
   }
 
   /**

@@ -1,6 +1,6 @@
 /**
  * @entity run-view-state
- * @holds The browser's state of one open run: the run record, its nodes by step-path in run order with live extras (message count, started at, last event at), refs per repo, owned flag, warnings, the pending pause request (plain, or its `after` target) as the snapshot gives it and `PauseRequested` / `PauseCancelled` change it, the last applied sequence number, the selected node and tab, and the follow flag.
+ * @holds The browser's state of one open run: the run record, its nodes by step-path in run order with live extras (message count, started at, last event at), refs per repo, owned flag, warnings (the engine's; a step's own warnings live on its node and in `run.stepWarnings`), the pending pause request (plain, or its `after` target) as the snapshot gives it and `PauseRequested` / `PauseCancelled` change it, the last applied sequence number, the selected node and tab, and the follow flag.
  * @invariant Changed only by run-view-store's reducer.
  * @invariant A snapshot always replaces node state; events older than the last applied sequence number are ignored.
  * @dependsOn ui-api-contract
