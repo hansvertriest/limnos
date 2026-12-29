@@ -160,7 +160,7 @@ export class StepOutputReview {
     });
   }
 
-  /** Per listed step (storage path): its outputs viewed at their current hash, of those that exist. */
+  /** Per listed step (storage path): its outputs viewed at their current hash, of those that exist and are within the shown limit. */
   public async viewedCounts(runId: string): Promise<Map<string, { viewed: number; present: number }>> {
     const counts = new Map<string, { viewed: number; present: number }>();
     const list = await this.outputs.list(runId);
@@ -168,7 +168,7 @@ export class StepOutputReview {
       return counts;
     }
     for (const node of nodesOf(await this.annotate(list))) {
-      const present = node.outputs.filter(o => o.exists);
+      const present = node.outputs.filter(o => o.exists && o.tooLarge === undefined);
       counts.set(node.path, { viewed: present.filter(o => o.viewed).length, present: present.length });
     }
     return counts;

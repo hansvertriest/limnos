@@ -61,7 +61,7 @@ export function withStepReview(list: StepReviewList, review: OutputReview): Step
   const entries = list.entries.map(entry => entry.type === 'node'
     ? apply(entry)
     : { ...entry, slices: entry.slices.map(slice => ({ ...slice, nodes: slice.nodes.map(apply) })) });
-  const outputs = stepNodes({ ...list, entries }).flatMap(node => node.outputs).filter(output => output.exists);
+  const outputs = stepNodes({ ...list, entries }).flatMap(node => node.outputs).filter(output => output.exists && output.tooLarge === undefined);
   return { ...list, entries, progress: { viewed: outputs.filter(output => output.viewed).length, present: outputs.length } };
 }
 

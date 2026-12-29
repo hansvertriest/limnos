@@ -116,6 +116,10 @@ describe('StepReview', () => {
     expect(plan?.type === 'node' && plan.outputs[1]?.tooLarge).toBeUndefined();
     expect(await big.output('r', 'plan', 'plan')).toEqual({ type: 'md', tooLarge: { bytes: 20, limit: 10 } });
     expect(await big.hashOf('r', 'plan', 'plan')).toBeUndefined();
+    // It can't be viewed, so the outputs progress doesn't count it.
+    const listed = (await big.list('r'))?.entries.flatMap(entry => entry.type === 'node' ? entry.outputs : entry.slices.flatMap(slice => slice.nodes.flatMap(node => node.outputs))) ?? [];
+    expect(listed.some(output => output.tooLarge !== undefined)).toBe(true);
+    expect((await big.list('r'))?.progress.present).toBe(listed.filter(output => output.exists && output.tooLarge === undefined).length);
   });
 
   it('answers undefined for an unknown run', async () => {

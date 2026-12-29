@@ -327,14 +327,14 @@ function StepsGroup({ state, view }: { readonly state: ReviewState; readonly vie
             return (
               <a
                 key={`o:${row.path}:${row.output}`}
-                class={`oi${row.nested ? ' d2' : ''}${on ? ' on' : ''}${row.viewed ? ' vw' : ''}${row.exists ? '' : row.ran ? ' gone' : ' nr'}`}
+                class={`oi${row.nested ? ' d2' : ''}${on ? ' on' : ''}${row.viewed ? ' vw' : ''}${row.tooLarge ? ' big' : ''}${row.exists ? '' : row.ran ? ' gone' : ' nr'}`}
                 href={router.href(to(state.runId, target, view))}
                 aria-current={on ? 'page' : undefined}
-                title={row.exists ? stepOutputName(row.path, row.output) : `${stepOutputName(row.path, row.output)}: ${row.ran ? 'not written' : "the step didn't run"}`}
+                title={row.tooLarge ? `${stepOutputName(row.path, row.output)}: too large to show (${row.size ?? ''}), opens with Open raw` : row.exists ? stepOutputName(row.path, row.output) : `${stepOutputName(row.path, row.output)}: ${row.ran ? 'not written' : "the step didn't run"}`}
               >
                 <span class={`ty ${row.badgeClass}`}>{row.badge}</span>
                 <span class="n">{row.name}</span>
-                <span class="mk">{row.viewed && <span class="vd" title="viewed">✓</span>}</span>
+                <span class="mk">{row.tooLarge ? <span class="tl" title="too large to show">{row.size}</span> : row.viewed && <span class="vd" title="viewed">✓</span>}</span>
               </a>
             );
           }

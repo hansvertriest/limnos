@@ -87,6 +87,12 @@ describe('review-presentation', () => {
     expect(rows.map(row => row.type === 'output' && [row.path, row.exists, row.ran])).toEqual([['report', false, false], ['check', false, true]]);
   });
 
+  it('shows the size of an output too large to show instead of a viewed tick', () => {
+    const big = stepOutput('dump.md', { size: 1_300_000, tooLarge: { bytes: 1_300_000, limit: 1024 * 1024 } });
+    const rows = stepGroups(stepList({ entries: [stepNode('scope', { outputs: [stepOutput('scope.md'), big] })] })).filter(row => row.type === 'output');
+    expect(rows.map(row => row.type === 'output' && [row.output, row.tooLarge, row.size])).toEqual([['scope.md', false, undefined], ['dump.md', true, '1.2 MB']]);
+  });
+
   it('counts the outputs viewed of those present, apart from the reviewed badge', () => {
     expect(outputsProgress(stepList())).toBe('outputs 1/4 viewed');
   });

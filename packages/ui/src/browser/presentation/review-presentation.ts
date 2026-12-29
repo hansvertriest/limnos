@@ -1,11 +1,12 @@
 /**
  * @mechanic review-presentation
  * @responsibility Decide how a run's review is shown: the picker's groups, names and states for PRs and step outputs, the checks wording, the summary strip and the outputs progress.
- * @hides How a PR is named in the picker (`PR 2 of 3 · title`), how a step output is named (`build › 02 auth-api › implement › summary`) with its type, viewed tick and fix count, the Steps group above the PRs (and the `Steps` optgroup of the phone's select), which checks state a PR shows and its words, summing the strip over the PRs with changes, and the outputs progress (`outputs 3/9 viewed`), kept apart from the reviewed badge.
+ * @hides How a PR is named in the picker (`PR 2 of 3 · title`), how a step output is named (`build › 02 auth-api › implement › summary`) with its type, viewed tick (or its size when it is too large to show) and fix count, the Steps group above the PRs (and the `Steps` optgroup of the phone's select), which checks state a PR shows and its words, summing the strip over the PRs with changes, and the outputs progress (`outputs 3/9 viewed`), kept apart from the reviewed badge.
  * @interface Pure functions over ui-api-contract review shapes: prName, prState, checksView, reviewSummary, summaryParts, reviewButtonLabel, prCounts, noChangesReason, plural, stepOutputName, stepGroups, outputsProgress.
- * @dependsOn ui-api-contract
+ * @dependsOn ui-api-contract, output-presentation
  * @rejected Deciding this inside the review components: the summary strip and the review screen word the same counts, and only pure functions are tested without a browser.
  */
+import { formatSize } from './output-presentation';
 import type { PrSummary, ReviewChecks, RunReview, StepOutputEntry, StepOutputType, StepReviewList, StepReviewNode } from '../../contract/ui-api-contract';
 
 /** `1 fix`, `2 fixes`, `0 files`: a count with its noun in the right number (`many` defaults to `one` + s). */
@@ -194,6 +195,10 @@ export interface StepOutputRow {
   readonly badgeClass: string;
   readonly viewed: boolean;
   readonly exists: boolean;
+  /** Over the shown limit: it opens as a note with Open raw, and can't be viewed, so it shows its size instead of a tick. */
+  readonly tooLarge: boolean;
+  /** Its size (`1.2 MB`) when it is too large to show. */
+  readonly size?: string;
   /** The step didn't run (yet): the row is greyed, not struck through as a missing output. */
   readonly ran: boolean;
   /** Under a stack's slice. */
@@ -221,6 +226,8 @@ function outputRow(node: StepReviewNode, output: StepOutputEntry, nested: boolea
     badgeClass: output.type === 'md' || output.type === 'summary' ? 'md' : output.type === 'slices' ? 'sl' : '',
     viewed: output.viewed,
     exists: output.exists,
+    tooLarge: output.tooLarge !== undefined,
+    ...output.tooLarge !== undefined ? { size: formatSize(output.tooLarge.bytes) } : {},
     ran: node.status !== 'pending' && node.status !== 'running' && node.status !== 'skipped',
     nested,
   };

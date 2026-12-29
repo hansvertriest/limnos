@@ -719,14 +719,14 @@ export interface StepReviewStack {
 
 /**
  * @entity step-review-list
- * @holds The wire shape of a run's Steps group: per listed node in run order (stack sub-steps under their stack and slice) its step-path, user label, kind and status, and per output (declared ones, plus `summary` for an agent node) its name, type, whether it exists, its hash and size, viewed, the line comment count and the step's fix count; plus the run's outputs progress (viewed of present).
+ * @holds The wire shape of a run's Steps group: per listed node in run order (stack sub-steps under their stack and slice) its step-path, user label, kind and status, and per output (declared ones, plus `summary` for an agent node) its name, type, whether it exists, its hash and size, viewed, the line comment count and the step's fix count; plus the run's outputs progress (viewed of present: the outputs that exist and are within the shown limit).
  * @invariant A command node is listed only when it declares outputs; an agent node always (its summary).
  * @dependsOn ui-api-contract, step-path, output-spec, step-run
  */
 export interface StepReviewList {
   readonly runId: string;
   readonly entries: readonly (StepReviewNode | StepReviewStack)[];
-  /** Outputs marked viewed at their current hash, of the outputs that exist. Never part of the reviewed badge. */
+  /** Outputs marked viewed at their current hash, of the outputs that exist and are within the shown limit (only those can be viewed). Never part of the reviewed badge. */
   readonly progress: { readonly viewed: number; readonly present: number };
 }
 

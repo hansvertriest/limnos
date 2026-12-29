@@ -407,8 +407,9 @@ function readersOf(target: Located, name: string, readers: readonly OutputReader
   return found;
 }
 
+/** The outputs that can be viewed: they exist and are within the shown limit. */
 function presentOf(entry: StepReviewNode): number {
-  return entry.outputs.filter(output => output.exists).length;
+  return entry.outputs.filter(output => output.exists && output.tooLarge === undefined).length;
 }
 
 /** The cache key of an output's hash: a node that runs again or finishes anew gets a new key. */
