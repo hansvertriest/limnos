@@ -211,7 +211,7 @@ export class PipelineRunner {
         costUsd: 0,
         tokens: { input: 0, output: 0 },
         extraContext,
-        warnings: [],
+        warnings: [...rerun?.plan.warnings ?? []],
         ...this.owner !== undefined ? { owner: { pid: this.owner.pid, host: this.owner.host } } : {},
       };
       await this.store.writeRun(run);
@@ -232,14 +232,19 @@ export class PipelineRunner {
     const beginning: Beginning = {
       ranMs: 0,
       startedAt: Date.parse(run.startedAt),
-      announce: ws => this.events.publish({
-        runId,
-        type: 'RunStarted',
-        pipeline: pipeline.name,
-        repos: ws.bindings.map(b => b.name),
-        ...run.parent !== undefined ? { parent: run.parent, from: run.from, mode: run.mode ?? 'reforge' } : {},
-        extraContext: run.extraContext.length,
-      }),
+      announce: ws => {
+        this.events.publish({
+          runId,
+          type: 'RunStarted',
+          pipeline: pipeline.name,
+          repos: ws.bindings.map(b => b.name),
+          ...run.parent !== undefined ? { parent: run.parent, from: run.from, mode: run.mode ?? 'reforge' } : {},
+          extraContext: run.extraContext.length,
+        });
+        for (const message of options.rerun?.plan.warnings ?? []) {
+          this.events.publish({ runId, type: 'Warning', message });
+        }
+      },
       prepare: async ws => {
         await ws.prepare(options.rerun?.plan.restore);
       },

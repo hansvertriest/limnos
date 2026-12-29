@@ -1,16 +1,17 @@
 /**
  * @mechanic rerun-planner
  * @responsibility Decide what a rerun reuses and where it starts.
- * @hides A service. Hides loading the parent, choosing current files vs the parent's snapshot vs a folder laid out like one (`pipelineDir`), resolving `from` (step or step:slice) against both pipelines and the reused slice list, the structural checks (from exists in both, reused ids kept, parent reached the point, same repos), replaying the reused nodes' commits into the branch tips to restore, carrying the parent's input values with the overrides, the mode, the treatment of each node from the point (run in a reforge; in a patch, patch when the parent has a succeeded result for it, else fresh) with its previous result (outputs, its own commit range per repo derived from the recorded SHAs by walking the parent's branches, and fingerprint), keyed by slice id so a changed slice list still finds it, and binding the extra context (the parent's entries inherited, the new texts and files checked to exist inside the project; the new entries belong to the run being created; a patch must add at least one). Fingerprints are compared later, by step-runner, as each node is reused.
+ * @hides A service. Hides loading the parent, choosing current files vs the parent's snapshot vs a folder laid out like one (`pipelineDir`), resolving `from` (step or step:slice) against both pipelines and the reused slice list, the structural checks (from exists in both, reused ids kept, parent reached the point, same repos), replaying the reused nodes' commits into the branch tips to restore, carrying the parent's input values with the overrides, the mode, the treatment of each node from the point (run in a reforge; in a patch, patch when the parent has a succeeded result for it, else fresh) with its previous result (outputs, its own commit range per repo derived from the recorded SHAs by walking the parent's branches, and fingerprint), keyed by slice id so a changed slice list still finds it, and binding the extra context (the parent's entries inherited with their targets, the new texts and files checked to exist inside the project; each new target parsed from user form, resolved to its canonical form with the slice id, and checked: it must exist in the pipeline used and the known slice list, must not be a command node, and must contain or lie between `from` and `to` (via extra-context-targeting), else a validation error on that entry; inherited targets that match nothing become warnings; the new entries belong to the run being created; a patch must add at least one, targeted or not). Fingerprints are compared later, by step-runner, as each node is reused.
  * @interface plan(rerun request) → the plan (with mode, extra context, treatments, previous results and the checked pause target), the pipeline to use and the run's input values, or validation errors (a `pauseAfter` before the point, after `to` or unknown is one of them, checked through pause-target against the point, `to` and the reused slice list when it is reused); resumeTreatments(paused rerun, its nodes) → the treatments it resumes with.
- * @dependsOn engine-config, extra-context, run-store, pipeline-loader, pipeline-schema, pipeline, step-path-codec, rerun-plan, run-request, run, step-run, refs, slice, validation-error, repo-binding, step-definition, step-path, pause-target
+ * @dependsOn engine-config, extra-context, extra-context-targeting, run-store, pipeline-loader, pipeline-schema, pipeline, step-path-codec, rerun-plan, run-request, run, step-run, refs, slice, validation-error, repo-binding, step-definition, step-path, pause-target
  * @rejected Copying the parent run folder and deleting from the point on: it mutates history-shaped data by hand and can't compare fingerprints.
  */
 import { isAbsolute, resolve } from 'node:path';
 import type { FileSystem } from '../config/engine-config.js';
 import type { PipelineLoader } from '../loader/pipeline-loader.js';
 import type { DeepReadonly, Pipeline } from '../pipeline/pipeline.js';
-import type { BoundExtraContext } from '../run/extra-context.js';
+import { extraContextTargeting } from '../context/extra-context-targeting.js';
+import type { BoundExtraContext, ExtraContextTarget } from '../run/extra-context.js';
 import type { CommitRange, RepoRestore, RestorePoint, RestoredSlice } from '../run/refs.js';
 import type { RerunRequest } from '../run/run-request.js';
 import type { Run } from '../run/run.js';
@@ -45,6 +46,26 @@ export interface PlannedRerun {
 
 const REACHED = new Set(['succeeded', 'reused']);
 
+/** A new entry's target, still in user form: the index of its entry and its request path. */
+interface PendingTarget {
+  readonly entry: number;
+  readonly target: string;
+  readonly path: string;
+}
+
+interface BoundEntries {
+  readonly entries: readonly BoundExtraContext[];
+  readonly pending: readonly PendingTarget[];
+}
+
+interface TargetCheck {
+  readonly pipeline: Pipeline;
+  readonly parent: Run;
+  readonly nodes: readonly StepRun[];
+  readonly start: NodePath;
+  readonly to: string | undefined;
+}
+
 export class RerunPlanner {
   constructor(
     private readonly store: PlannerStore,
@@ -71,7 +92,7 @@ export class RerunPlanner {
     if (!extraContext.ok) {
       return extraContext;
     }
-    if (request.mode === 'patch' && !extraContext.value.some(entry => entry.addedBy === undefined)) {
+    if (request.mode === 'patch' && !extraContext.value.entries.some(entry => entry.addedBy === undefined)) {
       return fail('invalid-value', 'extraContext', 'a patch needs extra context: say what to change with a text or a file');
     }
     if (request.snapshot === true && request.pipeline !== undefined) {
@@ -145,6 +166,11 @@ export class RerunPlanner {
       return pauseAfter;
     }
 
+    const targeted = await this.target(extraContext.value, { pipeline, parent, nodes, start: start.value, to: request.to });
+    if (!targeted.ok) {
+      return targeted;
+    }
+
     const refs = await this.store.readRefs(parent.id);
     const inputs: Record<string, string> = {};
     const origins: Record<string, string> = {};
@@ -171,7 +197,8 @@ export class RerunPlanner {
       repos: Object.values(parent.repos).map(({ name, path, base, baseSha }) => ({ name, path, base, baseSha })),
       snapshot: request.snapshot === true,
       mode,
-      extraContext: extraContext.value,
+      extraContext: targeted.value.entries,
+      warnings: targeted.value.warnings,
       treatments: mode === 'patch' ? treatments(parent, nodes, new Set(reused.map(node => node.path)), appliesTo) : new NodeTreatments(mode),
       ...pauseAfter.value !== undefined ? { pauseAfter: pauseAfter.value } : {},
     };
@@ -200,20 +227,33 @@ export class RerunPlanner {
   }
 
   /**
-   * The parent's entries, inherited as they are (a file is copied from the parent's copy), then
-   * the request's texts and files. A new file is a relative path inside the project that exists.
+   * The parent's entries, inherited as they are (a file is copied from the parent's copy, targets
+   * kept), then the request's texts and files. A new file is a relative path inside the project
+   * that exists. New targets are only collected here, in user form; `target` checks them once the
+   * pipeline and the point are known.
    */
-  private async bindExtraContext(request: RerunRequest, parent: Run): Promise<Checked<BoundExtraContext[]>> {
-    const inherited = parent.extraContext.map((entry): BoundExtraContext => entry.kind === 'text'
-      ? { kind: 'text', addedBy: entry.addedBy, note: entry.note }
-      : { kind: 'file', addedBy: entry.addedBy, source: entry.source, from: entry.path });
+  private async bindExtraContext(request: RerunRequest, parent: Run): Promise<Checked<BoundEntries>> {
+    const inherited = parent.extraContext.map((entry): BoundExtraContext => {
+      const target = entry.target !== undefined ? { target: entry.target } : {};
+      return entry.kind === 'text'
+        ? { kind: 'text', addedBy: entry.addedBy, note: entry.note, ...target }
+        : { kind: 'file', addedBy: entry.addedBy, source: entry.source, from: entry.path, ...target };
+    });
     const errors: ValidationError[] = [];
-    const added: BoundExtraContext[] = [];
-    for (const [k, note] of (request.extraContext?.texts ?? []).entries()) {
+    const entries: BoundExtraContext[] = [...inherited];
+    const pending: PendingTarget[] = [];
+    const want = (target: string | undefined, path: string): void => {
+      if (target !== undefined) {
+        pending.push({ entry: entries.length - 1, target, path: `${path}.target` });
+      }
+    };
+    for (const [k, given] of (request.extraContext?.texts ?? []).entries()) {
+      const note = typeof given === 'string' ? given : given.text;
       if (note.trim() === '') {
         errors.push(error('invalid-value', `extraContext.texts[${k}]`, 'an extra context text is empty'));
       } else {
-        added.push({ kind: 'text', note });
+        entries.push({ kind: 'text', note });
+        want(typeof given === 'string' ? undefined : given.target, `extraContext.texts[${k}]`);
       }
     }
     for (const [k, given] of (request.extraContext?.files ?? []).entries()) {
@@ -228,9 +268,81 @@ export class RerunPlanner {
         errors.push(error('file-not-found', path, `file \`${file}\` does not exist (paths resolve against the project root)`));
         continue;
       }
-      added.push({ kind: 'file', source: typeof given === 'string' ? source : given.source, from: source });
+      entries.push({ kind: 'file', source: typeof given === 'string' ? source : given.source ?? source, from: source });
+      want(typeof given === 'string' ? undefined : given.target, path);
     }
-    return errors.length > 0 ? { ok: false, errors } : { ok: true, value: [...inherited, ...added] };
+    return errors.length > 0 ? { ok: false, errors } : { ok: true, value: { entries, pending } };
+  }
+
+  /**
+   * Resolves each new target to its canonical form (slice by id) and checks it: it names a node,
+   * slice or stack step of the pipeline used and the parent's slice lists, not a command node,
+   * and it runs again in this rerun (contains or lies between \`from\` and \`to\`). Inherited
+   * targets are not checked; one that matches nothing becomes a warning (it is left out).
+   */
+  private async target(bound: BoundEntries, at: TargetCheck): Promise<Checked<{ entries: BoundExtraContext[]; warnings: string[] }>> {
+    const { pipeline, parent, nodes, start, to } = at;
+    const slices = new Map<string, readonly Slice[]>();
+    for (const step of pipeline.steps) {
+      if (step.kind === 'stack') {
+        const list = await this.sliceList(step, parent, nodes);
+        if (list.ok) {
+          slices.set(step.id, list.value);
+        }
+      }
+    }
+    const order = extraContextTargeting.order(pipeline, slices);
+    const entries = [...bound.entries];
+    const errors: ValidationError[] = [];
+    const point = extraContextTargeting.address(start);
+    for (const { entry, target: text, path } of bound.pending) {
+      const parsed = stepPathCodec.parse(text);
+      if (!parsed.ok) {
+        errors.push(...parsed.errors.map(e => ({ ...e, path })));
+        continue;
+      }
+      const list = slices.get(parsed.value.step);
+      const selector = parsed.value.slice;
+      let slice: string | undefined;
+      if (selector !== undefined && 'index' in selector) {
+        slice = list?.[selector.index - 1]?.id;
+        if (slice === undefined) {
+          errors.push(error('unknown-slice', path, `\`${text}\`: ${list === undefined ? `no slice list for \`${parsed.value.step}\` in run ${parent.id}` : `no slice ${selector.index} in a list of ${list.length}`}`));
+          continue;
+        }
+      } else {
+        slice = selector?.id;
+      }
+      const target: ExtraContextTarget = { step: parsed.value.step, ...slice !== undefined ? { slice } : {}, ...parsed.value.subStep !== undefined ? { subStep: parsed.value.subStep } : {} };
+      const kind = order.kindOf(target);
+      if (kind === undefined) {
+        errors.push(error('unknown-step', path, `\`${text}\` is no step, slice or sub-step of ${pipeline.name}${list !== undefined ? ` with the slices of run ${parent.id}` : ''}`));
+        continue;
+      }
+      if (kind === 'command') {
+        errors.push(error('invalid-value', path, `\`${text}\` is a command step: extra context only reaches agent steps`));
+        continue;
+      }
+      if (extraContextTargeting.place(target, point, order) === 'before') {
+        errors.push(error('invalid-value', path, `\`${text}\` comes before the rerun point \`${stepPathCodec.format(start, 'user')}\`, so it is reused and won't run again; rerun from it or earlier`));
+        continue;
+      }
+      if (to !== undefined && extraContextTargeting.place(target, { step: to }, order) === 'after') {
+        errors.push(error('invalid-value', path, `\`${text}\` comes after \`to\` (\`${to}\`), so it won't run in this rerun`));
+        continue;
+      }
+      const old = entries[entry];
+      if (old !== undefined) {
+        entries[entry] = { ...old, target };
+      }
+    }
+    if (errors.length > 0) {
+      return { ok: false, errors };
+    }
+    const warnings = entries
+      .filter(entry => entry.addedBy !== undefined && entry.target !== undefined && !order.exists(entry.target))
+      .map(entry => unmatchedWarning(entry, pipeline.name));
+    return { ok: true, value: { entries, warnings } };
   }
 
   /** The new pipeline's repos must be the parent's: same names (the paths come from the parent). */
@@ -456,6 +568,12 @@ function treatments(parent: Run, nodes: readonly StepRun[], reused: ReadonlySet<
     });
   }
   return new NodeTreatments('patch', previous, slices);
+}
+
+/** The warning for an inherited entry whose target matches nothing in this run. */
+export function unmatchedWarning(entry: Pick<BoundExtraContext, 'addedBy' | 'target'>, pipeline: string): string {
+  const target = entry.target !== undefined ? extraContextTargeting.format(entry.target) : '';
+  return `extra context from rerun ${entry.addedBy ?? '?'} for \`${target}\` matches nothing in ${pipeline}; it is left out`;
 }
 
 function error(code: ValidationErrorCode, path: string, message: string): ValidationError {

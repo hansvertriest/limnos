@@ -349,4 +349,66 @@ describe('RerunPlanner: mode and extra context', () => {
       'file-not-found extraContext.files[2]: file `missing.md` does not exist (paths resolve against the project root)',
     ]);
   });
+
+  it('resolves new targets to canonical form, slice by id, and keeps inherited targets', async () => {
+    await parentRun();
+    const parent = await store.readRun(PARENT);
+    if (parent === undefined) {
+      throw new Error('no parent');
+    }
+    await store.writeRun({ ...parent, extraContext: [{ kind: 'text', addedBy: PARENT, note: 'old', path: '/p/note-1.md', target: { step: 'build', slice: 'model' } }] });
+    await writeFile(join(project, 'notes.md'), 'n');
+    const result = await plan({
+      mode: 'patch',
+      from: { step: 'build', slice: { index: 2 } },
+      extraContext: { texts: [{ text: 'api fix', target: 'build:02' }, { text: 'all', target: 'build' }, 'plain'], files: [{ path: 'notes.md', target: 'build:ui' }] },
+    });
+    if (!result.ok) {
+      throw new Error(JSON.stringify(result.errors));
+    }
+    expect(result.value.plan.extraContext.map(entry => entry.target)).toEqual([
+      { step: 'build', slice: 'model' }, { step: 'build', slice: 'api' }, { step: 'build' }, undefined, { step: 'build', slice: 'ui' },
+    ]);
+    expect(result.value.plan.warnings).toEqual([]);
+  });
+
+  it('rejects a new target before `from`, after `to`, on a command node, or matching nothing', async () => {
+    await parentRun();
+    expect(await codes({
+      from: { step: 'build', slice: { index: 2 } },
+      to: 'build',
+      extraContext: { texts: [
+        { text: 'a', target: 'build:01' },
+        { text: 'b', target: 'build:model' },
+        { text: 'c', target: 'report' },
+        { text: 'd', target: 'build:api/implement' },
+        { text: 'e', target: 'build:nope' },
+        { text: 'f', target: 'build:09' },
+        { text: 'g', target: 'not a path' },
+        { text: 'h', target: 'build:api' },
+      ] },
+    })).toEqual([
+      'invalid-value extraContext.texts[0].target: `build:01` comes before the rerun point `build:02`, so it is reused and won\'t run again; rerun from it or earlier',
+      'invalid-value extraContext.texts[1].target: `build:model` comes before the rerun point `build:02`, so it is reused and won\'t run again; rerun from it or earlier',
+      'invalid-value extraContext.texts[2].target: `report` is a command step: extra context only reaches agent steps',
+      'invalid-value extraContext.texts[3].target: `build:api/implement` is a command step: extra context only reaches agent steps',
+      `unknown-step extraContext.texts[4].target: \`build:nope\` is no step, slice or sub-step of stack-demo with the slices of run ${PARENT}`,
+      'unknown-slice extraContext.texts[5].target: `build:09`: no slice 9 in a list of 3',
+      'invalid-step-path extraContext.texts[6].target: `not a path` is not a step-path: write `<step>` or `<step>:<slice>`, where the slice is an index (`03`) or an id (`auth-api`)',
+    ]);
+  });
+
+  it('never rejects an inherited target; one that matches nothing becomes a warning', async () => {
+    await parentRun();
+    const parent = await store.readRun(PARENT);
+    if (parent === undefined) {
+      throw new Error('no parent');
+    }
+    await store.writeRun({ ...parent, extraContext: [
+      { kind: 'text', addedBy: PARENT, note: 'gone', path: '/p/note-1.md', target: { step: 'build', slice: 'gone' } },
+      { kind: 'text', addedBy: PARENT, note: 'early', path: '/p/note-2.md', target: { step: 'slice' } },
+    ] });
+    const result = await plan({ from: { step: 'build', slice: { index: 2 } } });
+    expect(result.ok && result.value.plan.warnings).toEqual([`extra context from rerun ${PARENT} for \`build:gone\` matches nothing in stack-demo; it is left out`]);
+  });
 });

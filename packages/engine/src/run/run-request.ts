@@ -1,6 +1,6 @@
 /**
  * @entity run-request
- * @holds What a client asks for. New run: pipeline (or its path), input values, repo paths by name, optional `to` step, optional `pauseAfter` (user form `step[:slice]`). Rerun: parent run id, `from` (a step-path), `snapshot` flag, optional pipeline path or pipeline folder (laid out like a snapshot), input overrides for steps from the point on, optional `to`, optional `pauseAfter`, `mode` (reforge, the default, or patch), and new extra context (text and/or file paths).
+ * @holds What a client asks for. New run: pipeline (or its path), input values, repo paths by name, optional `to` step, optional `pauseAfter` (user form `step[:slice]`). Rerun: parent run id, `from` (a step-path), `snapshot` flag, optional pipeline path or pipeline folder (laid out like a snapshot), input overrides for steps from the point on, optional `to`, optional `pauseAfter`, `mode` (reforge, the default, or patch), and new extra context: `texts: [{ text, target? }]` and `files: [{ path, target? }]`, the target in user form (`build`, `build:01`, `build:auth-api/implement`).
  * @invariant A rerun carries no repo paths: it always uses the parent's repos.
  * @dependsOn pipeline, step-path
  */
@@ -55,22 +55,31 @@ export interface RerunRequest {
 }
 
 /**
- * The user's new extra context for a rerun.
+ * The user's new extra context for a rerun. Each text and file may name a target in user form:
+ * a top-level step (`build`, for a stack all its nodes), a slice (`build:01`, `build:auth-api`) or
+ * a sub-step of one (`build:auth-api/implement`). Without one it is for the whole run. A plain
+ * string text is run-wide.
  * @entity run-request
  */
 export interface ExtraContextRequest {
-  readonly texts?: readonly string[];
+  readonly texts?: readonly ExtraContextText[];
   /**
-   * Files, relative to the project root. A file given as `{ path, source }` records `source` as
-   * where it came from instead of its path: a client that stages an upload in a temp folder names
-   * it `upload:<original name>`, since the temp path means nothing once it is gone.
+   * Files, relative to the project root. A file given with a `source` records that as where it
+   * came from instead of its path: a client that stages an upload in a temp folder names it
+   * `upload:<original name>`, since the temp path means nothing once it is gone.
    */
   readonly files?: readonly ExtraContextFile[];
 }
 
 /**
- * One extra-context file of a rerun request: a project-relative path, or that path plus the source
- * to record for it.
+ * One extra-context text of a rerun request: the text (run-wide), or the text and its target.
  * @entity run-request
  */
-export type ExtraContextFile = string | { readonly path: string; readonly source: string };
+export type ExtraContextText = string | { readonly text: string; readonly target?: string };
+
+/**
+ * One extra-context file of a rerun request: a project-relative path (run-wide), or that path
+ * with the source to record for it and/or its target.
+ * @entity run-request
+ */
+export type ExtraContextFile = string | { readonly path: string; readonly source?: string; readonly target?: string };
