@@ -92,12 +92,12 @@ const workspace: Pick<RunWorkspace, 'openSlice' | 'commitStep' | 'sliceBranch' |
 
 async function scope(list: unknown = { slices }): Promise<ExecutionScope> {
   const file = await store.writeOutputFile(runId, 'slice', 'slices.json', JSON.stringify(list));
-  return { runId, workspace: '/ws', repos: {}, inputs: {}, outputs: { slice: { slices: file } }, outputDir: '' };
+  return { runId, workspace: '/ws', repos: {}, nodeRepos: [], inputs: {}, outputs: { slice: { slices: file } }, outputDir: '' };
 }
 
 function run(steps = fakeSteps(), list?: unknown, reused?: ReusedNodes) {
   return scope(list).then(s => new StackRunner(steps, store, bus).run({
-    stack, scope: s, workspace, pipeline: { defaults: { permissionMode: 'acceptEdits' }, steps: [] }, order: 2, ...reused !== undefined ? { reused } : {},
+    stack, scope: s, workspace, pipeline: { defaults: { permissionMode: 'acceptEdits' }, steps: [], inputs: {} }, order: 2, ...reused !== undefined ? { reused } : {},
   }));
 }
 
@@ -121,6 +121,8 @@ describe('StackRunner', () => {
     expect(commits.map(c => `${c.node} ${c.allowed?.join(',') ?? ''}`)).toEqual([
       'build/01-model/implement a', 'build/01-model/verify a', 'build/02-api/implement a,b', 'build/02-api/verify a,b', 'build/03-ui/implement b', 'build/03-ui/verify b',
     ]);
+    // Each sub-node's scope carries the slice's repos as its node repos; a slice listing none gets all.
+    expect(requests.map(r => r.scope.nodeRepos.join(','))).toEqual(['a', 'a', 'a,b', 'a,b', 'b', 'b']);
     // The stack exposes each output as the list across slices.
     expect(outputs['summary']).toEqual(requests.map(r => `/${stepPathCodec.format(r.node, 'storage')}/summary.md`));
   });
@@ -166,7 +168,7 @@ describe('StackRunner', () => {
     abort.abort();
     const s = await scope();
     const { stepRun } = await new StackRunner(fakeSteps(), store, bus).run({
-      stack, scope: s, workspace, pipeline: { defaults: { permissionMode: 'acceptEdits' }, steps: [] }, order: 2, signal: abort.signal,
+      stack, scope: s, workspace, pipeline: { defaults: { permissionMode: 'acceptEdits' }, steps: [], inputs: {} }, order: 2, signal: abort.signal,
     });
     expect(stepRun).toMatchObject({ status: 'failed', error: 'slice 01-model: cancelled' });
     expect(opened).toEqual([]);
@@ -188,7 +190,7 @@ describe('StackRunner', () => {
     };
     const s = await scope();
     const result = await new StackRunner(cancelling, store, bus).run({
-      stack, scope: s, workspace, pipeline: { defaults: { permissionMode: 'acceptEdits' } }, order: 2, signal: abort.signal,
+      stack, scope: s, workspace, pipeline: { defaults: { permissionMode: 'acceptEdits' }, steps: [], inputs: {} }, order: 2, signal: abort.signal,
       pause: { requested: () => Promise.resolve(true), target: () => Promise.resolve(undefined), finished: () => undefined, missing: () => undefined },
     });
     expect(result.pausedBefore).toBeUndefined();

@@ -67,13 +67,13 @@ const command: CommandStep = {
 
 function request(step: NodeRequest['step'], commit: CommitOutcome = { ok: true, commits: { a: 'sha1' } }): NodeRequest {
   const scope: ExecutionScope = {
-    runId, workspace: join(dir, 'ws'), inputs: {}, outputs: {}, outputDir: '',
+    runId, workspace: join(dir, 'ws'), nodeRepos: ['a'], inputs: {}, outputs: {}, outputDir: '',
     repos: { a: { name: 'a', path: '/a', base: 'main', baseSha: 'abc', worktree: join(dir, 'ws/a'), branch: `limnos/${runId}/run` } },
   };
   return {
     step, node: { step: step.id }, scope, order: 1,
     workspace: { commitStep: () => Promise.resolve(commit), replay: () => Promise.resolve({ replayed: {}, conflicts: [] }), abortReplay: () => Promise.resolve() },
-    pipeline: { defaults: { permissionMode: 'acceptEdits' }, env: { PIPE: 'p', STEP: '0' }, steps: [] },
+    pipeline: { defaults: { permissionMode: 'acceptEdits' }, env: { PIPE: 'p', STEP: '0' }, steps: [], inputs: {} },
   };
 }
 

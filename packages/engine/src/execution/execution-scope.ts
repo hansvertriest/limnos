@@ -1,7 +1,8 @@
 /**
  * @entity execution-scope
- * @holds Internal. What a node can see at run time: run id, workspace path, repo bindings, input values, the output paths of every finished node, and inside a stack the current slice, its position, the stack's slice list, branch and the earlier slices' nodes; plus the node's output dir; and the run's whole extra context (every entry with its target), present only for nodes that run again. Which entries a node gets is not decided here but by extra-context-targeting.
+ * @holds Internal. What a node can see at run time: run id, workspace path, repo bindings, input values, the output paths of every finished node, and inside a stack the current slice, its position, the stack's slice list, branch and the earlier slices' nodes; plus the node's output dir; and the run's whole extra context (every entry with its target), present only for nodes that run again. Which entries a node gets is not decided here but by extra-context-targeting. And the node's repos: every repo for a top-level node, inside a stack the repos its slice lists (all when it lists none).
  * @invariant Built only by the runners (pipeline-runner, stack-runner); grows as nodes finish and is never rewritten.
+ * @invariant The node's repos are resolved once, by the runners (r9): stack-runner for a slice, all repos at top level; everyone else reads them here.
  * @invariant The single source both template-engine and context-resolver read from, so templates and context always agree.
  * @dependsOn repo-binding, slice, step-path, run, extra-context
  */
@@ -15,6 +16,8 @@ export interface ExecutionScope {
   readonly runId: string;
   readonly workspace: string;
   readonly repos: Readonly<Record<string, RepoBinding>>;
+  /** The repos this node works on, by name: all of them at top level, inside a stack the slice's repos (all when it lists none). */
+  readonly nodeRepos: readonly string[];
   readonly inputs: Readonly<Record<string, InputValue>>;
   /** Output paths of every finished node, by step id then output name; a stack's are lists across slices. */
   readonly outputs: Readonly<Record<string, Readonly<Record<string, string | readonly string[]>>>>;

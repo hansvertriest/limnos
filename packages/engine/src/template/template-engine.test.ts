@@ -50,6 +50,7 @@ describe('template engine', () => {
 describe('template engine render', () => {
   const scope: ExecutionScope = {
     runId: 'r1',
+    nodeRepos: [],
     workspace: '/runs/r1/workspace',
     repos: { backend: { name: 'backend', path: '/src/api', base: 'main', baseSha: 'abc', worktree: '/runs/r1/workspace/backend', branch: 'limnos/r1/run' } },
     inputs: { scope: { type: 'file', source: '/doc.md', path: '/runs/r1/inputs/scope.md' }, note: { type: 'text', value: 'hi' } },
@@ -80,6 +81,7 @@ describe('template engine render', () => {
 describe('template engine renderCommand', () => {
   const scope: ExecutionScope = {
     runId: 'r1',
+    nodeRepos: [],
     workspace: '/runs/my runs/r1/workspace',
     repos: {},
     inputs: { note: { type: 'text', value: "it's $HOME; echo injected" }, empty: { type: 'text', value: '' } },

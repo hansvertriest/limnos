@@ -275,7 +275,7 @@ export class PipelineRunner {
         }
         failure = { error: `could not ${resumed !== undefined ? 'take up' : 'prepare'} the workspace: ${message(error)}` };
       }
-      let scope: ExecutionScope = { runId, workspace: workspace.path, repos: run.repos, inputs: run.inputs, outputs: {}, outputDir: '' };
+      let scope: ExecutionScope = { runId, workspace: workspace.path, repos: run.repos, nodeRepos: Object.keys(run.repos), inputs: run.inputs, outputs: {}, outputDir: '' };
       // Only nodes that run again see the extra context; reused nodes get the scope without it.
       const again = (base: ExecutionScope): ExecutionScope => run.extraContext.length > 0 ? { ...base, extraContext: run.extraContext } : base;
       let next = 0;

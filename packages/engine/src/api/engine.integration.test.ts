@@ -273,7 +273,10 @@ describe('agent and stack steps before their build steps land', () => {
     const dir = join(root.dir, 'runs', run.id);
     // The temp repos have no npm scripts, so verify-backend fails slice 1.
     expect(run).toMatchObject({ status: 'failed', error: expect.stringMatching(/^slice 01-one: verify-backend: / ) as unknown });
+    // A top-level node gets every repo's context; the slice lists only backend, so its sub-step gets backend's.
+    expect(prompts[0]?.split('\n')[0]).toBe(`Context for repo backend: AGENTS.md: ${join(dir, 'pipeline/context/repos/backend/AGENTS.md')}`);
     expect(prompts[2]).toBe([
+      `Context for repo backend: AGENTS.md: ${join(dir, 'pipeline/context/repos/backend/AGENTS.md')}`,
       `slice 1 of 1: One: ${join(dir, 'steps/build/01-one/implement/context/slice.json')}`,
       `all slices: ${join(dir, 'steps/slice/out/slices.json')}`,
       `step scope output scope: ${join(dir, 'steps/scope/out/scope.md')}`,

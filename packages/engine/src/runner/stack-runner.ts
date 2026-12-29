@@ -1,7 +1,7 @@
 /**
  * @mechanic stack-runner
  * @responsibility Run a stack node: expand `foreach` over the slice list and run its sub-steps once per slice, each slice on its own stacked branch.
- * @hides A service. Hides reading the validated slice list, slice keys, the sub-nodes' run order, which repos a slice applies to, opening the slice branch per repo, the slice's execution scope (slice, position, branch, the slice list and the earlier slices' outputs), restricting commits to the slice's repos, stopping at the first failed node (the rest are skipped), the stack's aggregated outputs (each output as the list across slices), and in a rerun reusing the slices before the point (their branches were restored, their nodes are copied through step-runner) or the whole stack when the point is after it; a dry mode for rerun previews that reuses the slices before the point and stops before the first slice that would run; pausing before the next sub-node that would run (between sub-steps and between slices, never before a reused one) and taking up a paused stack where it stopped (its finished slices and sub-nodes are kept as they are, a half-done slice continues on its open branch); and in a patch, matching the slice list as it is now against the parent's by slice id (a kept slice is patched, a new one runs fresh, a dropped one is left out with a warning), opening each slice branch on the patched head of the slice before it, so every later slice is restacked by its sub-nodes replaying their own commits, only in the repos the slice lists now (a range in a dropped repo is left out with a warning).
+ * @hides A service. Hides reading the validated slice list, slice keys, the sub-nodes' run order, which repos a slice applies to, opening the slice branch per repo, the slice's execution scope (slice, position, branch, the slice list, the earlier slices' outputs, and the slice's repos as the node's repos), restricting commits to the slice's repos, stopping at the first failed node (the rest are skipped), the stack's aggregated outputs (each output as the list across slices), and in a rerun reusing the slices before the point (their branches were restored, their nodes are copied through step-runner) or the whole stack when the point is after it; a dry mode for rerun previews that reuses the slices before the point and stops before the first slice that would run; pausing before the next sub-node that would run (between sub-steps and between slices, never before a reused one) and taking up a paused stack where it stopped (its finished slices and sub-nodes are kept as they are, a half-done slice continues on its open branch); and in a patch, matching the slice list as it is now against the parent's by slice id (a kept slice is patched, a new one runs fresh, a dropped one is left out with a warning), opening each slice branch on the patched head of the slice before it, so every later slice is restacked by its sub-nodes replaying their own commits, only in the repos the slice lists now (a range in a dropped repo is left out with a warning).
  * @interface run({ stack, scope, workspace, pipeline, order, reused?, treatments?, dry?, pause?, resumed? }) → the stack's step-run, its aggregated outputs and the reuse and slice-list warnings, and `pausedBefore` when it paused (the stack is then `pending` again); the sub-nodes are recorded through run-store. It reports each finished sub-node and each finished slice to the pause signal, and once it knows the slice list it checks a pending target that names one of its slices (pause-target.locate).
  * @dependsOn step-runner, run-pause, pause-target, run-workspace, run-store, step-path-codec, event-bus, execution-scope, slice, step-run, step-path, pipeline, pipeline-schema, step-definition, validation-error, rerun-plan
  * @rejected A generic `foreach` in the pipeline runner: stacking branches per repo is not generic iteration, and mixing it in makes the runner own git.
@@ -40,7 +40,7 @@ export interface StackRequest {
   /** The scope after the steps before the stack. */
   readonly scope: ExecutionScope;
   readonly workspace: Pick<RunWorkspace, 'openSlice' | 'commitStep' | 'sliceBranch' | 'replay' | 'abortReplay'>;
-  readonly pipeline: Pick<Pipeline, 'defaults' | 'env' | 'steps'>;
+  readonly pipeline: Pick<Pipeline, 'defaults' | 'env' | 'steps' | 'inputs'>;
   /** The stack's place among the top-level steps; its sub-nodes sort between it and the next step. */
   readonly order: number;
   /** In a rerun: the nodes to reuse. With the stack itself among them, the whole stack is reused. */
@@ -289,7 +289,7 @@ export class StackRunner {
     const branch = workspace.sliceBranch(sliceNode);
     const outputs: Record<string, Readonly<Record<string, string>>> = {};
     const warnings: string[] = [];
-    let scope: ExecutionScope = { ...request.scope, slice: { slice: job.slice, position: job.position, slices: job.list, branch: branch.branch, slicesFile, previous: [...previous] } };
+    let scope: ExecutionScope = { ...request.scope, nodeRepos: branch.repos, slice: { slice: job.slice, position: job.position, slices: job.list, branch: branch.branch, slicesFile, previous: [...previous] } };
     for (const [j, sub] of stack.steps.entries()) {
       const node = job.nodes[j];
       const parent = node === undefined ? undefined : reused.nodes.get(node.path);
@@ -397,7 +397,7 @@ export class StackRunner {
         replay: (node, ranges) => workspace.replay(node, this.sliceRanges(runId, node, ranges, branch.repos, warnings)),
         abortReplay: node => workspace.abortReplay(node),
       };
-      let scope: ExecutionScope = { ...request.scope, slice: { slice: job.slice, position: job.position, slices: job.list, branch: branch.branch, slicesFile, previous: [...previous] } };
+      let scope: ExecutionScope = { ...request.scope, nodeRepos: branch.repos, slice: { slice: job.slice, position: job.position, slices: job.list, branch: branch.branch, slicesFile, previous: [...previous] } };
       for (const [j, sub] of stack.steps.entries()) {
         const node = job.nodes[j];
         if (failure !== undefined) {

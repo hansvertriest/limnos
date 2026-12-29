@@ -1,6 +1,6 @@
 /**
  * @entity step-invocation
- * @holds Internal. Everything an executor needs and nothing more: kind settings (model, tools, permissionMode, maxTurns, env), the rendered prompt or command, the instructions path, the context bundle (ordered list of label + path, extra context included), cwd, the output dir, the declared output files (agent), the repo folders, and for a patched agent node the patch facts (previous run id, previous output names, and per conflicted repo the replay conflict: its files and the replayed commits). Facts only, never wording.
+ * @holds Internal. Everything an executor needs and nothing more: kind settings (model, tools, permissionMode, maxTurns, env), the rendered prompt or command, the instructions path, the context bundle (ordered list of label + path + origin: repo context, declared, extra context or previous output), cwd, the output dir, the declared output files (agent), the repo folders, and for a patched agent node the patch facts (previous run id, previous output names, and per conflicted repo the replay conflict: its files and the replayed commits). Facts only, never wording.
  * @invariant Fully resolved: an executor never sees the pipeline, the run or git.
  * @invariant The context bundle only holds paths of files inside the run folder or the workspace.
  */
@@ -64,8 +64,13 @@ export interface ConflictFact {
 export interface ContextEntry {
   readonly label: string;
   readonly path: string;
-  /** Set on the user's extra context, which no YAML declares. */
-  readonly extra?: true;
-  /** Set on a patched node's previous outputs; they count as the fingerprint's `basis`, not its context. */
-  readonly previous?: true;
+  /** Where the entry comes from; the fingerprint tells its components apart by this, never by the label. */
+  readonly origin: ContextOrigin;
 }
+
+/**
+ * The origin of a bundle entry: a git input's repo context, a source the step declares, the user's
+ * extra context, or a patched node's previous output (which counts as the fingerprint's `basis`).
+ * @entity step-invocation
+ */
+export type ContextOrigin = 'repo-context' | 'declared' | 'extra-context' | 'previous-output';

@@ -1,15 +1,16 @@
 /**
  * @mechanic fingerprinter
  * @responsibility Compute a node's fingerprint and compare two fingerprints.
- * @hides A service. Hides canonical serialisation of a step definition, which files and inputs count, that the run's own id inside run files doesn't count (a slice's branch name in `slice.json`), that the extra context entries of the bundle count as their own component `extraContext` (empty for a node that got none), that a patched node's basis (the parent node's fingerprint and its commit range per repo) is the component `basis` while its previous outputs don't count as context, and the hash.
+ * @hides A service. Hides canonical serialisation of a step definition, which files and inputs count, that the run's own id inside run files doesn't count (a slice's branch name in `slice.json`), that the bundle's entries are split into components by their origin, never by their label: declared ones are `context`, the repo context of the node's repos is `repoContext` (repo name, path and contents; empty for a node that got none), the extra context entries are `extraContext` (empty for a node that got none), that a patched node's basis (the parent node's fingerprint and its commit range per repo) is the component `basis` while its previous outputs don't count as context, and the hash.
  * @interface fingerprint({ step, invocation, inputs, runId, runDir, basis? }) → fingerprint; diff(a, b) → changed components.
  * @dependsOn fingerprint, step-definition, step-invocation, template-engine, run, pipeline, refs
  * @rejected Comparing raw YAML text: whitespace edits warn, and context file edits are missed.
+ * @rejected Counting repo context under `context`: the warning could then not say that the repo conventions changed.
  */
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { isAbsolute, relative, sep } from 'node:path';
-import type { ContextEntry, StepInvocation } from '../execution/step-invocation.js';
+import type { ContextEntry, ContextOrigin, StepInvocation } from '../execution/step-invocation.js';
 import type { DeepReadonly } from '../pipeline/pipeline.js';
 import type { CommitRange } from '../run/refs.js';
 import type { InputValue } from '../run/run.js';
@@ -41,8 +42,8 @@ export interface FingerprintBasis {
 
 const INPUT_VARIABLE = /^inputs\.([A-Za-z0-9_-]+)$/;
 
-/** What a component missing from an older fingerprint (layout v1) stands for: no extra context. */
-const ABSENT: Partial<Record<FingerprintComponent, string>> = { extraContext: sha256(canonical([])), basis: sha256(canonical(null)) };
+/** What a component missing from an older fingerprint stands for: no extra context or repo context, no basis. */
+const ABSENT: Partial<Record<FingerprintComponent, string>> = { repoContext: sha256(canonical([])), extraContext: sha256(canonical([])), basis: sha256(canonical(null)) };
 
 export class Fingerprinter {
   constructor(private readonly templates: Pick<TemplateEngine, 'parse'>) {}
@@ -55,15 +56,17 @@ export class Fingerprinter {
       path: portable(entry.path, runDir),
       content: await digest(entry.path),
     })));
+    const of = (origin: ContextOrigin) => invocation.context.filter(entry => entry.origin === origin);
     const parts: Record<FingerprintComponent, unknown> = {
       definition: step,
       settings: settingsOf(invocation, runDir),
       instructions: invocation.kind === 'agent' && invocation.instructionsPath !== undefined
         ? await digest(invocation.instructionsPath)
         : null,
-      context: await entries(invocation.context.filter(entry => entry.extra !== true && entry.previous !== true)),
+      context: await entries(of('declared')),
+      repoContext: await entries(of('repo-context')),
       inputs: await this.inputsRead(request, digest),
-      extraContext: await entries(invocation.context.filter(entry => entry.extra === true)),
+      extraContext: await entries(of('extra-context')),
       basis: request.basis ?? null,
     };
     const components = Object.fromEntries(FINGERPRINT_COMPONENTS.map(name => [name, sha256(canonical(parts[name]))])) as Record<FingerprintComponent, string>;

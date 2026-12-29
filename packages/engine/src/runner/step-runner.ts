@@ -40,7 +40,7 @@ export interface NodeRequest {
   readonly scope: ExecutionScope;
   readonly workspace: NodeWorkspace;
   /** Pipeline-level settings the step inherits. */
-  readonly pipeline: Pick<Pipeline, 'defaults' | 'env' | 'steps'>;
+  readonly pipeline: Pick<Pipeline, 'defaults' | 'env' | 'steps' | 'inputs'>;
   readonly order: number;
   /** Aborts when the run is cancelled: the executor stops the step and it fails as cancelled. */
   readonly signal?: AbortSignal;

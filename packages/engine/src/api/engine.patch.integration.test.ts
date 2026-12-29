@@ -162,7 +162,7 @@ describe('patch rerun', () => {
     });
     expect(run.status, run.error).toBe('succeeded');
     expect(run.extraContext.map(entry => entry.target)).toEqual([undefined, { step: 'build', slice: 's1' }, { step: 'build', slice: 's2', subStep: 'implement' }]);
-    const labels = (prompt: string) => calls.find(call => call.invocation.prompt === prompt)?.invocation.context.filter(entry => entry.extra === true).map(entry => entry.label);
+    const labels = (prompt: string) => calls.find(call => call.invocation.prompt === prompt)?.invocation.context.filter(entry => entry.origin === 'extra-context').map(entry => entry.label);
     expect(labels('Implement s1.')).toEqual([
       `Additional context from the user for rerun ${run.id}`,
       `Additional context from the user for this step (build:s1), rerun ${run.id}`,
@@ -172,7 +172,7 @@ describe('patch rerun', () => {
       `Additional context from the user for this step (build:s2/implement), rerun ${run.id}`,
       `Fixed in the previous PR: build:s1 (S1), rerun ${run.id}`,
     ]);
-    const second = calls.find(call => call.invocation.prompt === 'Implement s2.')?.invocation.context.filter(entry => entry.extra === true) ?? [];
+    const second = calls.find(call => call.invocation.prompt === 'Implement s2.')?.invocation.context.filter(entry => entry.origin === 'extra-context') ?? [];
     expect(await Promise.all(second.map(entry => readFile(entry.path, 'utf8')))).toEqual(['Use JWT.\n', 'Fix the s2 UI.\n', 'Fix the s1 API.\n']);
   });
 

@@ -1,9 +1,10 @@
 /**
  * @mechanic context-resolver
  * @responsibility Turn a step's context sources into a context bundle of paths, writing the files that don't exist yet into the node's context folder.
- * @hides A service with one strategy per source kind (Strategy). Hides where each source lives (inputs copy, earlier node outputs, the pipeline snapshot for `file:`, repo globs expanded inside the worktree, the current slice written as `context/slice.json`, the slicer's `slices.json` for `slices: all`, the same sub-step's output in every earlier slice for `slice: previous`), text inputs written as files, and the deterministic ordering and labels. An implicit source no YAML declares is appended after the declared ones: the run's extra context when the scope carries it (only nodes that run again), reduced to this node's selection by extra-context-targeting, each entry a path in the run's `extra-context/` folder, labelled by its relation: run-wide "Additional context from the user for rerun <id>"; own "Additional context from the user for this step (<target>), rerun <id>"; earlier in another slice "Fixed in the previous PR: <target> (<slice title>), rerun <id>"; earlier, not in another slice "Fixed in an earlier step: <target>, rerun <id>" (<target> in user form); and in a patch the node's previous outputs (the copies seeded into its output dir), labelled "Your previous output <name>".
- * @interface Context sources + execution-scope + node → context bundle (ordered label + path).
- * @dependsOn context-source, execution-scope, run-store, step-invocation, repo-binding, step-path, step-path-codec, pipeline, extra-context, extra-context-targeting
+ * @hides A service with one strategy per source kind (Strategy). Hides where each source lives (inputs copy, earlier node outputs, the pipeline snapshot for `file:`, repo globs expanded inside the worktree, the current slice written as `context/slice.json`, the slicer's `slices.json` for `slices: all`, the same sub-step's output in every earlier slice for `slice: previous`), text inputs written as files, and the deterministic ordering and labels. Before the declared sources comes the implicit repo context (agent nodes only): for each of the node's repos in the scope, in the order the git inputs are declared, that input's `context` files in the order written, read from the run's pipeline snapshot like `file:` and labelled "Context for repo <name>: <basename>"; a file the step also declares is given once, at its declared place. Bundle order: repo context → declared context → extra context → previous outputs, each entry tagged with its origin. Another implicit source no YAML declares is appended after the declared ones: the run's extra context when the scope carries it (only nodes that run again), reduced to this node's selection by extra-context-targeting, each entry a path in the run's `extra-context/` folder, labelled by its relation: run-wide "Additional context from the user for rerun <id>"; own "Additional context from the user for this step (<target>), rerun <id>"; earlier in another slice "Fixed in the previous PR: <target> (<slice title>), rerun <id>"; earlier, not in another slice "Fixed in an earlier step: <target>, rerun <id>" (<target> in user form); and in a patch the node's previous outputs (the copies seeded into its output dir), labelled "Your previous output <name>".
+ * @interface Context sources + execution-scope (with the node's repos) + node + the pipeline's steps and inputs → context bundle (ordered label + path + origin).
+ * @dependsOn context-source, execution-scope, run-store, step-invocation, repo-binding, step-path, step-path-codec, pipeline, input-spec, extra-context, extra-context-targeting
+ * @rejected A separate mechanic that selects a node's repo context: the selection is just "node repos ∩ repos with context", and which repos a slice touches is stack-runner's call.
  * @rejected Inlining content into the prompt: rejected by the scope (context is always paths). Also rejected: each executor resolving its own context, which copies source knowledge into agent and command code.
  * @invariant Never inlines content; every entry is a path the agent can read.
  */
@@ -25,15 +26,18 @@ export type ContextStore = Pick<RunStore, 'writeContextFile' | 'snapshotFile'>;
 export interface ResolveTarget {
   readonly scope: ExecutionScope;
   readonly node: string;
-  /** The pipeline's steps, for the run order that decides which extra context the node gets. */
-  readonly pipeline: Pick<Pipeline, 'steps'>;
+  /** The pipeline: its steps, for the run order that decides which extra context the node gets, and its inputs, for the repo context. */
+  readonly pipeline: Pick<Pipeline, 'steps' | 'inputs'>;
   /** A patched node: its previous outputs (the copies in its output dir), by name. */
   readonly previousOutputs?: Readonly<Record<string, string>>;
 }
 
+/** A declared source's entry; the resolver adds its origin. */
+export type SourceEntry = Omit<ContextEntry, 'origin'>;
+
 /** Resolves one kind of context source (Strategy). */
 export interface SourceStrategy<S extends ContextSource = ContextSource> {
-  resolve(source: S, target: ResolveTarget): Promise<ContextEntry[]>;
+  resolve(source: S, target: ResolveTarget): Promise<SourceEntry[]>;
 }
 
 type SourceOf<K extends ContextSource['source']> = Extract<ContextSource, { source: K }>;
@@ -42,7 +46,7 @@ type StrategyMap = { readonly [K in ContextSource['source']]: SourceStrategy<Sou
 export class ContextResolver {
   private readonly strategies: StrategyMap;
 
-  constructor(store: ContextStore) {
+  constructor(private readonly store: ContextStore) {
     this.strategies = {
       input: new InputSource(store),
       step: new StepSource(),
@@ -54,18 +58,45 @@ export class ContextResolver {
   }
 
   /**
-   * The bundle in source order; within a source, paths are sorted. The extra context in the scope
-   * comes after them, in its own order (inherited entries first), and a patched node's previous
-   * outputs last, by name.
+   * The bundle: first the repo context of the node's repos, then the declared sources in source
+   * order (within a source, paths are sorted), then the extra context in the scope in its own order
+   * (inherited entries first), and a patched node's previous outputs last, by name (r8).
    */
   public async resolve(sources: readonly DeepReadonly<ContextSource>[], target: ResolveTarget): Promise<ContextEntry[]> {
-    const bundle: ContextEntry[] = [];
+    const declared: ContextEntry[] = [];
     for (const source of sources) {
       const strategy = this.strategies[source.source] as SourceStrategy;
-      bundle.push(...await strategy.resolve(source as ContextSource, target));
+      declared.push(...(await strategy.resolve(source as ContextSource, target)).map((entry): ContextEntry => ({ ...entry, origin: 'declared' })));
     }
-    bundle.push(...extraContextEntries(target));
-    bundle.push(...Object.keys(target.previousOutputs ?? {}).sort().map((name): ContextEntry => ({ label: `Your previous output ${name}`, path: target.previousOutputs?.[name] ?? '', previous: true })));
+    const given = new Set(declared.map(entry => entry.path));
+    return [
+      ...this.repoContextEntries(target).filter(entry => !given.has(entry.path)),
+      ...declared,
+      ...extraContextEntries(target),
+      ...Object.keys(target.previousOutputs ?? {}).sort().map((name): ContextEntry => ({ label: `Your previous output ${name}`, path: target.previousOutputs?.[name] ?? '', origin: 'previous-output' })),
+    ];
+  }
+
+  /**
+   * The repo context of the node's repos: per git input, in the order the inputs are declared, its
+   * files in the order written, read from the run's pipeline snapshot (r10). Never an in-repo file (r11).
+   */
+  private repoContextEntries({ scope, pipeline }: ResolveTarget): ContextEntry[] {
+    const nodeRepos = new Set(scope.nodeRepos);
+    const seen = new Set<string>();
+    const bundle: ContextEntry[] = [];
+    for (const input of Object.values(pipeline.inputs)) {
+      if (input.type !== 'git' || !nodeRepos.has(input.name)) {
+        continue;
+      }
+      for (const file of input.context) {
+        const path = this.store.snapshotFile(scope.runId, file);
+        if (!seen.has(path)) {
+          seen.add(path);
+          bundle.push({ label: `Context for repo ${input.name}: ${basename(file)}`, path, origin: 'repo-context' });
+        }
+      }
+    }
     return bundle;
   }
 }
@@ -91,7 +122,7 @@ function extraContextEntries({ scope, node, pipeline }: ResolveTarget): ContextE
     }
     seen.add(entry.path);
     const label = extraContextLabel(selected);
-    bundle.push({ label: entry.kind === 'text' ? label : `${label}: ${basename(entry.path)}`, path: entry.path, extra: true });
+    bundle.push({ label: entry.kind === 'text' ? label : `${label}: ${basename(entry.path)}`, path: entry.path, origin: 'extra-context' });
   }
   return bundle;
 }
@@ -115,7 +146,7 @@ function extraContextLabel({ entry, relation, target, acrossSlices, slice }: Sel
 class InputSource implements SourceStrategy<SourceOf<'input'>> {
   constructor(private readonly store: ContextStore) {}
 
-  public async resolve(source: SourceOf<'input'>, { scope, node }: ResolveTarget): Promise<ContextEntry[]> {
+  public async resolve(source: SourceOf<'input'>, { scope, node }: ResolveTarget): Promise<SourceEntry[]> {
     const value = scope.inputs[source.input];
     if (value === undefined) {
       return [];
@@ -128,13 +159,13 @@ class InputSource implements SourceStrategy<SourceOf<'input'>> {
 }
 
 class StepSource implements SourceStrategy<SourceOf<'step'>> {
-  public resolve(source: SourceOf<'step'>, { scope }: ResolveTarget): Promise<ContextEntry[]> {
+  public resolve(source: SourceOf<'step'>, { scope }: ResolveTarget): Promise<SourceEntry[]> {
     const outputs = scope.outputs[source.step];
     if (outputs === undefined) {
       return Promise.reject(new Error(`context: step \`${source.step}\` has not produced outputs`));
     }
     const names = source.output !== undefined ? [source.output] : Object.keys(outputs).sort();
-    const entries: ContextEntry[] = [];
+    const entries: SourceEntry[] = [];
     for (const name of names) {
       const value = outputs[name];
       if (value === undefined) {
@@ -151,13 +182,13 @@ class FileSource implements SourceStrategy<SourceOf<'file'>> {
   constructor(private readonly store: ContextStore) {}
 
   /** A `file:` source reads from the run's pipeline snapshot, so a rerun sees the same file. */
-  public resolve(source: SourceOf<'file'>, { scope }: ResolveTarget): Promise<ContextEntry[]> {
+  public resolve(source: SourceOf<'file'>, { scope }: ResolveTarget): Promise<SourceEntry[]> {
     return Promise.resolve([{ label: `file ${source.file}`, path: this.store.snapshotFile(scope.runId, source.file) }]);
   }
 }
 
 class RepoSource implements SourceStrategy<SourceOf<'repo'>> {
-  public async resolve(source: SourceOf<'repo'>, { scope }: ResolveTarget): Promise<ContextEntry[]> {
+  public async resolve(source: SourceOf<'repo'>, { scope }: ResolveTarget): Promise<SourceEntry[]> {
     const repo = scope.repos[source.repo];
     if (repo === undefined) {
       throw new Error(`context: no repo \`${source.repo}\``);
@@ -174,7 +205,7 @@ class RepoSource implements SourceStrategy<SourceOf<'repo'>> {
 class SliceSource implements SourceStrategy<SourceOf<'slice'>> {
   constructor(private readonly store: ContextStore) {}
 
-  public async resolve(source: SourceOf<'slice'>, { scope, node }: ResolveTarget): Promise<ContextEntry[]> {
+  public async resolve(source: SourceOf<'slice'>, { scope, node }: ResolveTarget): Promise<SourceEntry[]> {
     const current = scope.slice;
     if (current === undefined) {
       throw new Error('context: `slice:` sources only resolve inside a stack');
@@ -203,7 +234,7 @@ class SliceSource implements SourceStrategy<SourceOf<'slice'>> {
 
 /** `slices: all`: the slicer's `slices.json`. */
 class SliceListSource implements SourceStrategy<SourceOf<'slices'>> {
-  public resolve(_source: SourceOf<'slices'>, { scope }: ResolveTarget): Promise<ContextEntry[]> {
+  public resolve(_source: SourceOf<'slices'>, { scope }: ResolveTarget): Promise<SourceEntry[]> {
     if (scope.slice === undefined) {
       return Promise.reject(new Error('context: `slices: all` only resolves inside a stack'));
     }

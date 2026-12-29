@@ -230,6 +230,43 @@ describe('rerun from a point', () => {
     expect((await codes({ pipelineDir: 'broken' })).length).toBeGreaterThan(0);
   });
 
+  describe('with repo context on a git input', () => {
+    const agentsFile = () => join(project, 'context/repos/a/AGENTS.md');
+
+    beforeEach(async () => {
+      const path = join(project, 'pipelines/stack-demo.yaml');
+      const yaml = await readFile(path, 'utf8');
+      await writeFile(path, yaml.replace('  a: { type: git, base: main }', '  a: { type: git, base: main, context: [context/repos/a/AGENTS.md] }'));
+      await mkdir(join(project, 'context/repos/a'), { recursive: true });
+      await writeFile(agentsFile(), 'Use tabs.\n');
+    });
+
+    it('gives it first to the agent node, from the snapshot', async () => {
+      const parent = await parentRun();
+      const snapshot = join(root.dir, 'runs', parent.id, 'pipeline/context/repos/a/AGENTS.md');
+      expect(contexts[0]?.[0]).toEqual({ label: 'Context for repo a: AGENTS.md', path: snapshot });
+      expect(await readFile(snapshot, 'utf8')).toBe('Use tabs.\n');
+    });
+
+    it('warns with repoContext when the file changed before a reused node', async () => {
+      const parent = await parentRun();
+      await writeFile(agentsFile(), 'Use spaces.\n');
+      const { run, events } = await rerun(parent.id, { step: 'build' });
+      expect(run.status).toBe('succeeded');
+      expect(events.filter(e => e.type === 'Warning')).toEqual([expect.objectContaining({ path: 'slice', changed: ['repoContext'] })]);
+    });
+
+    it('--snapshot reruns with the parent\'s repo context', async () => {
+      const parent = await parentRun();
+      await writeFile(agentsFile(), 'Use spaces.\n');
+      const { run } = await rerun(parent.id, { step: 'slice' }, { snapshot: true });
+      expect(run.status).toBe('succeeded');
+      const second = contexts[1]?.[0];
+      expect(second).toEqual({ label: 'Context for repo a: AGENTS.md', path: join(root.dir, 'runs', run.id, 'pipeline/context/repos/a/AGENTS.md') });
+      expect(await readFile(second?.path ?? '', 'utf8')).toBe('Use tabs.\n');
+    });
+  });
+
   it('never changes the parent run: its files and its branches', async () => {
     const parent = await parentRun();
     const dir = join(root.dir, 'runs', parent.id);

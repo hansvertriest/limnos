@@ -35,8 +35,8 @@ function request(runDir: string, extra: { step?: AgentStep | CommandStep; inputs
     instructionsPath: join(runDir, 'pipeline/context/scope.md'),
     cwd: join(runDir, 'workspace'), env: { A: '1' }, outputDir: join(runDir, 'steps/scope/out'), outputs: ['scope.md'], repoDirs: {},
     context: [
-      { label: 'input scope', path: join(runDir, 'inputs/scope.md') },
-      { label: 'file context/style.md', path: join(runDir, 'pipeline/context/style.md') },
+      { label: 'input scope', path: join(runDir, 'inputs/scope.md'), origin: 'declared' },
+      { label: 'file context/style.md', path: join(runDir, 'pipeline/context/style.md'), origin: 'declared' },
     ],
     ...extra.invocation,
   };
@@ -119,7 +119,7 @@ describe('Fingerprinter', () => {
     const dir = await runFolder('run');
     const fp = await fingerprinter.fingerprint(request(dir, { invocation: { instructionsPath: join(dir, 'nope.md') } }));
     expect(fp.hash).toMatch(/^[0-9a-f]{64}$/);
-    expect(fingerprinter.diff(undefined, fp)).toEqual(['definition', 'settings', 'instructions', 'context', 'inputs', 'extraContext', 'basis']);
+    expect(fingerprinter.diff(undefined, fp)).toEqual(['definition', 'settings', 'instructions', 'context', 'repoContext', 'inputs', 'extraContext', 'basis']);
   });
 
   it('counts the extra context as its own component, empty for a node that got none', async () => {
@@ -127,13 +127,36 @@ describe('Fingerprinter', () => {
     await mkdir(join(dir, 'extra-context/r1'), { recursive: true });
     await writeFile(join(dir, 'extra-context/r1/note.md'), 'use JWT');
     const plain = request(dir);
-    const extra = { label: 'Additional context from the user for rerun r1', path: join(dir, 'extra-context/r1/note.md'), extra: true as const };
+    const extra = { label: 'Additional context from the user for rerun r1', path: join(dir, 'extra-context/r1/note.md'), origin: 'extra-context' as const };
     const none = await fingerprinter.fingerprint(plain);
     const some = await fingerprinter.fingerprint(request(dir, { invocation: { context: [...plain.invocation.context, extra] } }));
     expect(fingerprinter.diff(none, some)).toEqual(['extraContext']);
     await writeFile(join(dir, 'extra-context/r1/note.md'), 'use sessions');
     const edited = await fingerprinter.fingerprint(request(dir, { invocation: { context: [...plain.invocation.context, extra] } }));
     expect(fingerprinter.diff(some, edited)).toEqual(['extraContext']);
+  });
+
+  it('counts repo context as its own component, told apart by origin, never by label', async () => {
+    const dir = await runFolder('20261223-1412-a3f');
+    await mkdir(join(dir, 'pipeline/context/repos/backend'), { recursive: true });
+    await writeFile(join(dir, 'pipeline/context/repos/backend/AGENTS.md'), 'Use tabs.');
+    const plain = request(dir);
+    const repo = { label: 'Context for repo backend: AGENTS.md', path: join(dir, 'pipeline/context/repos/backend/AGENTS.md'), origin: 'repo-context' as const };
+    const withRepo = () => fingerprinter.fingerprint(request(dir, { invocation: { context: [repo, ...plain.invocation.context] } }));
+    const none = await fingerprinter.fingerprint(plain);
+    const some = await withRepo();
+    expect(fingerprinter.diff(none, some)).toEqual(['repoContext']);
+    await writeFile(join(dir, 'pipeline/context/repos/backend/AGENTS.md'), 'Use spaces.');
+    expect(fingerprinter.diff(some, await withRepo())).toEqual(['repoContext']);
+    // The same file declared by the step counts as declared context.
+    const declared = await fingerprinter.fingerprint(request(dir, { invocation: { context: [{ ...repo, origin: 'declared' }, ...plain.invocation.context] } }));
+    expect(fingerprinter.diff(none, declared)).toEqual(['context']);
+  });
+
+  it('reads a fingerprint without the repoContext component as one without repo context', async () => {
+    const fp = await fingerprinter.fingerprint(request(await runFolder('20261223-1412-a3f')));
+    const { repoContext: _gone, ...older } = fp.components;
+    expect(fingerprinter.diff({ hash: 'old', components: older as typeof fp.components }, fp)).toEqual([]);
   });
 
   it('reads a v1 fingerprint without the extraContext component as one without extra context', async () => {
@@ -147,7 +170,7 @@ describe('Fingerprinter', () => {
     await mkdir(join(dir, 'steps/impl/out'), { recursive: true });
     await writeFile(join(dir, 'steps/impl/out/plan.md'), 'old plan');
     const plain = request(dir);
-    const previous = { label: 'Your previous output plan', path: join(dir, 'steps/impl/out/plan.md'), previous: true as const };
+    const previous = { label: 'Your previous output plan', path: join(dir, 'steps/impl/out/plan.md'), origin: 'previous-output' as const };
     const none = await fingerprinter.fingerprint(plain);
     const patched = await fingerprinter.fingerprint({ ...request(dir, { invocation: { context: [...plain.invocation.context, previous] } }), basis: { fingerprint: 'abc', commits: { a: { from: 'a1', to: 'a2' } } } });
     expect(fingerprinter.diff(none, patched)).toEqual(['basis']);

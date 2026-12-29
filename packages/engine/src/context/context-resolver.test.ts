@@ -22,7 +22,8 @@ const pipeline = {
     { kind: 'stack', id: 'build', foreach: { slices: { step: 'plan', output: 'slices' } }, steps: [{ kind: 'agent', id: 'implement' }, { kind: 'command', id: 'verify' }] },
     { kind: 'agent', id: 'report' },
   ],
-} as unknown as Pick<Pipeline, 'steps'>;
+  inputs: {},
+} as unknown as Pick<Pipeline, 'steps' | 'inputs'>;
 
 beforeEach(async () => {
   dir = await mkdtemp(join(tmpdir(), 'limnos-ctx-'));
@@ -46,6 +47,7 @@ beforeEach(async () => {
     runId: 'r1',
     workspace: join(dir, 'workspace'),
     repos: { backend: { name: 'backend', path: '/src', base: 'main', baseSha: 'abc', worktree, branch: 'limnos/r1/run' } },
+    nodeRepos: ['backend'],
     inputs: { scope: { type: 'file', source: '/doc.md', path: '/runs/r1/inputs/scope.md' }, note: { type: 'text', value: 'hi' } },
     outputs: { plan: { plan: '/runs/r1/steps/plan/out/plan.md', summary: '/runs/r1/steps/plan/out/summary.md' } },
     outputDir: '/runs/r1/steps/impl/out',
@@ -69,15 +71,15 @@ describe('ContextResolver', () => {
     const bundle = await resolver.resolve(sources, { pipeline, scope, node: 'impl' });
     const worktree = scope.repos['backend']?.worktree ?? '';
     expect(bundle).toEqual([
-      { label: 'input scope', path: '/runs/r1/inputs/scope.md' },
-      { label: 'input note', path: '/runs/r1/steps/impl/context/input-note.txt' },
-      { label: 'step plan output plan', path: '/runs/r1/steps/plan/out/plan.md' },
-      { label: 'step plan output plan', path: '/runs/r1/steps/plan/out/plan.md' },
-      { label: 'step plan output summary', path: '/runs/r1/steps/plan/out/summary.md' },
-      { label: 'file context/style.md', path: '/runs/r1/pipeline/context/style.md' },
-      { label: 'repo backend: README.md', path: join(worktree, 'README.md') },
-      { label: 'repo backend: src/b.ts', path: join(worktree, 'src/b.ts') },
-      { label: 'repo backend: src/nested/a.ts', path: join(worktree, 'src/nested/a.ts') },
+      { label: 'input scope', path: '/runs/r1/inputs/scope.md', origin: 'declared' },
+      { label: 'input note', path: '/runs/r1/steps/impl/context/input-note.txt', origin: 'declared' },
+      { label: 'step plan output plan', path: '/runs/r1/steps/plan/out/plan.md', origin: 'declared' },
+      { label: 'step plan output plan', path: '/runs/r1/steps/plan/out/plan.md', origin: 'declared' },
+      { label: 'step plan output summary', path: '/runs/r1/steps/plan/out/summary.md', origin: 'declared' },
+      { label: 'file context/style.md', path: '/runs/r1/pipeline/context/style.md', origin: 'declared' },
+      { label: 'repo backend: README.md', path: join(worktree, 'README.md'), origin: 'declared' },
+      { label: 'repo backend: src/b.ts', path: join(worktree, 'src/b.ts'), origin: 'declared' },
+      { label: 'repo backend: src/nested/a.ts', path: join(worktree, 'src/nested/a.ts'), origin: 'declared' },
     ]);
     expect(written).toEqual({ '/runs/r1/steps/impl/context/input-note.txt': 'hi' });
   });
@@ -92,10 +94,10 @@ describe('ContextResolver', () => {
     const sources: ContextSource[] = [{ source: 'input', input: 'scope' }];
     const bundle = await resolver.resolve(sources, { pipeline, scope: { ...scope, extraContext }, node: 'impl' });
     expect(bundle).toEqual([
-      { label: 'input scope', path: '/runs/r1/inputs/scope.md' },
-      { label: 'Additional context from the user for rerun r0', path: '/runs/r1/extra-context/r0/note.md', extra: true },
-      { label: 'Additional context from the user for rerun r1: notes.md', path: '/runs/r1/extra-context/r1/notes.md', extra: true },
-      { label: 'Additional context from the user for rerun r1', path: '/runs/r1/extra-context/r1/note.md', extra: true },
+      { label: 'input scope', path: '/runs/r1/inputs/scope.md', origin: 'declared' },
+      { label: 'Additional context from the user for rerun r0', path: '/runs/r1/extra-context/r0/note.md', origin: 'extra-context' },
+      { label: 'Additional context from the user for rerun r1: notes.md', path: '/runs/r1/extra-context/r1/notes.md', origin: 'extra-context' },
+      { label: 'Additional context from the user for rerun r1', path: '/runs/r1/extra-context/r1/note.md', origin: 'extra-context' },
     ]);
     expect(await resolver.resolve(sources, { pipeline, scope, node: 'impl' })).toHaveLength(1);
   });
@@ -105,10 +107,52 @@ describe('ContextResolver', () => {
     const sources: ContextSource[] = [{ source: 'input', input: 'scope' }];
     const bundle = await resolver.resolve(sources, { pipeline, scope: { ...scope, extraContext }, node: 'impl', previousOutputs: { summary: '/o/summary.md', plan: '/o/plan.md' } });
     expect(bundle.slice(1)).toEqual([
-      { label: 'Additional context from the user for rerun r1', path: '/runs/r1/extra-context/r1/note.md', extra: true },
-      { label: 'Your previous output plan', path: '/o/plan.md', previous: true },
-      { label: 'Your previous output summary', path: '/o/summary.md', previous: true },
+      { label: 'Additional context from the user for rerun r1', path: '/runs/r1/extra-context/r1/note.md', origin: 'extra-context' },
+      { label: 'Your previous output plan', path: '/o/plan.md', origin: 'previous-output' },
+      { label: 'Your previous output summary', path: '/o/summary.md', origin: 'previous-output' },
     ]);
+  });
+
+  describe('repo context', () => {
+    const withRepoContext = {
+      ...pipeline,
+      inputs: {
+        scope: { name: 'scope', type: 'file', required: true },
+        frontend: { name: 'frontend', type: 'git', base: 'main', context: ['context/repos/frontend/AGENTS.md'] },
+        backend: { name: 'backend', type: 'git', base: 'main', context: ['context/repos/backend/AGENTS.md', 'context/api-style.md'] },
+        docs: { name: 'docs', type: 'git', base: 'main', context: [] },
+      },
+    } as unknown as Pick<Pipeline, 'steps' | 'inputs'>;
+    const frontend = { label: 'Context for repo frontend: AGENTS.md', path: '/runs/r1/pipeline/context/repos/frontend/AGENTS.md', origin: 'repo-context' };
+    const backend = [
+      { label: 'Context for repo backend: AGENTS.md', path: '/runs/r1/pipeline/context/repos/backend/AGENTS.md', origin: 'repo-context' },
+      { label: 'Context for repo backend: api-style.md', path: '/runs/r1/pipeline/context/api-style.md', origin: 'repo-context' },
+    ];
+
+    it('gives a node the context of its repos first, in input order, from the pipeline snapshot', async () => {
+      const bundle = await resolver.resolve([{ source: 'input', input: 'scope' }], { pipeline: withRepoContext, scope: { ...scope, nodeRepos: ['backend', 'frontend', 'docs'] }, node: 'impl' });
+      expect(bundle).toEqual([frontend, ...backend, { label: 'input scope', path: '/runs/r1/inputs/scope.md', origin: 'declared' }]);
+    });
+
+    it('gives a slice\'s node only the repos in its scope', async () => {
+      const bundle = await resolver.resolve([], { pipeline: withRepoContext, scope: { ...scope, nodeRepos: ['backend'] }, node: 'build/01-api/implement' });
+      expect(bundle).toEqual(backend);
+    });
+
+    it('orders repo context → declared → extra context → previous outputs', async () => {
+      const extraContext = [{ kind: 'text' as const, addedBy: 'r1', note: 'a', path: '/runs/r1/extra-context/r1/note.md' }];
+      const bundle = await resolver.resolve([{ source: 'input', input: 'scope' }], { pipeline: withRepoContext, scope: { ...scope, nodeRepos: ['frontend'], extraContext }, node: 'impl', previousOutputs: { plan: '/o/plan.md' } });
+      expect(bundle.map(entry => entry.origin)).toEqual(['repo-context', 'declared', 'extra-context', 'previous-output']);
+    });
+
+    it('gives a file the step also declares once, at its declared place', async () => {
+      const bundle = await resolver.resolve([{ source: 'input', input: 'scope' }, { source: 'file', file: 'context/repos/backend/AGENTS.md' }], { pipeline: withRepoContext, scope: { ...scope, nodeRepos: ['backend'] }, node: 'impl' });
+      expect(bundle).toEqual([
+        backend[1],
+        { label: 'input scope', path: '/runs/r1/inputs/scope.md', origin: 'declared' },
+        { label: 'file context/repos/backend/AGENTS.md', path: '/runs/r1/pipeline/context/repos/backend/AGENTS.md', origin: 'declared' },
+      ]);
+    });
   });
 
   it('rejects slice sources outside a stack', async () => {
@@ -136,7 +180,7 @@ describe('ContextResolver', () => {
     it('writes the current slice with its position as context/slice.json', async () => {
       const bundle = await resolver.resolve([{ source: 'slice', slice: 'current' }], { pipeline, scope: sliced(), node });
       const path = `/runs/r1/steps/${node}/context/slice.json`;
-      expect(bundle).toEqual([{ label: 'slice 2 of 3: Auth API', path }]);
+      expect(bundle).toEqual([{ label: 'slice 2 of 3: Auth API', path, origin: 'declared' }]);
       expect(JSON.parse(written[path] ?? '')).toEqual({ ...slice, index: 2, total: 3, key: '02-auth-api', branch: 'limnos/r1/02-auth-api' });
     });
 
@@ -146,8 +190,8 @@ describe('ContextResolver', () => {
         { source: 'slices', slices: 'all' },
       ], { pipeline, scope: sliced(), node });
       expect(bundle).toEqual([
-        { label: 'slice 1 implement output summary', path: '/runs/r1/steps/build/01-model/implement/out/summary.md' },
-        { label: 'all slices', path: '/runs/r1/steps/slice/out/slices.json' },
+        { label: 'slice 1 implement output summary', path: '/runs/r1/steps/build/01-model/implement/out/summary.md', origin: 'declared' },
+        { label: 'all slices', path: '/runs/r1/steps/slice/out/slices.json', origin: 'declared' },
       ]);
       const first = { ...sliced(), slice: { ...sliced().slice!, previous: [] } };
       expect(await resolver.resolve([{ source: 'slice', slice: 'previous', output: 'summary' }], { pipeline, scope: first, node })).toEqual([]);
@@ -170,12 +214,12 @@ describe('ContextResolver', () => {
       ];
       const bundle = await resolver.resolve([], { pipeline, scope: { ...sliced(), extraContext }, node });
       expect(bundle).toEqual([
-        { label: 'Additional context from the user for rerun r2', path: '/x/note-4.md', extra: true },
-        { label: 'Additional context from the user for this step (build:auth-api), rerun r2', path: '/x/note-2.md', extra: true },
-        { label: 'Additional context from the user for this step (build), rerun r2', path: '/x/note-8.md', extra: true },
-        { label: 'Fixed in the previous PR: build:model (Model), rerun r2', path: '/x/note-3.md', extra: true },
-        { label: 'Fixed in an earlier step: impl, rerun r2', path: '/x/note-5.md', extra: true },
-        { label: 'Fixed in the previous PR: build:model/implement (Model), rerun r2: r.md', path: '/x/r.md', extra: true },
+        { label: 'Additional context from the user for rerun r2', path: '/x/note-4.md', origin: 'extra-context' },
+        { label: 'Additional context from the user for this step (build:auth-api), rerun r2', path: '/x/note-2.md', origin: 'extra-context' },
+        { label: 'Additional context from the user for this step (build), rerun r2', path: '/x/note-8.md', origin: 'extra-context' },
+        { label: 'Fixed in the previous PR: build:model (Model), rerun r2', path: '/x/note-3.md', origin: 'extra-context' },
+        { label: 'Fixed in an earlier step: impl, rerun r2', path: '/x/note-5.md', origin: 'extra-context' },
+        { label: 'Fixed in the previous PR: build:model/implement (Model), rerun r2: r.md', path: '/x/r.md', origin: 'extra-context' },
       ]);
       // After the stack: every slice is an earlier step, not "the previous PR".
       const after = await resolver.resolve([], { pipeline, scope: { ...scope, extraContext }, node: 'report' });
@@ -195,8 +239,8 @@ describe('ContextResolver', () => {
     it('gives a stack\'s output after the stack as the list across slices', async () => {
       const bundle = await resolver.resolve([{ source: 'step', step: 'build', output: 'summary' }], { pipeline, scope: sliced(), node: 'report' });
       expect(bundle).toEqual([
-        { label: 'step build output summary (1 of 2)', path: '/s1.md' },
-        { label: 'step build output summary (2 of 2)', path: '/s2.md' },
+        { label: 'step build output summary (1 of 2)', path: '/s1.md', origin: 'declared' },
+        { label: 'step build output summary (2 of 2)', path: '/s2.md', origin: 'declared' },
       ]);
     });
   });

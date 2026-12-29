@@ -34,7 +34,7 @@ function invocation(extra: Partial<AgentInvocation> = {}): AgentInvocation {
     env: { STEP: 'yes' },
     outputDir: join(dir, 'out'),
     repoDirs: { a: join(dir, 'workspace/a') },
-    context: [{ label: 'input scope', path: join(dir, 'inputs/scope.md') }],
+    context: [{ label: 'input scope', path: join(dir, 'inputs/scope.md'), origin: 'declared' }],
     outputs: ['plan.md'],
     ...extra,
   };
@@ -96,7 +96,7 @@ describe('AgentStepExecutor options', () => {
 describe('taskMessage', () => {
   it('lists context, repos and the output dir as paths, never contents', async () => {
     await writeFile(join(dir, 'secret.md'), 'CONTENT-THAT-MUST-NOT-APPEAR');
-    const text = taskMessage(invocation({ context: [{ label: 'file context/secret.md', path: join(dir, 'secret.md') }] }));
+    const text = taskMessage(invocation({ context: [{ label: 'file context/secret.md', path: join(dir, 'secret.md'), origin: 'declared' }] }));
     expect(text).toBe([
       'Write hello.txt in repo a.',
       '',
