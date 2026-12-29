@@ -14,6 +14,10 @@ export interface UiSpeech {
   /** The TTS server's model and voice. */
   readonly ttsModel?: string;
   readonly ttsVoice?: string;
+  /** `false` reads replies literally instead of as a short spoken rundown. */
+  readonly rundown?: boolean;
+  /** The Claude model that writes the spoken rundown; the UI's default (Haiku) when absent. */
+  readonly rundownModel?: string;
 }
 
 /** The environment variables that set the speech services when the flags don't. */
@@ -21,6 +25,7 @@ export const WHISPER_URL_ENV = 'LIMNOS_WHISPER_URL';
 export const TTS_URL_ENV = 'LIMNOS_TTS_URL';
 export const TTS_MODEL_ENV = 'LIMNOS_TTS_MODEL';
 export const TTS_VOICE_ENV = 'LIMNOS_TTS_VOICE';
+export const RUNDOWN_MODEL_ENV = 'LIMNOS_RUNDOWN_MODEL';
 
 /** Kokoro-FastAPI's model and one of the voices it ships. */
 export const DEFAULT_TTS_MODEL = 'kokoro';
@@ -33,7 +38,7 @@ const loadUi = async (): Promise<UiModule> => await import(UI_PACKAGE) as UiModu
 /** `limnos ui`: starts the local UI on 127.0.0.1 (or `--host`) until Ctrl-C, which cancels the runs it started. */
 export class UiCommand implements Command {
   public readonly name = 'ui';
-  public readonly usage = 'ui [--host <addr>] [--port N] [--no-open] [--whisper-url <url>] [--tts-url <url>] [--tts-model <model>] [--tts-voice <voice>]';
+  public readonly usage = 'ui [--host <addr>] [--port N] [--no-open] [--whisper-url <url>] [--tts-url <url>] [--tts-model <model>] [--tts-voice <voice>] [--no-rundown] [--rundown-model <model>]';
   public readonly summary = 'Start the web UI (127.0.0.1, or --host) until Ctrl-C';
   public readonly options = {
     'host': { type: 'string' },
@@ -43,6 +48,8 @@ export class UiCommand implements Command {
     'tts-url': { type: 'string' },
     'tts-model': { type: 'string' },
     'tts-voice': { type: 'string' },
+    'no-rundown': { type: 'boolean' },
+    'rundown-model': { type: 'string' },
   } as const;
 
   constructor(
@@ -67,7 +74,13 @@ export class UiCommand implements Command {
     }
     const ttsModel = this.setting(args.values['tts-model'], TTS_MODEL_ENV) ?? DEFAULT_TTS_MODEL;
     const ttsVoice = this.setting(args.values['tts-voice'], TTS_VOICE_ENV) ?? DEFAULT_TTS_VOICE;
-    const speech: UiSpeech = { ...whisperUrl !== undefined ? { whisperUrl } : {}, ...ttsUrl !== undefined ? { ttsUrl, ttsModel, ttsVoice } : {} };
+    const rundownOff = args.values['no-rundown'] === true;
+    const rundownModel = this.setting(args.values['rundown-model'], RUNDOWN_MODEL_ENV);
+    const speech: UiSpeech = {
+      ...whisperUrl !== undefined ? { whisperUrl } : {},
+      ...ttsUrl !== undefined ? { ttsUrl, ttsModel, ttsVoice } : {},
+      ...rundownOff ? { rundown: false } : rundownModel !== undefined ? { rundownModel } : {},
+    };
     let ui: UiModule;
     try {
       ui = await this.load();
@@ -77,7 +90,7 @@ export class UiCommand implements Command {
     }
     const server = await ui.startUiServer({ config, ...host !== undefined ? { host } : {}, ...port !== undefined ? { port } : {}, open: args.values['no-open'] !== true, ...Object.keys(speech).length > 0 ? { speech } : {} });
     out(`Limnos UI on ${server.url}  (Ctrl-C to stop; runs started from the UI are cancelled)`);
-    out(`  voice: speech to text ${whisperUrl ?? 'off'}, reading aloud ${ttsUrl !== undefined ? `${ttsUrl} (${ttsModel}, voice ${ttsVoice})` : 'off'}`);
+    out(`  voice: speech to text ${whisperUrl ?? 'off'}, reading aloud ${ttsUrl !== undefined ? `${ttsUrl} (${ttsModel}, voice ${ttsVoice}), spoken rundown ${rundownOff ? 'off' : rundownModel ?? 'haiku'}` : 'off'}`);
     if (server.lanUrls !== undefined) {
       for (const lanUrl of server.lanUrls) {
         out(`  on the LAN: ${lanUrl}`);

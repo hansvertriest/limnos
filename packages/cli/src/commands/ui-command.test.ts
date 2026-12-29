@@ -118,6 +118,32 @@ describe('limnos ui', () => {
     expect(calls[1]?.speech).toEqual({ ttsUrl: 'http://127.0.0.1:8880', ttsModel: 'tts-1', ttsVoice: 'af_heart' });
   });
 
+  it('passes the spoken rundown switch and model from the flags, else the environment', async () => {
+    const calls: { speech?: object }[] = [];
+    const ui = (): Promise<UiModule> => Promise.resolve({
+      startUiServer: options => {
+        calls.push(options);
+        return Promise.resolve({ url: 'http://127.0.0.1:4317/', close: () => Promise.resolve() });
+      },
+    });
+    const run = async (argv: string[], env: Record<string, string> = {}): Promise<string> => {
+      const world = setup(ui, env);
+      const running = world.app.main(['ui', '--no-open', '--tts-url', 'http://127.0.0.1:8880', ...argv]);
+      await new Promise(resolve => setTimeout(resolve, 10));
+      world.interrupt();
+      expect(await running).toBe(EXIT_OK);
+      return world.output();
+    };
+    expect(await run([])).toContain('spoken rundown haiku');
+    expect(calls[0]?.speech).not.toHaveProperty('rundown');
+    expect(await run(['--no-rundown'])).toContain('spoken rundown off');
+    expect(calls[1]?.speech).toMatchObject({ rundown: false });
+    await run([], { LIMNOS_RUNDOWN_MODEL: 'claude-haiku-4-5' });
+    expect(calls[2]?.speech).toMatchObject({ rundownModel: 'claude-haiku-4-5' });
+    await run(['--rundown-model', 'sonnet'], { LIMNOS_RUNDOWN_MODEL: 'claude-haiku-4-5' });
+    expect(calls[3]?.speech).toMatchObject({ rundownModel: 'sonnet' });
+  });
+
   it('rejects a speech URL that is not http(s)', async () => {
     const bad = setup(() => Promise.reject(new Error('not loaded')));
     expect(await bad.app.main(['ui', '--tts-url', 'ftp://x'])).toBe(EXIT_USAGE);

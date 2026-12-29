@@ -126,7 +126,7 @@ export class VoiceStore {
     try {
       speech = await this.deps.api.speechStatus();
     } catch {
-      speech = { transcribe: false, speak: false };
+      speech = { transcribe: false, speak: false, rundown: false };
     }
     this.dispatch({ type: 'speech', speech });
     if (!speech.transcribe && this.current.value.session !== 'off') {

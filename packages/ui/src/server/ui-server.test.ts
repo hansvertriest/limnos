@@ -158,7 +158,7 @@ describe('the UI server', () => {
 
   it('serves the speech routes behind the same guard; no services configured means no voice', async () => {
     const host = `127.0.0.1:${server.port}`;
-    expect(await call<SpeechStatus>('GET', routes.speech())).toEqual({ status: 200, body: { transcribe: false, speak: false } });
+    expect(await call<SpeechStatus>('GET', routes.speech())).toEqual({ status: 200, body: { transcribe: false, speak: false, rundown: false } });
     expect(await raw(routes.speech(), { host, origin: 'http://evil.example' })).toBe(403);
     expect((await call<ApiError>('POST', routes.speechSpeak(), { text: 'hi' })).status).toBe(503);
   });

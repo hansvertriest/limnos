@@ -8,8 +8,9 @@
  */
 /**
  * @entity speech-settings
- * @holds How the UI server reaches speech services: the speech-to-text (whisper.cpp `whisper-server`) URL and the language it listens for, and the text-to-speech (OpenAI-compatible `/v1/audio/speech`) URL, model and voice.
- * @invariant Each service is optional and offered only when its URL is set; nothing is hardcoded and nothing goes to a cloud service unless its URL points there.
+ * @holds How the UI server reaches speech services: the speech-to-text (whisper.cpp `whisper-server`) URL and the language it listens for, the text-to-speech (OpenAI-compatible `/v1/audio/speech`) URL, model and voice, and the spoken rundown: on (the default) or off, and its model (Haiku by default).
+ * @invariant Each speech service is optional and offered only when its URL is set; nothing is hardcoded and nothing goes to a cloud service unless its URL points there.
+ * @invariant The spoken rundown goes only to the Claude backend the Review Buddy already uses, with nothing the buddy didn't already see; with it off the voice reads replies literally.
  */
 export interface SpeechSettings {
   /** A whisper.cpp `whisper-server`, e.g. `http://127.0.0.1:8080`. */
@@ -22,6 +23,10 @@ export interface SpeechSettings {
   readonly ttsModel?: string;
   /** Defaults to `af_heart`. */
   readonly ttsVoice?: string;
+  /** Say each long buddy reply as a short spoken rundown; on unless `false`. */
+  readonly rundown?: boolean;
+  /** The model that writes the rundown; defaults to `haiku`. */
+  readonly rundownModel?: string;
 }
 
 /** A speech service failed (unreachable, a bad answer); the route answers 502 and logs the message. */

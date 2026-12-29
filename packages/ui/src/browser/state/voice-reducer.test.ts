@@ -3,7 +3,7 @@ import { VOICE_LABEL, VoiceReducer, canSpeak, voiceHint, voicePhase } from './vo
 import type { VoiceState } from './voice-state';
 
 const reducer = new VoiceReducer();
-const FULL = { transcribe: true, speak: true };
+const FULL = { transcribe: true, speak: true, rundown: false };
 
 function state(overrides: Partial<VoiceState> = {}): VoiceState {
   return { ...reducer.initial('push-to-talk'), speech: FULL, session: 'on', ...overrides };
@@ -12,7 +12,7 @@ function state(overrides: Partial<VoiceState> = {}): VoiceState {
 describe('voice-reducer phase', () => {
   it('names each state', () => {
     expect(voicePhase(state({ speech: null }), false)).toBe('unavailable');
-    expect(voicePhase(state({ speech: { transcribe: false, speak: true } }), false)).toBe('unavailable');
+    expect(voicePhase(state({ speech: { transcribe: false, speak: true, rundown: false } }), false)).toBe('unavailable');
     expect(voicePhase(state({ session: 'off' }), false)).toBe('off');
     expect(voicePhase(state({ session: 'starting' }), false)).toBe('starting');
     expect(voicePhase(state({ session: 'blocked' }), false)).toBe('blocked');
@@ -38,13 +38,13 @@ describe('voice-reducer phase', () => {
 describe('voice-reducer hint', () => {
   it('says why the mic can not be used, or that replies are text only', () => {
     expect(voiceHint(state({ speech: null }))).toBeNull();
-    expect(voiceHint(state({ speech: { transcribe: false, speak: false } }))).toContain('--whisper-url');
+    expect(voiceHint(state({ speech: { transcribe: false, speak: false, rundown: false } }))).toContain('--whisper-url');
     expect(voiceHint(state({ session: 'blocked', failure: 'Microphone blocked: allow it' }))).toBe('Microphone blocked: allow it');
     expect(voiceHint(state({ session: 'blocked' }))).toBe('The microphone is blocked.');
-    expect(voiceHint(state({ speech: { transcribe: true, speak: false } }))).toContain('--tts-url');
+    expect(voiceHint(state({ speech: { transcribe: true, speak: false, rundown: false } }))).toContain('--tts-url');
     expect(voiceHint(state())).toBeNull();
     expect(canSpeak(state())).toBe(true);
-    expect(canSpeak(state({ speech: { transcribe: true, speak: false } }))).toBe(false);
+    expect(canSpeak(state({ speech: { transcribe: true, speak: false, rundown: false } }))).toBe(false);
   });
 });
 

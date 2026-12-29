@@ -105,7 +105,7 @@ class FakePlayback implements ConversationPlayback {
   }
 }
 
-function setup(speech: SpeechStatus = { transcribe: true, speak: true }, mode: VoiceMode = 'push-to-talk') {
+function setup(speech: SpeechStatus = { transcribe: true, speak: true, rundown: false }, mode: VoiceMode = 'push-to-talk') {
   const buddy = new FakeBuddy();
   const playback = new FakePlayback();
   let listener: FakeListener | undefined;
@@ -151,7 +151,7 @@ describe('voice-store push to talk', () => {
   });
 
   it('does nothing without speech to text', async () => {
-    const world = setup({ transcribe: false, speak: false });
+    const world = setup({ transcribe: false, speak: false, rundown: false });
     await world.voice.check();
     world.voice.press();
     await flush();
@@ -204,7 +204,7 @@ describe('voice-store fix cards', () => {
   });
 
   it('does not say Logged when replies are text only', async () => {
-    const world = setup({ transcribe: true, speak: false });
+    const world = setup({ transcribe: true, speak: false, rundown: false });
     world.buddy.state.value = buddyState({ entries: [proposal('pending')] });
     await on(world);
     world.listener.events.utterance('log it');
@@ -267,7 +267,7 @@ describe('voice-store session', () => {
   });
 
   it('hands-free does not listen while a reply is read', async () => {
-    const world = setup({ transcribe: true, speak: true }, 'hands-free');
+    const world = setup({ transcribe: true, speak: true, rundown: false }, 'hands-free');
     await on(world);
     expect(world.listener.calls[0]).toBe('start:voice');
     world.playback.playing.value = true;
