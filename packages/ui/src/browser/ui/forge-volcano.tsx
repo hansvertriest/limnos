@@ -1,4 +1,6 @@
-import { useEffect, useState } from 'preact/hooks';
+import { signal } from '@preact/signals';
+import type { ReadonlySignal } from '@preact/signals';
+import { useEffect, useMemo } from 'preact/hooks';
 import { seededRandom, VolcanoScene } from '../presentation/volcano-scene';
 import type { VolcanoActivity, VolcanoLine } from '../presentation/volcano-scene';
 
@@ -16,37 +18,53 @@ export interface VolcanoFrame {
 
 /**
  * Steps one volcano scene for the screen. A still frame when the volcano is cold or the user
- * prefers reduced motion.
+ * prefers reduced motion; no ticks while the tab is hidden. The frame is a signal, so only the
+ * components that read it (`ForgeVolcano`, `LavaChannel`) re-render on a tick, not the screen.
  */
-export function useVolcano(activity: VolcanoActivity): VolcanoFrame {
-  const [frame, setFrame] = useState<VolcanoFrame>(() => snapshot(warmScene(activity)));
+export function useVolcano(activity: VolcanoActivity): ReadonlySignal<VolcanoFrame> {
+  // One signal for the screen's lifetime; the effect replaces its frame when the activity changes.
+  const frame = useMemo(() => signal<VolcanoFrame>(snapshot(warmScene(activity))), []);
   useEffect(() => {
     const scene = warmScene(activity);
-    setFrame(snapshot(scene));
+    frame.value = snapshot(scene);
     if (activity === 'cold' || matchMedia('(prefers-reduced-motion: reduce)').matches) {
       return undefined;
     }
-    const timer = setInterval(() => {
-      scene.step();
-      setFrame(snapshot(scene));
-    }, TICK_MS);
-    return () => clearInterval(timer);
-  }, [activity]);
+    let timer: ReturnType<typeof setInterval> | undefined;
+    const sync = (): void => {
+      if (document.hidden) {
+        clearInterval(timer);
+        timer = undefined;
+      } else if (timer === undefined) {
+        timer = setInterval(() => {
+          scene.step();
+          frame.value = snapshot(scene);
+        }, TICK_MS);
+      }
+    };
+    sync();
+    document.addEventListener('visibilitychange', sync);
+    return () => {
+      document.removeEventListener('visibilitychange', sync);
+      clearInterval(timer);
+    };
+  }, [activity, frame]);
   return frame;
 }
 
 /** The home screen's ASCII volcano, with the crater's glow behind it. */
-export function ForgeVolcano({ frame, activity }: { readonly frame: VolcanoFrame; readonly activity: VolcanoActivity }) {
+export function ForgeVolcano({ frame, activity }: { readonly frame: ReadonlySignal<VolcanoFrame>; readonly activity: VolcanoActivity }) {
+  const { heat, lines } = frame.value;
   return (
-    <div class={`glow ${activity}`} style={{ '--heat': String(frame.heat) }}>
-      <Ascii class="vol" lines={frame.lines} />
+    <div class={`glow ${activity}`} style={{ '--heat': String(heat) }}>
+      <Ascii class="vol" lines={lines} />
     </div>
   );
 }
 
 /** The lava channel from the volcano's foot down to the running runs. */
-export function LavaChannel({ frame }: { readonly frame: VolcanoFrame }) {
-  return <Ascii class="vol chan" lines={frame.channel} />;
+export function LavaChannel({ frame }: { readonly frame: ReadonlySignal<VolcanoFrame> }) {
+  return <Ascii class="vol chan" lines={frame.value.channel} />;
 }
 
 function Ascii({ lines, class: className }: { readonly lines: readonly VolcanoLine[]; readonly class: string }) {
