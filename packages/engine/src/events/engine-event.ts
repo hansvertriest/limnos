@@ -1,6 +1,6 @@
 /**
  * @entity engine-event
- * @holds A typed event: RunStarted/Finished/Failed, PauseRequested/PauseCancelled, RunPaused/RunResumed, StepStarted/Finished/Failed/Reused, SliceStarted/Finished/Failed, BranchCreated, Committed, Replayed, Log, Message (agent text and tool activity), Warning. Each carries run id, sequence number, time and step-path; git events carry the repo name; StepFinished carries cost and turns. RunStarted carries the mode and the number of extra context entries; PauseRequested carries `after` for a targeted request; StepStarted carries `patch: true` for a patched node; Replayed carries repo, branch, the commits replayed and the new tip, or the conflicted files when the replay was left for the agent. A reused slice emits only the StepReused events of its nodes, no Slice events.
+ * @holds A typed event: RunStarted/Finished/Failed, PauseRequested/PauseCancelled, RunPaused/RunResumed, StepStarted/Finished/Failed/Reused, SliceStarted/Finished/Failed, BranchCreated, Committed, Replayed, Log, Message (agent text and tool activity), Warning. Each carries run id, sequence number, time and step-path; git events carry the repo name; StepFinished carries cost and turns. RunStarted carries the mode and the number of extra context entries; PauseRequested carries `after` for a targeted request; StepStarted carries `patch: true` for a patched node; Warning carries `source: 'step'` (with the node's path) for a step's own warning, none for the engine's; Replayed carries repo, branch, the commits replayed and the new tip, or the conflicted files when the replay was left for the agent. A reused slice emits only the StepReused events of its nodes, no Slice events.
  * @invariant Plain data, JSON-serialisable: the same objects go to subscribers and events.jsonl.
  * @invariant Carries no presentation (no colours, no formatted text beyond the agent's own messages).
  * @dependsOn step-path, fingerprint, run
@@ -95,6 +95,8 @@ export type EventBody =
     readonly path?: string;
     /** A reused node whose fingerprint differs from its parent's: the components that changed. */
     readonly changed?: readonly FingerprintComponent[];
+    /** `step`: the node at `path` gave this warning itself. Absent for the engine's own warnings. */
+    readonly source?: 'step';
   };
 
 /** @entity engine-event */

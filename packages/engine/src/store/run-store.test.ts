@@ -255,6 +255,34 @@ describe('RunStore', () => {
     expect(await store.copyNode(parent, id, 'missing')).toBeUndefined();
   });
 
+  it('adds step warnings to run.json one after another, keeps them when the run record is written again, and counts them in the summary', async () => {
+    const id = await store.createRun();
+    await store.writeRun(run(id));
+    await Promise.all([
+      store.appendStepWarning(id, { path: 'scope', message: 'one' }),
+      store.writeRun(run(id, { status: 'succeeded' })),
+      store.appendStepWarning(id, { path: 'build/01-a/implement', message: 'two' }),
+    ]);
+    // A run record held in memory has no stepWarnings: writing it keeps the stored list.
+    await store.writeRun(run(id, { status: 'succeeded', warnings: ['engine'] }));
+    const read = await store.readRun(id);
+    expect(read).toMatchObject({ status: 'succeeded', formatVersion: 4, warnings: ['engine'] });
+    expect(read?.stepWarnings).toEqual([{ path: 'scope', message: 'one' }, { path: 'build/01-a/implement', message: 'two' }]);
+    expect((await store.listRuns())[0]?.stepWarnings).toBe(2);
+
+    const quiet = await store.createRun();
+    await store.writeRun(run(quiet, { startedAt: '2026-12-23T14:13:00Z' }));
+    expect(JSON.parse(await readFile(join(store.runDir(quiet), 'run.json'), 'utf8'))).not.toHaveProperty('stepWarnings');
+    expect((await store.listRuns())[0]).toMatchObject({ id: quiet, stepWarnings: 0 });
+  });
+
+  it('copies a node with its warnings', async () => {
+    const parent = await store.createRun();
+    const id = await store.createRun();
+    await store.writeStepRun(parent, { ...stepRun('scope', 0), warnings: ['too many open questions'] });
+    expect((await store.copyNode(parent, id, 'scope'))?.warnings).toEqual(['too many open questions']);
+  });
+
   it('makes scratch stores that read existing runs from runs/ and write new ones elsewhere, removed by dispose', async () => {
     const parent = await store.createRun();
     await store.writeRun(run(parent));

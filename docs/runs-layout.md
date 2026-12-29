@@ -26,7 +26,9 @@ component `basis`, the `Replayed` event and `StepStarted.patch`), so it is still
 that doesn't know them can ignore them. The same goes for `owner` in `run.json`. Repo context
 added only the fingerprint component `repoContext` and the optional `status.json` field `repos`, so
 it is still version 4; a node without `repos` (an older run) just doesn't say which repos it got
-context for.
+context for. Step warnings added only optional fields (`warnings` in `status.json`, `stepWarnings`
+in `run.json`), `Warning.source` and a `run.log` line, so it is still version 4: a run without them
+has no step warnings.
 
 ## Run id
 
@@ -167,7 +169,8 @@ only read it, if at all: a run with a `claim.json` is being taken up right now.
 | `costUsd` | number | Total agent cost of the nodes this run executed (reused nodes count 0) |
 | `tokens` | `{ input, output }` | Token totals, same rule |
 | `error` | string? | Why the run failed; `the run was cancelled` after a cancel (Ctrl-C) |
-| `warnings` | string[] | E.g. reused steps whose fingerprint changed, inherited extra-context targets that match nothing |
+| `warnings` | string[] | The engine's own warnings, e.g. reused steps whose fingerprint changed, inherited extra-context targets that match nothing. Never a step's own warnings |
+| `stepWarnings` | `{ path, message }[]`? | The steps' own warnings in the order they were given, each with its node's storage path; a reused node's warnings are included. Absent when there are none |
 | `owner` | `{ pid, host }`? | The process that executes the run (its pid, and `os.hostname()`); absent in runs written before it was recorded |
 
 An extra context entry (`extraContext[]`), in the order the agent gets them:
@@ -282,6 +285,7 @@ key) and `branch` (the slice branch name).
 | `patchedFrom` | string? | Patched nodes (patch mode): the run whose result this node patched |
 | `replayed` | object? | Patched nodes: the parent's commits it replayed onto the branch before it ran, by repo name, SHAs oldest first (the parent's SHAs; the new ones are on the branch) |
 | `resolvedConflicts` | `{ repo, files }[]`? | Patched agent nodes: the replay conflicts it resolved, per repo the files that conflicted |
+| `warnings` | string[]? | The step's own warnings (the `warn` tool, `$LIMNOS_WARNINGS`), in the order given: one line each, at most 300 characters, at most 10, no duplicates. A failed node keeps them, a reused node keeps its parent's, a patched or fresh node starts without. Not part of the fingerprint. Absent when there are none; a stack has none of its own |
 | `repos` | string[]? | Agent nodes: the node's repos, whose repo context it was given: every repo of the run for a top-level node, inside a stack the repos its slice lists (all when it lists none). A reused node keeps its parent's. Absent on runs before repo context |
 
 **`order`**: top-level steps get `0, 1, 2, …` (their index). A stack's sub-nodes get fractional
@@ -328,7 +332,7 @@ Every event the run published, in order. Each line is one object with the envelo
 | `Replayed` | `repo`, `branch`, `path`, `commits` (the parent's SHAs replayed), `tip?` (the new head, when it applied cleanly), `conflicted?` (the files, when the replay conflicted and was left in the worktree for the agent) |
 | `Log` | `path`, `stream` (`stdout` \| `stderr`), `text` |
 | `Message` | `path`, `role` (`assistant` \| `tool`), `text` |
-| `Warning` | `message`, `path?`, `changed?` (fingerprint components that changed) |
+| `Warning` | `message`, `path?`, `changed?` (fingerprint components that changed), `source?` (`step`: the node at `path` gave it itself; it is in its `warnings` and the run's `stepWarnings`. A reused node's warnings are published again after its `StepReused`. Absent for the engine's own warnings) |
 
 State files are written before the matching event, so a client that reacts to an event can read
 the new state.
@@ -353,4 +357,4 @@ node's files and `events.jsonl`).
 | `BranchCreated` | `<repo>: branch <branch> at <sha>` |
 | `Committed` | `<repo>: <path> committed <sha> on <branch>` |
 | `Replayed` | `<repo>: <path> replayed <n> commit(s) on <branch>, now at <sha>`, or `<repo>: <path> replay of <n> commit(s) conflicted in <files>; left for the agent` |
-| `Warning` | `warning[ <path>]: <message>` |
+| `Warning` | `warning[ <path>]: <message>`; a step's own warning: `step warning <path>: <message>` |

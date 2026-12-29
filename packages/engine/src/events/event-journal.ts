@@ -1,7 +1,7 @@
 /**
  * @mechanic event-journal
  * @responsibility Persist every event of a run as `events.jsonl` and a plain `run.log`.
- * @hides A subscriber on the event bus. Hides line formats and appending through run-store paths. It is how out-of-process clients follow or replay a run.
+ * @hides A subscriber on the event bus. Hides line formats (a step's own warning reads `step warning <path>: <message>`) and appending through run-store paths. It is how out-of-process clients follow or replay a run.
  * @interface attach(run id) on run start → detach at the end; append(run id, event) for an event written outside a run's bus.
  * @dependsOn event-bus, run-store, engine-event
  * @rejected Having the runner write log lines next to emitting events: two code paths that drift and double every call site.
@@ -101,6 +101,9 @@ function logLine(event: EngineEvent): string | undefined {
         ? `${event.repo}: ${event.path} replay of ${event.commits.length} commit(s) conflicted in ${event.conflicted.join(', ')}; left for the agent`
         : `${event.repo}: ${event.path} replayed ${event.commits.length} commit(s) on ${event.branch}${event.tip !== undefined ? `, now at ${event.tip}` : ''}`;
     case 'Warning':
+      if (event.source === 'step') {
+        return `step warning ${event.path ?? '?'}: ${event.message}`;
+      }
       return `warning${event.path !== undefined ? ` ${event.path}` : ''}: ${event.message}`;
     case 'Log':
     case 'Message':

@@ -45,4 +45,14 @@ describe('EventJournal', () => {
     expect(lines).toHaveLength(1);
     expect(lines[0]).toMatch(/ warning: could not write the run journal/);
   });
+
+  it('writes a step\'s own warning as its own run.log line', () => {
+    const lines: string[] = [];
+    const bus = new EventBus();
+    new EventJournal(bus, { appendEvent: () => undefined, appendRunLog: (_id, line) => lines.push(line) }).attach('r1');
+    bus.publish({ runId: 'r1', type: 'Warning', path: 'scope', message: 'too many open questions', source: 'step' });
+    bus.publish({ runId: 'r1', type: 'Warning', path: 'scope', message: 'reused step changed' });
+    expect(lines[0]).toMatch(/ step warning scope: too many open questions$/);
+    expect(lines[1]).toMatch(/ warning scope: reused step changed$/);
+  });
 });

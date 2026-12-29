@@ -15,6 +15,7 @@ let calls: { prompt: string; options: Options }[];
 const sink: ExecutionSink = {
   log: () => undefined,
   message: (role, text) => messages.push([role, text]),
+  warning: raw => Promise.resolve({ kept: true as const, message: raw }),
 };
 
 /** A fake `query()` that records its call and yields the scripted messages. */

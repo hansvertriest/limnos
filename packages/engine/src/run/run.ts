@@ -1,6 +1,6 @@
 /**
  * @entity run
- * @holds A run's record (run.json): formatVersion (4), id (`20261223-1412-a3f`), pipeline name, input values, repo bindings, parent + from + mode (reruns), extra context (entries with their targets), to, status (running, paused, succeeded, failed), for a paused run the node it paused before, timings, cost and token totals, warnings (e.g. changed earlier steps, dropped slices, inherited extra-context targets that match nothing), and the owner (pid and host of the process that executes it). A list view uses a summary of it (id, pipeline, status, mode, parent, duration, cost); the summary and the details also carry the run's pending pause request, read from its file.
+ * @holds A run's record (run.json): formatVersion (4), id (`20261223-1412-a3f`), pipeline name, input values, repo bindings, parent + from + mode (reruns), extra context (entries with their targets), to, status (running, paused, succeeded, failed), for a paused run the node it paused before, timings, cost and token totals, warnings (the engine's own: e.g. changed earlier steps, dropped slices, inherited extra-context targets that match nothing), `stepWarnings` (the steps' own warnings, each its node's path and message, reused nodes' included), and the owner (pid and host of the process that executes it). A list view uses a summary of it (id, pipeline, status, mode, parent, duration, cost, the step-warning count); the summary and the details also carry the run's pending pause request, read from its file.
  * @invariant formatVersion is written on every run; readers refuse a format they don't know.
  * @invariant A parent run is never changed by its reruns.
  * @invariant Status is written after every state change, so a crashed run is still readable.
@@ -45,9 +45,21 @@ export interface Run {
   readonly costUsd: number;
   readonly tokens: TokenUsage;
   readonly error?: string;
+  /** The engine's own warnings (changed reused steps, dropped slices, …); a step's own warnings are in `stepWarnings`. */
   readonly warnings: readonly string[];
+  /** The steps' own warnings, in the order they were given; reused nodes' warnings included. Absent when there are none. */
+  readonly stepWarnings?: readonly StepWarning[];
   /** The process that executes the run; absent in runs written before it was recorded. */
   readonly owner?: RunOwner;
+}
+
+/**
+ * One step's own warning in `run.json`: the node's step-path in storage form and the warning as kept.
+ * @entity run
+ */
+export interface StepWarning {
+  readonly path: string;
+  readonly message: string;
 }
 
 /**
@@ -105,6 +117,8 @@ export interface RunSummary {
   readonly costUsd: number;
   /** A paused run: the node it resumes with. */
   readonly pausedBefore?: string;
+  /** How many warnings the run's steps gave (engine warnings not counted). */
+  readonly stepWarnings: number;
   /** A running run with a pending plain pause request: it pauses before its next node. */
   readonly pauseRequested?: true;
   /** A running run with a pending targeted pause request: the node it pauses after (user form). */
@@ -135,6 +149,7 @@ export function summarize(run: Run, pauseRequest?: PauseRequest): RunSummary {
     startedAt: run.startedAt,
     ...run.durationMs !== undefined ? { durationMs: run.durationMs } : {},
     costUsd: run.costUsd,
+    stepWarnings: run.stepWarnings?.length ?? 0,
     ...run.pausedBefore !== undefined ? { pausedBefore: run.pausedBefore } : {},
     ...pending !== undefined && pending.after === undefined ? { pauseRequested: true as const } : {},
     ...pending?.after !== undefined ? { pauseAfter: pending.after } : {},

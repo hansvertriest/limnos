@@ -2,18 +2,24 @@
  * @mechanic step-executor
  * @responsibility Define how one resolved step is executed, independent of its kind.
  * @hides A Strategy interface plus a registry (Factory) by step kind. Hides which executor runs a kind; the step-runner never branches on kind.
- * @interface execute(step-invocation, sink, abort signal?) → step-result, where sink receives message and log entries as they happen; an aborted signal stops the step and fails it as cancelled. Registry: executorFor(kind) → executor or an error.
- * @dependsOn step-invocation, step-result, engine-event
+ * @interface execute(step-invocation, sink, abort signal?) → step-result, where sink receives message and log entries as they happen and the step's raw warnings (warning(raw) → kept | dropped(reason)); an aborted signal stops the step and fails it as cancelled. Registry: executorFor(kind) → executor or an error.
+ * @dependsOn step-invocation, step-result, engine-event, step-warnings
  * @rejected A switch on kind inside the runner: every new kind (later: loop, checks) edits the runner.
  */
 import type { LogStream } from '../events/engine-event.js';
 import type { StepInvocation } from './step-invocation.js';
 import type { StepResult } from './step-result.js';
+import type { WarningOutcome } from '../warnings/step-warnings.js';
 
 /** Receives what a step produces while it runs. */
 export interface ExecutionSink {
   log(stream: LogStream, text: string): void;
   message(role: 'assistant' | 'tool', text: string): void;
+  /**
+   * A warning the step gives about its own work, as raw text. It never fails or blocks the step
+   * (r19); the answer says whether it was kept or why it was dropped (step-warnings decides).
+   */
+  warning(raw: string): Promise<WarningOutcome>;
 }
 
 /** The error of a step that was stopped because its run was cancelled. */

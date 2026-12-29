@@ -12,6 +12,7 @@ let logs: [string, string][];
 const sink: ExecutionSink = {
   log: (stream, text) => logs.push([stream, text]),
   message: () => undefined,
+  warning: raw => Promise.resolve({ kept: true as const, message: raw }),
 };
 
 function invocation(command: string, env: Record<string, string> = {}): CommandInvocation {
@@ -60,6 +61,7 @@ describe('CommandStepExecutor', () => {
         }
       },
       message: () => undefined,
+      warning: raw => Promise.resolve({ kept: true as const, message: raw }),
     }, cancel.signal);
     const result = await running;
     expect(result).toMatchObject({ ok: false, error: 'cancelled' });
@@ -76,6 +78,7 @@ describe('CommandStepExecutor', () => {
         }
       },
       message: () => undefined,
+      warning: raw => Promise.resolve({ kept: true as const, message: raw }),
     }, cancel.signal);
     const result = await running;
     expect(result).toMatchObject({ ok: false, error: 'cancelled' });
@@ -94,6 +97,7 @@ describe('CommandStepExecutor', () => {
         }
       },
       message: () => undefined,
+      warning: raw => Promise.resolve({ kept: true as const, message: raw }),
     }, cancel.signal);
     const result = await running;
     expect(result).toMatchObject({ ok: false, error: 'cancelled' });

@@ -1,8 +1,8 @@
 /**
  * @mechanic run-store
  * @responsibility Be the only reader and writer of the documented `runs/<id>/` layout.
- * @hides A repository (Repository pattern) over the file system. Hides the folder layout, file names, formatVersion, run-id generation, atomic writes (write-then-rename so a crash never leaves a half file), the pipeline/context/input snapshot, the `extra-context/` folder (per run that added entries, each text as its own `note-<n>.md` and copies of its files; each entry's target recorded in run.json), transcript appends, copying a reused node from a parent run, seeding a patched node's output dir with copies of its previous outputs, scratch stores (a temporary folder for dry runs that reads existing runs from the real one), the pause request file and the claim file (`claim.json`, created exclusively). Layout version 4: it writes 4 and still reads 3, 2 and 1; a v3 or v2 run reads with every entry untargeted (its shared `note.md` as one text entry) and, written back as v2 or v3, keeps its extra context as stored; a v1 run as a reforge without extra context.
- * @interface createRun() → run id + folders; writePauseRequest(id, { after? }) / readPauseRequest(id) → pause-request | none / removePauseRequest(id); create/read/removeClaim(id) (an exclusive create); snapshot(pipeline files, inputs, root); snapshotExtraContext(bound entries) → stored entries; readExtraContext(id) → entries with their text; write/read run, step-run, refs; nodeDirs(step-path) → output and context dirs; appendTranscript / appendLog / appendEvent; copyNode(parent, run, step-path) → the node's state with its paths moved into the run; seedOutputs(previous result, run, step-path) → copies of a patched node's previous outputs in its output dir; listRuns(filter) → summaries, each with its pending pause request; readOutput, readTranscript; readLog(id, step-path, stream) → a command's stdout or stderr; readContext(id, step-path) → the files in the node's context folder with their labels; nodeFiles(id, step-run) → where its outputs, transcript, logs and context files are, unread; scratch() → a scratch store and its dispose().
+ * @hides A repository (Repository pattern) over the file system. Hides the folder layout, file names, formatVersion, run-id generation, atomic writes (write-then-rename so a crash never leaves a half file), the pipeline/context/input snapshot, the `extra-context/` folder (per run that added entries, each text as its own `note-<n>.md` and copies of its files; each entry's target recorded in run.json), transcript appends, copying a reused node from a parent run, seeding a patched node's output dir with copies of its previous outputs, scratch stores (a temporary folder for dry runs that reads existing runs from the real one), the pause request file and the claim file (`claim.json`, created exclusively), the optional `warnings` of a node and `stepWarnings` of a run (written one after another, never dropped by a later write of the run record, kept with a copied node). Layout version 4: it writes 4 and still reads 3, 2 and 1; a v3 or v2 run reads with every entry untargeted (its shared `note.md` as one text entry) and, written back as v2 or v3, keeps its extra context as stored; a v1 run as a reforge without extra context.
+ * @interface createRun() → run id + folders; writePauseRequest(id, { after? }) / readPauseRequest(id) → pause-request | none / removePauseRequest(id); create/read/removeClaim(id) (an exclusive create); snapshot(pipeline files, inputs, root); snapshotExtraContext(bound entries) → stored entries; readExtraContext(id) → entries with their text; write/read run, step-run, refs; appendStepWarning(id, entry); nodeDirs(step-path) → output and context dirs; appendTranscript / appendLog / appendEvent; copyNode(parent, run, step-path) → the node's state with its paths moved into the run; seedOutputs(previous result, run, step-path) → copies of a patched node's previous outputs in its output dir; listRuns(filter) → summaries, each with its pending pause request and step-warning count; readOutput, readTranscript; readLog(id, step-path, stream) → a command's stdout or stderr; readContext(id, step-path) → the files in the node's context folder with their labels; nodeFiles(id, step-run) → where its outputs, transcript, logs and context files are, unread; scratch() → a scratch store and its dispose().
  * @dependsOn run, step-run, refs, step-path-codec, pipeline, engine-event, validation-error, extra-context, pause-request
  * @rejected Each component writing its own files: the layout is a public contract, and scattered writers break it silently.
  * @invariant The layout it writes is exactly the documented one; a layout change bumps formatVersion.
@@ -18,7 +18,7 @@ import type { BoundExtraContext, ExtraContextEntry, ExtraContextItem } from '../
 import type { Refs } from '../run/refs.js';
 import { READABLE_FORMAT_VERSIONS, RUN_FORMAT_VERSION, summarize } from '../run/run.js';
 import type { PauseRequest } from '../run/pause-request.js';
-import type { InputValue, Run, RunClaim, RunSummary } from '../run/run.js';
+import type { InputValue, Run, RunClaim, RunSummary, StepWarning } from '../run/run.js';
 import type { StepRun } from '../run/step-run.js';
 import { stepPathCodec } from '../step-path/step-path-codec.js';
 
@@ -112,6 +112,8 @@ export interface ScratchRunStore {
 export class RunStore {
   /** Scratch stores only: the ids this store created, which live in `runsDir`; any other id lives in `readsFrom`. */
   private readonly own = new Set<string>();
+  /** The pending `run.json` write of each run, so writes of one run happen one after another. */
+  private readonly runWrites = new Map<string, Promise<void>>();
 
   constructor(
     private readonly runsDir: string,
@@ -269,9 +271,45 @@ export class RunStore {
    * extra context as stored: the read merged its shared `note.md` texts, which can't be split again.
    */
   public async writeRun(run: Run): Promise<void> {
-    const file = join(this.runDir(run.id), RUN_FILE);
-    const stored = run.formatVersion === 2 || run.formatVersion === 3 ? await readJson<Run>(file) : undefined;
-    await writeJsonAtomic(file, stored?.extraContext !== undefined ? { ...run, extraContext: stored.extraContext } : run);
+    await this.serialized(run.id, async () => {
+      const file = join(this.runDir(run.id), RUN_FILE);
+      const stored = await readJson<Run>(file).catch(() => undefined);
+      const legacy = run.formatVersion === 2 || run.formatVersion === 3;
+      const { stepWarnings: given, ...rest } = run;
+      // The stored list wins: appendStepWarning adds to it, so a run record held in memory never drops a warning.
+      const stepWarnings = stored?.stepWarnings ?? given;
+      await writeJsonAtomic(file, {
+        ...rest,
+        ...legacy && stored?.extraContext !== undefined ? { extraContext: stored.extraContext } : {},
+        ...stepWarnings !== undefined && stepWarnings.length > 0 ? { stepWarnings } : {},
+      });
+    });
+  }
+
+  /** Adds a step's own warning to `run.json`'s `stepWarnings`, keeping everything else as stored. */
+  public async appendStepWarning(id: string, warning: StepWarning): Promise<void> {
+    await this.serialized(id, async () => {
+      const file = join(this.runDir(id), RUN_FILE);
+      const stored = await readJson<Run>(file);
+      if (stored === undefined) {
+        throw new Error(`run ${id} has no run.json`);
+      }
+      await writeJsonAtomic(file, { ...stored, stepWarnings: [...stored.stepWarnings ?? [], warning] });
+    });
+  }
+
+  /** Runs the writes of one run's `run.json` one after another, so a read-modify-write never loses another write. */
+  private serialized(id: string, write: () => Promise<void>): Promise<void> {
+    const before = this.runWrites.get(id) ?? Promise.resolve();
+    const next = before.then(write, write);
+    const settled = next.catch(() => undefined);
+    this.runWrites.set(id, settled);
+    void settled.then(() => {
+      if (this.runWrites.get(id) === settled) {
+        this.runWrites.delete(id);
+      }
+    });
+    return next;
   }
 
   /** The run record, or undefined if there is no such run (or `id` is no run id). Throws for a format it doesn't know. */

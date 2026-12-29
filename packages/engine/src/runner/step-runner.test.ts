@@ -147,3 +147,91 @@ describe('StepRunner', () => {
     expect(changed.stepRun.fingerprint).toEqual(parentRun.fingerprint);
   });
 });
+
+describe('StepRunner step warnings', () => {
+  /** An executor that gives the warnings, writes files.txt and reports ok or not. */
+  function warningExecutor(raws: readonly string[], ok = true, answers: string[] = []): StepExecutor {
+    return {
+      async execute(invocation, sink) {
+        invocations.push(invocation);
+        for (const raw of raws) {
+          const outcome = await sink.warning(raw);
+          answers.push(outcome.kept ? `kept:${outcome.message}` : `dropped:${outcome.reason}`);
+        }
+        await writeFile(join(invocation.outputDir, 'files.txt'), 'x');
+        return ok ? { ok: true, exitCode: 0, durationMs: 3 } : { ok: false, exitCode: 1, error: 'the command exited with code 1', durationMs: 3 };
+      },
+    };
+  }
+
+  async function writeRunRecord(id: string): Promise<void> {
+    await store.writeRun({
+      formatVersion: 4, id, pipeline: 'p', pipelineFile: '/p.yaml', inputs: {}, repos: {}, extraContext: [], status: 'running',
+      startedAt: new Date().toISOString(), costUsd: 0, tokens: { input: 0, output: 0 }, warnings: [],
+    });
+  }
+
+  beforeEach(async () => {
+    await writeRunRecord(runId);
+  });
+
+  it('writes a kept warning to the node and the run before publishing it, and answers what became of each', async () => {
+    const seen: string[] = [];
+    bus.subscribe(event => {
+      if (event.type === 'Warning') {
+        void Promise.all([store.readStepRun(runId, 'list'), store.readRun(runId)])
+          .then(([node, run]) => seen.push(`${node?.warnings?.length}/${run?.stepWarnings?.length}`));
+      }
+    });
+    const answers: string[] = [];
+    const stepRun = await runner(warningExecutor(['too many\n open questions ', 'too many open questions', '  '], true, answers)).run(request(command));
+    await new Promise(resolve => setTimeout(resolve, 20));
+    expect(answers).toEqual(['kept:too many open questions', 'dropped:this warning was already recorded', 'dropped:the warning is empty']);
+    expect(stepRun).toMatchObject({ status: 'succeeded', warnings: ['too many open questions'] });
+    expect((await store.readStepRun(runId, 'list'))?.warnings).toEqual(['too many open questions']);
+    expect((await store.readRun(runId))?.stepWarnings).toEqual([{ path: 'list', message: 'too many open questions' }]);
+    expect((await store.readRun(runId))?.warnings).toEqual([]);
+    expect(events.filter(e => e.type === 'Warning')).toMatchObject([{ path: 'list', message: 'too many open questions', source: 'step' }]);
+    expect(seen).toEqual(['1/1']);
+  });
+
+  it('keeps the warnings of a failed node and never changes its outcome (r19)', async () => {
+    const failed = await runner(warningExecutor(['flaky'], false)).run(request(command));
+    expect(failed).toMatchObject({ status: 'failed', exitCode: 1, warnings: ['flaky'] });
+    const ok = await runner(warningExecutor(['fine'])).run(request({ ...command, id: 'other' }));
+    expect(ok.status).toBe('succeeded');
+    expect((await store.readRun(runId))?.stepWarnings).toEqual([{ path: 'list', message: 'flaky' }, { path: 'other', message: 'fine' }]);
+  });
+
+  it('leaves warnings out of the fingerprint (r20)', async () => {
+    const quiet = await runner(warningExecutor([])).run(request(command));
+    const warned = await runner(warningExecutor(['a', 'b'])).run(request(command));
+    expect(warned.fingerprint).toEqual(quiet.fingerprint);
+    expect(quiet.warnings).toBeUndefined();
+  });
+
+  it('keeps a reused node\'s warnings, adds them to the new run and publishes them again after StepReused', async () => {
+    const parentId = runId;
+    const parentRun = await runner(warningExecutor(['one', 'two'])).run(request(command));
+    runId = await store.createRun();
+    await writeRunRecord(runId);
+    events = [];
+    const reused = await runner().reuse(request(command), parentRun, parentId);
+    expect(reused.stepRun.warnings).toEqual(['one', 'two']);
+    expect((await store.readStepRun(runId, 'list'))?.warnings).toEqual(['one', 'two']);
+    expect((await store.readRun(runId))?.stepWarnings).toEqual([{ path: 'list', message: 'one' }, { path: 'list', message: 'two' }]);
+    expect(events.map(e => (e.type === 'Warning' ? `Warning:${e.message}:${e.source}` : e.type))).toEqual(['StepReused', 'Warning:one:step', 'Warning:two:step']);
+  });
+
+  it('starts a patched node without its previous warnings', async () => {
+    const parentId = runId;
+    const parentRun = await runner(warningExecutor(['old'])).run(request(command));
+    runId = await store.createRun();
+    await writeRunRecord(runId);
+    const previous = { run: parentId, path: 'list', outputs: parentRun.outputs, commits: {}, ...parentRun.fingerprint !== undefined ? { fingerprint: parentRun.fingerprint } : {} };
+    const patched = await runner(warningExecutor([])).run({ ...request(command), treatment: { treatment: 'patch', previous } });
+    expect(patched).toMatchObject({ status: 'succeeded', patchedFrom: parentId });
+    expect(patched.warnings).toBeUndefined();
+    expect((await store.readRun(runId))?.stepWarnings).toBeUndefined();
+  });
+});

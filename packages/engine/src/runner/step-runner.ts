@@ -1,9 +1,9 @@
 /**
  * @mechanic step-runner
  * @responsibility Own the lifecycle of one agent or command node: from pending to succeeded or failed.
- * @hides A service (Template Method in composition form). Hides the fixed sequence: mark running and emit, pick the executor, resolve context, render prompt/command, execute, forward sink entries to logs/transcript and events, collect outputs, commit by policy, record step-run, emit finished or failed. The fingerprint is computed from the resolved invocation, just before execute. For a rerun it also owns the reused lifecycle: copy the parent's node, resolve the invocation as it would be now, compare its fingerprint with the parent's (a change is a warning, never a failure), record `reused` and emit it. For a patched node: before the sequence, ask run-workspace to replay the node's own parent commits onto the current head, seed its output dir with the previous outputs, and add the patch facts (previous run, previous outputs, and any replay conflict run-workspace reported) to the invocation. A conflict is the agent's to resolve: a command node that meets one fails before it executes (run-workspace aborts the replay). The node's commit concludes the replay; the step-run records that it was patched, from which run, and the conflicts it resolved.
+ * @hides A service (Template Method in composition form). Hides the fixed sequence: mark running and emit, pick the executor, resolve context, render prompt/command, execute, forward sink entries to logs/transcript and events, collect outputs, commit by policy, record step-run, emit finished or failed. The fingerprint is computed from the resolved invocation, just before execute. For a rerun it also owns the reused lifecycle: copy the parent's node, resolve the invocation as it would be now, compare its fingerprint with the parent's (a change is a warning, never a failure), record `reused` and emit it. For a patched node: before the sequence, ask run-workspace to replay the node's own parent commits onto the current head, seed its output dir with the previous outputs, and add the patch facts (previous run, previous outputs, and any replay conflict run-workspace reported) to the invocation. A conflict is the agent's to resolve: a command node that meets one fails before it executes (run-workspace aborts the replay). The node's commit concludes the replay; the step-run records that it was patched, from which run, and the conflicts it resolved. Step warnings: one step-warnings collector per execution; each kept warning is written to the node's `warnings` and the run's `stepWarnings` before its step `Warning` event is published; a failed node keeps its warnings; a reused node's copied warnings join the new run's list and are published again after `StepReused`; a patched or fresh node starts clean. Warnings are not part of the fingerprint.
  * @interface run({ step, node, scope, workspace, pipeline, order, signal?, treatment? }) → step-run (a patched node's treatment carries its previous result); reuse(request, parent node, parent run id) → the reused step-run and a warning if its fingerprint changed.
- * @dependsOn step-executor, context-resolver, fingerprinter, fingerprint, template-engine, output-collector, run-workspace, run-store, event-bus, execution-scope, step-run, step-invocation, step-path-codec, pipeline, repo-binding, step-definition, step-path, step-result, rerun-plan
+ * @dependsOn step-executor, context-resolver, fingerprinter, fingerprint, template-engine, output-collector, run-workspace, run-store, event-bus, execution-scope, step-run, step-invocation, step-path-codec, pipeline, repo-binding, step-definition, step-path, step-result, rerun-plan, step-warnings
  * @rejected Spreading these phases over the pipeline runner and the executors: then agent and command steps each repeat the bookkeeping and miss steps.
  * @invariant The status is written before the matching event is published (r8).
  */
@@ -25,11 +25,13 @@ import type { NodeDirs, RunStore } from '../store/run-store.js';
 import { stepPathCodec } from '../step-path/step-path-codec.js';
 import type { NodePath } from '../step-path/step-path.js';
 import type { TemplateEngine } from '../template/template-engine.js';
+import { StepWarnings } from '../warnings/step-warnings.js';
+import type { WarningCollector, WarningOutcome } from '../warnings/step-warnings.js';
 import type { ReplayOutcome, RunWorkspace } from '../workspace/run-workspace.js';
 import type { NodeTreatment, PreviousResult } from '../rerun/rerun-plan.js';
 
 /** The part of run-store the step runner uses. */
-export type StepStore = Pick<RunStore, 'writeStepRun' | 'nodeDirs' | 'runDir' | 'appendLog' | 'appendTranscript' | 'snapshotFile' | 'copyNode' | 'seedOutputs'>;
+export type StepStore = Pick<RunStore, 'writeStepRun' | 'appendStepWarning' | 'nodeDirs' | 'runDir' | 'appendLog' | 'appendTranscript' | 'snapshotFile' | 'copyNode' | 'seedOutputs'>;
 
 /** What a node's workspace does for it: replay (a patched node) and commit. */
 export type NodeWorkspace = Pick<RunWorkspace, 'commitStep' | 'replay' | 'abortReplay'>;
@@ -84,6 +86,7 @@ export class StepRunner {
     private readonly store: StepStore,
     private readonly events: EventPublisher,
     private readonly now: () => Date = () => new Date(),
+    private readonly warnings: StepWarnings = new StepWarnings(),
   ) {}
 
   public async run(request: NodeRequest): Promise<StepRun> {
@@ -98,6 +101,8 @@ export class StepRunner {
 
     let result: StepResult | undefined;
     let fingerprint: Fingerprint | undefined;
+    // One collector per execution: a patched or fresh node starts without warnings (r20).
+    const recorder = new WarningRecorder(this.warnings.open(path), runId, () => running, this.store, this.events, this.warnings);
     try {
       const found = this.executors.executorFor(step.kind);
       if (!found.ok) {
@@ -117,7 +122,7 @@ export class StepRunner {
       if (request.signal?.aborted === true) {
         throw new StepFailure(CANCELLED_ERROR);
       }
-      result = await found.executor.execute(invocation, this.sink(runId, path), request.signal);
+      result = await found.executor.execute(invocation, this.sink(runId, path, recorder), request.signal);
       if (!result.ok) {
         throw new StepFailure(result.error ?? 'the step failed', result);
       }
@@ -132,7 +137,8 @@ export class StepRunner {
       const resolved = patch !== undefined && patch.replay.conflicts.length > 0
         ? { resolvedConflicts: patch.replay.conflicts.map(({ repo, files }) => ({ repo, files })) }
         : {};
-      const finished = this.finish(running, started, result, { status: 'succeeded', fingerprint, outputs: collected.outputs, commits: commit.commits, ...resolved });
+      await recorder.settled();
+      const finished = this.finish(running, started, result, { ...recorder.fields(), status: 'succeeded', fingerprint, outputs: collected.outputs, commits: commit.commits, ...resolved });
       await this.store.writeStepRun(runId, finished);
       this.events.publish({
         runId,
@@ -146,7 +152,9 @@ export class StepRunner {
       return finished;
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      const failed = this.finish(running, started, error instanceof StepFailure ? error.result ?? result : result, { status: 'failed', error: message, ...fingerprint !== undefined ? { fingerprint } : {} });
+      // A failed node keeps the warnings it gave.
+      await recorder.settled();
+      const failed = this.finish(running, started, error instanceof StepFailure ? error.result ?? result : result, { ...recorder.fields(), status: 'failed', error: message, ...fingerprint !== undefined ? { fingerprint } : {} });
       await this.store.writeStepRun(runId, failed);
       this.events.publish({ runId, type: 'StepFailed', path, error: message, durationMs: failed.durationMs ?? 0 });
       return failed;
@@ -181,7 +189,19 @@ export class StepRunner {
       problem = error instanceof Error ? error.message : String(error);
     }
     await this.store.writeStepRun(runId, reused);
+    // A reused node keeps its warnings (r20): they join this run's list and are published again after StepReused.
+    const kept = reused.warnings ?? [];
+    for (const message of kept) {
+      try {
+        await this.store.appendStepWarning(runId, this.warnings.runEntry(path, message));
+      } catch {
+        // r19: storage trouble with a warning is no reason to fail the node.
+      }
+    }
     this.events.publish({ runId, type: 'StepReused', path, from });
+    for (const message of kept) {
+      this.events.publish({ runId, type: 'Warning', path, message, source: 'step' });
+    }
     const user = stepPathCodec.format(node, 'user');
     if (problem !== undefined) {
       const warning = `reused step \`${user}\` could not be compared with run ${parentRunId}: ${problem}`;
@@ -263,8 +283,9 @@ export class StepRunner {
   }
 
   /** Saves what the executor streams, then publishes it (r8). */
-  private sink(runId: string, path: string): ExecutionSink {
+  private sink(runId: string, path: string, recorder: WarningRecorder): ExecutionSink {
     return {
+      warning: raw => recorder.add(raw),
       log: (stream, text) => {
         this.store.appendLog(runId, path, stream, text);
         this.events.publish({ runId, type: 'Log', path, stream, text });
@@ -288,5 +309,53 @@ export class StepRunner {
       ...result?.tokens !== undefined ? { tokens: result.tokens } : {},
       ...result?.turns !== undefined ? { turns: result.turns } : {},
     };
+  }
+}
+
+/**
+ * Records one node execution's kept warnings: the node's `warnings` and the run's `stepWarnings`
+ * are written, one warning after another, before its step Warning event is published (r8). A write
+ * that fails never fails the node (r19): the event is still published.
+ */
+class WarningRecorder {
+  private chain: Promise<void> = Promise.resolve();
+
+  constructor(
+    private readonly collector: WarningCollector,
+    private readonly runId: string,
+    private readonly current: () => StepRun,
+    private readonly store: Pick<StepStore, 'writeStepRun' | 'appendStepWarning'>,
+    private readonly events: EventPublisher,
+    private readonly rules: Pick<StepWarnings, 'runEntry'>,
+  ) {}
+
+  public add(raw: string): Promise<WarningOutcome> {
+    const outcome = this.collector.add(raw);
+    if (!outcome.kept) {
+      return Promise.resolve(outcome);
+    }
+    const { path } = this.collector;
+    const warnings = this.collector.list();
+    this.chain = this.chain.then(async () => {
+      try {
+        await this.store.writeStepRun(this.runId, { ...this.current(), warnings });
+        await this.store.appendStepWarning(this.runId, this.rules.runEntry(path, outcome.message));
+      } catch {
+        // r19: storage trouble is no reason to fail the step.
+      }
+      this.events.publish({ runId: this.runId, type: 'Warning', path, message: outcome.message, source: 'step' });
+    });
+    return this.chain.then(() => outcome);
+  }
+
+  /** Resolves once every kept warning is written and published. */
+  public settled(): Promise<void> {
+    return this.chain;
+  }
+
+  /** The node's warnings for its step-run, absent when there are none. */
+  public fields(): Pick<StepRun, 'warnings'> {
+    const warnings = this.collector.list();
+    return warnings.length > 0 ? { warnings } : {};
   }
 }
