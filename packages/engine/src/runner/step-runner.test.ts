@@ -83,6 +83,7 @@ describe('StepRunner', () => {
     const out = join(store.runDir(runId), 'steps/list/out');
     expect(stepRun).toMatchObject({ path: 'list', kind: 'command', status: 'succeeded', order: 1, exitCode: 0, outputs: { files: join(out, 'files.txt') }, commits: { a: 'sha1' } });
     expect(await store.readStepRun(runId, 'list')).toEqual(stepRun);
+    expect(stepRun.repos).toBeUndefined();
     expect(stepRun.fingerprint?.hash).toMatch(/^[0-9a-f]{64}$/);
     expect(invocations[0]).toMatchObject({ kind: 'command', command: `ls > ${out}/files.txt`, cwd: join(dir, 'ws/a'), env: { PIPE: 'p', STEP: '1' }, outputDir: out });
     expect(await readFile(join(store.runDir(runId), 'steps/list/stdout.log'), 'utf8')).toBe('working\n');
@@ -119,6 +120,9 @@ describe('StepRunner', () => {
     const stepRun = await runner(fakeExecutor({})).run(request(agent));
     expect(stepRun.status).toBe('failed');
     expect(stepRun.error).toMatch(/^agent executor not available/);
+    // An agent node records the repos whose context it gets; a command node records none.
+    expect(stepRun.repos).toEqual(['a']);
+    expect((await store.readStepRun(runId, 'scope'))?.repos).toEqual(['a']);
   });
 
   it('reuses a parent\'s node: copies it, marks it reused and warns only when its fingerprint changed', async () => {

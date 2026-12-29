@@ -267,6 +267,39 @@ describe('rerun from a point', () => {
     });
   });
 
+  describe('with repo context on both repos and an agent sub-step', () => {
+    beforeEach(async () => {
+      const path = join(project, 'pipelines/stack-demo.yaml');
+      const yaml = await readFile(path, 'utf8');
+      await writeFile(path, yaml
+        .replace('  a: { type: git, base: main }', '  a: { type: git, base: main, context: [context/repos/a/AGENTS.md] }')
+        .replace('  b: { type: git, base: main }', '  b: { type: git, base: main, context: [context/repos/b/AGENTS.md] }')
+        .replace('        kind: command\n        git: { commit: none }\n        run: test -f {{steps.implement.outputs.note}}', '        kind: agent\n        git: { commit: none }\n        prompt: Check the slice.'));
+      for (const repo of ['a', 'b']) {
+        await mkdir(join(project, `context/repos/${repo}`), { recursive: true });
+        await writeFile(join(project, `context/repos/${repo}/AGENTS.md`), `Conventions of ${repo}.\n`);
+      }
+    });
+
+    it('records each node\'s repos, and a reused slice warns only when one of its own repos\' context changed', async () => {
+      const parent = await parentRun();
+      const repos = async (runId: string) => Object.fromEntries((await engine.getRun(runId))?.steps.filter(s => s.path.endsWith('/check') || s.path === 'slice').map(s => [s.path, s.repos]) ?? []);
+      const recorded = { 'slice': ['a', 'b'], 'build/01-model/check': ['a'], 'build/02-api/check': ['a', 'b'], 'build/03-ui/check': ['b'] };
+      expect(await repos(parent.id)).toEqual(recorded);
+
+      await writeFile(join(project, 'context/repos/b/AGENTS.md'), 'Changed conventions of b.\n');
+      const { run, events } = await rerun(parent.id, { step: 'build', slice: { index: 3 } });
+      expect(run.status).toBe('succeeded');
+      // Slice 01 lists only `a`: b's context is not its context. Slice 02 lists none, so it has both; the slicer has both too.
+      expect(events.filter(e => e.type === 'Warning').map(e => [e.path, e.type === 'Warning' ? e.changed : undefined])).toEqual([
+        ['slice', ['repoContext']],
+        ['build/02-api/check', ['repoContext']],
+      ]);
+      // Reused nodes keep the parent's repos; the slice that ran again records its own.
+      expect(await repos(run.id)).toEqual(recorded);
+    });
+  });
+
   it('never changes the parent run: its files and its branches', async () => {
     const parent = await parentRun();
     const dir = join(root.dir, 'runs', parent.id);

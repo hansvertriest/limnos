@@ -21,7 +21,9 @@ keeping its `mode` (it simply never paused). A v1 run reads without extra contex
 optional fields (`patchedFrom`, `replayed` and `resolvedConflicts` in `status.json`, the fingerprint
 component `basis`, the `Replayed` event and `StepStarted.patch`), so it is still version 2: a reader
 that doesn't know them can ignore them. The same goes for `owner` in `run.json`. Repo context
-added only the fingerprint component `repoContext`, so it is still version 4.
+added only the fingerprint component `repoContext` and the optional `status.json` field `repos`, so
+it is still version 4; a node without `repos` (an older run) just doesn't say which repos it got
+context for.
 
 ## Run id
 
@@ -272,6 +274,7 @@ key) and `branch` (the slice branch name).
 | `patchedFrom` | string? | Patched nodes (patch mode): the run whose result this node patched |
 | `replayed` | object? | Patched nodes: the parent's commits it replayed onto the branch before it ran, by repo name, SHAs oldest first (the parent's SHAs; the new ones are on the branch) |
 | `resolvedConflicts` | `{ repo, files }[]`? | Patched agent nodes: the replay conflicts it resolved, per repo the files that conflicted |
+| `repos` | string[]? | Agent nodes: the node's repos, whose repo context it was given: every repo of the run for a top-level node, inside a stack the repos its slice lists (all when it lists none). A reused node keeps its parent's. Absent on runs before repo context |
 
 **`order`**: top-level steps get `0, 1, 2, …` (their index). A stack's sub-nodes get fractional
 orders between the stack and the next step: with `n` = slices × sub-steps, the `k`-th sub-node

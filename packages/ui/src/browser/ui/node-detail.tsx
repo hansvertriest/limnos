@@ -3,8 +3,8 @@ import { Fragment } from 'preact';
 import type { ComponentChildren } from 'preact';
 import type { LogStream, NodeContextEntry, Slice, TooLarge, TranscriptEntry } from '../../contract/ui-api-contract';
 import {
-  displayNode, formatDuration, formatTokens, formatUsd, pathParts, shortSha, sliceDisplay, slicesOf, tabsFor,
-  transcriptLine,
+  displayNode, formatDuration, formatTokens, formatUsd, pathParts, repoContextRows, shortSha, sliceDisplay, slicesOf,
+  tabsFor, transcriptLine,
 } from '../presentation/node-presentation';
 import { api, router, runView } from '../services';
 import { pointOf } from '../state/rerun-form';
@@ -356,6 +356,10 @@ function ContextTab({ state, node }: { readonly state: RunViewState; readonly no
   const reused = node.status === 'reused';
   const sawExtra = !reused && state.run.extraContext.length > 0 && node.kind === 'agent';
   const sources: { label: string; value: string }[] = [];
+  // The repo context comes first, as in the bundle, for the repos the engine recorded on the node (none on older runs).
+  const repoRows = pipeline !== undefined && definition?.kind === 'agent'
+    ? repoContextRows(pipeline, node.repos, definition.context.flatMap(source => source.source === 'file' ? [source.file] : []))
+    : [];
   if (definition !== undefined && definition.kind === 'agent') {
     if (definition.instructions !== undefined) {
       sources.push({ label: 'instructions', value: definition.instructions });
@@ -373,6 +377,12 @@ function ContextTab({ state, node }: { readonly state: RunViewState; readonly no
       <div class="fnt" style={{ fontSize: '12px', marginBottom: '10px' }}>What the step was given, in order. The prompt names each one.{sawExtra && ' Marked rows are new in this rerun.'}</div>
       {node.kind === 'command' && <Empty>A command step has no context; it reaches earlier outputs through templates.</Empty>}
       <div class="kv">
+        {repoRows.map(row => (
+          <Fragment key={`r${row.file}`}>
+            <span>{row.label}</span>
+            <span class="mono">{row.file}</span>
+          </Fragment>
+        ))}
         {sawExtra && state.run.extraContext.map((entry, i) => (
           <Fragment key={`x${i}`}>
             <span class="xl">extra context · {entry.kind}</span>

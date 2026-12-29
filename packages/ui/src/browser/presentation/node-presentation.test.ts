@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import type { Run, StepRun } from '../../contract/ui-api-contract';
+import type { Pipeline, Run, StepRun } from '../../contract/ui-api-contract';
 import {
-  axisTicks, cancelAction, displayNode, displayRun, displaySummary, formatDuration, formatTokens, formatUsd, pauseAction, pauseTargetText, previewActionDisplay, sliceDisplay, slicesOf, STALE_AFTER_MS,
+  axisTicks, cancelAction, displayNode, displayRun, displaySummary, formatDuration, formatTokens, formatUsd, pauseAction, pauseTargetText, previewActionDisplay, repoContextRows, sliceDisplay, slicesOf, STALE_AFTER_MS,
   tabsFor, timelineRows, transcriptLine,
 } from './node-presentation';
 
@@ -152,5 +152,24 @@ describe('node-presentation', () => {
     expect(previewActionDisplay('run').tone).toBe('P');
     expect(previewActionDisplay('fresh').word).toBe('built fresh');
     expect(previewActionDisplay('skip').tone).toBe('K');
+  });
+
+  it('lists the repo context of the node\'s recorded repos, in declared input order, minus a file the step declares', () => {
+    const pipeline = {
+      inputs: {
+        scope: { name: 'scope', type: 'file', required: true },
+        b: { name: 'b', type: 'git', base: 'main', required: true, context: ['context/repos/b/AGENTS.md', 'context/shared.md'] },
+        a: { name: 'a', type: 'git', base: 'main', required: true, context: ['context/shared.md', 'context/repos/a/AGENTS.md'] },
+      },
+    } as unknown as Pipeline;
+    expect(repoContextRows(pipeline, ['a', 'b'], [])).toEqual([
+      { label: 'Context for repo b: AGENTS.md', file: 'context/repos/b/AGENTS.md' },
+      { label: 'Context for repo b: shared.md', file: 'context/shared.md' },
+      { label: 'Context for repo a: AGENTS.md', file: 'context/repos/a/AGENTS.md' },
+    ]);
+    expect(repoContextRows(pipeline, ['a'], ['context/repos/a/AGENTS.md'])).toEqual([{ label: 'Context for repo a: shared.md', file: 'context/shared.md' }]);
+    expect(repoContextRows(pipeline, [], [])).toEqual([]);
+    // An older run records no repos: the browser doesn't guess them.
+    expect(repoContextRows(pipeline, undefined, [])).toEqual([]);
   });
 });

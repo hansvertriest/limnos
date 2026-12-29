@@ -2,11 +2,11 @@
  * @mechanic node-presentation
  * @responsibility Decide how a run or node is shown: its display status, metal, marks and labels.
  * @hides Pure functions. Hides the mapping from stored state to what the user sees: cancelled derived from a failed status with the cancel error, reused shown as tempered (steel), succeeded as bronze, running as ember, a paused run as banked ember (still), skipped and pending as ash, the patch hammer, a running run not owned by this server with no event for 20 minutes shown as stale, durations, cost and the node label (the `step[:slice]` user form arrives with the run view, since the browser can't use step-path-codec).
- * @interface displayNode(node) / displayRun(run, liveness) / displaySummary(summary, mode?) → { status, tone, word, patched }; sliceDisplay(sub-nodes, runStatus?); timelineRows(nodes); transcriptLine(entry); previewActionDisplay(action); cancelAction(run, owned) (Cancel on a running run this server owns, and on any paused run); pauseAction(run, pauseRequested, nodes, pauseAfter) (a pending target is `target`, worded by pauseTargetText as r28 says); axisTicks(total); formatDuration, formatUsd, formatTokens, shortSha.
+ * @interface displayNode(node) / displayRun(run, liveness) / displaySummary(summary, mode?) → { status, tone, word, patched }; sliceDisplay(sub-nodes, runStatus?); timelineRows(nodes); repoContextRows(pipeline, repos, declaredFiles); transcriptLine(entry); previewActionDisplay(action); cancelAction(run, owned) (Cancel on a running run this server owns, and on any paused run); pauseAction(run, pauseRequested, nodes, pauseAfter) (a pending target is `target`, worded by pauseTargetText as r28 says); axisTicks(total); formatDuration, formatUsd, formatTokens, shortSha.
  * @dependsOn ui-api-contract
  * @rejected Status rules inside each screen's markup: the derived states (cancelled, tempered, stale) are exactly the ones that drift when written twice.
  */
-import type { NodeView, RerunPreview, Run, RunSummary, StepRun, TranscriptEntry } from '../../contract/ui-api-contract';
+import type { NodeView, Pipeline, RerunPreview, Run, RunSummary, StepRun, TranscriptEntry } from '../../contract/ui-api-contract';
 
 /** What the user sees as a status. `cancelled` and `stale` are derived; the engine stores neither. */
 export type DisplayStatus = 'succeeded' | 'reused' | 'running' | 'paused' | 'failed' | 'cancelled' | 'pending' | 'skipped' | 'stale';
@@ -237,6 +237,39 @@ export function tabsFor(node: Pick<StepRun, 'kind'> | 'slice'): readonly { reado
     case 'agent':
       return [{ id: 'out', label: 'Outputs' }, { id: 'tx', label: 'Transcript' }, { id: 'ctx', label: 'Context' }, { id: 'commits', label: 'Commits' }, { id: 'fp', label: 'Fingerprint' }];
   }
+}
+
+/** One repo context file a node was given, as the Context tab lists it. */
+export interface RepoContextRow {
+  readonly label: string;
+  /** The file as written in the pipeline, relative to the project root. */
+  readonly file: string;
+}
+
+/**
+ * The repo context a node was given, in the order the engine gave it: per git input in declared
+ * order, its `context` files as written, each file once, minus a file the step also declares.
+ * `repos` is the node's recorded `repos`; when absent (an older run) there is nothing to list,
+ * since which repos a node had is the engine's decision, not the browser's.
+ */
+export function repoContextRows(pipeline: Pipeline, repos: readonly string[] | undefined, declaredFiles: readonly string[]): readonly RepoContextRow[] {
+  if (repos === undefined) {
+    return [];
+  }
+  const skip = new Set(declaredFiles);
+  const rows: RepoContextRow[] = [];
+  for (const input of Object.values(pipeline.inputs)) {
+    if (input.type !== 'git' || !repos.includes(input.name)) {
+      continue;
+    }
+    for (const file of input.context) {
+      if (!skip.has(file)) {
+        skip.add(file);
+        rows.push({ label: `Context for repo ${input.name}: ${file.split('/').at(-1) ?? file}`, file });
+      }
+    }
+  }
+  return rows;
 }
 
 /** One transcript line as shown: assistant text, a one-line tool call, a tool error, or a log chunk. */

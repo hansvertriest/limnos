@@ -1,6 +1,6 @@
 /**
  * @entity step-run
- * @holds The state of one node (status.json): its step-path, kind, status (pending, running, succeeded, failed, reused, skipped), its run order (fractional for sub-nodes, so a stack's nodes sort between its neighbours), start/finish, duration, cost, tokens and turns (agent), exit code (command), output paths by name, the commit SHA per repo, its fingerprint ({hash, components}), error, for reused nodes the run it came from, and for patched nodes `patchedFrom` (the run whose result it patched), the commits it replayed per repo and the replay conflicts it resolved (repo, files).
+ * @holds The state of one node (status.json): its step-path, kind, status (pending, running, succeeded, failed, reused, skipped), its run order (fractional for sub-nodes, so a stack's nodes sort between its neighbours), start/finish, duration, cost, tokens and turns (agent), exit code (command), output paths by name, the commit SHA per repo, its fingerprint ({hash, components}), error, for reused nodes the run it came from, and for patched nodes `patchedFrom` (the run whose result it patched), the commits it replayed per repo and the replay conflicts it resolved (repo, files); for agent nodes the node repos it ran with.
  * @invariant A reused node keeps its parent's outputs, transcript and fingerprint byte for byte.
  * @invariant succeeded means its declared outputs exist and validated and its commit policy held.
  * @dependsOn step-path, fingerprint
@@ -37,6 +37,8 @@ export interface StepRun {
   readonly replayed?: Readonly<Record<string, readonly string[]>>;
   /** For a patched node: the replay conflicts it resolved. */
   readonly resolvedConflicts?: readonly ResolvedConflict[];
+  /** Agent steps: the node's repos (whose repo context it was given), in the run's repo order. Absent on older runs. */
+  readonly repos?: readonly string[];
 }
 
 /**

@@ -92,7 +92,7 @@ export class StepRunner {
     const path = stepPathCodec.format(node, 'storage');
     const started = this.now();
     const previous = request.treatment?.treatment === 'patch' ? request.treatment.previous : undefined;
-    let running: StepRun = { path, kind: step.kind, status: 'running', order, startedAt: started.toISOString(), outputs: {}, commits: {}, ...previous !== undefined ? { patchedFrom: previous.run } : {} };
+    let running: StepRun = { path, kind: step.kind, status: 'running', order, startedAt: started.toISOString(), outputs: {}, commits: {}, ...step.kind === 'agent' ? { repos: [...scope.nodeRepos] } : {}, ...previous !== undefined ? { patchedFrom: previous.run } : {} };
     await this.store.writeStepRun(runId, running);
     this.events.publish({ runId, type: 'StepStarted', path, kind: step.kind, ...previous !== undefined ? { patch: true as const } : {} });
 
