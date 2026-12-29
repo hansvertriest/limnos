@@ -162,13 +162,33 @@ describe('provenanceSections', () => {
 
 describe('formatSize', () => {
   it('words a size', () => {
-    expect([formatSize(812), formatSize(4300), formatSize(1_400_000), formatSize(1024 * 1024)]).toEqual(['812 B', '4.2 KB', '1.3 MB', '1 MB']);
+    expect([formatSize(812), formatSize(4300), formatSize(1_400_000), formatSize(1024 * 1024)]).toEqual(['812 B', '4.2 KB', '1.4 MB', '1 MB']);
+  });
+
+  it('rounds up, so just over 1 MiB reads 1.1 MB', () => {
+    expect(formatSize(1024 * 1024 + 24)).toBe('1.1 MB');
+  });
+
+  it('words 4.2 MB as 4.2 MB', () => {
+    expect(formatSize(4.2 * 1024 * 1024)).toBe('4.2 MB');
+  });
+
+  it('words a size under 1 MB in KB', () => {
+    expect([formatSize(512 * 1024), formatSize(1000), formatSize(1025)]).toEqual(['512.0 KB', '1000 B', '1.1 KB']);
   });
 });
 
 describe('too large to show', () => {
   it('says the size and the limit', () => {
     expect(tooLargeText({ bytes: 4.2 * 1024 * 1024, limit: 1024 * 1024 })).toBe('Too large to show: 4.2 MB (limit 1 MB)');
+  });
+
+  it('never words a size just over the limit as the limit', () => {
+    expect(tooLargeText({ bytes: 1_048_600, limit: 1024 * 1024 })).toBe('Too large to show: 1.1 MB (limit 1 MB)');
+  });
+
+  it('words a size under 1 MB against a smaller limit', () => {
+    expect(tooLargeText({ bytes: 700 * 1024, limit: 512 * 1024 })).toBe('Too large to show: 700.0 KB (limit 512.0 KB)');
   });
 
   it('makes an over-limit output too large, not ready', () => {

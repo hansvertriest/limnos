@@ -445,13 +445,21 @@ export function outputFacts(output: Pick<StepOutputEntry, 'type' | 'size'>): str
   return output.size === undefined ? output.type : `${output.type} · ${formatSize(output.size)}`;
 }
 
-/** `812 B`, `4.2 KB`, `1.3 MB`. */
+/**
+ * `812 B`, `4.2 KB`, `1.4 MB`: rounded up to the tenth, so a size just over a limit never reads as the limit
+ * (`1.1 MB (limit 1 MB)`, not `1 MB (limit 1 MB)`).
+ */
 export function formatSize(bytes: number): string {
   if (bytes < 1024) {
     return `${bytes} B`;
   }
   if (bytes < 1024 * 1024) {
-    return `${(bytes / 1024).toFixed(1)} KB`;
+    return `${tenthsUp(bytes / 1024).toFixed(1)} KB`;
   }
-  return `${(bytes / 1024 / 1024).toFixed(1).replace(/\.0$/, '')} MB`;
+  return `${tenthsUp(bytes / 1024 / 1024).toFixed(1).replace(/\.0$/, '')} MB`;
+}
+
+/** `value` rounded up to one decimal; the tolerance keeps float noise (4.2 × 1 MiB) from adding a tenth. */
+function tenthsUp(value: number): number {
+  return Math.ceil(value * 10 - 1e-9) / 10;
 }
