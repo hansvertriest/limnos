@@ -4,8 +4,8 @@ name: feature-from-scope
 description: Scoping doc → stacked branches in frontend + backend → report
 inputs:
   scope:    { type: file, required: true }
-  frontend: { type: git, base: main }     # a repo; path from --repo frontend=../web
-  backend:  { type: git, base: main }     # a repo; path from --repo backend=../api
+  frontend: { type: git, base: main, context: [context/repos/frontend/AGENTS.md] }  # path from --repo frontend=../web
+  backend:  { type: git, base: main, context: [context/repos/backend/AGENTS.md] }   # path from --repo backend=../api
 defaults:
   model: claude-opus-5-5
   tools: [Read, Grep, Glob, Edit, Write, Bash]
@@ -22,8 +22,8 @@ steps:
     context:
       - input: scope
       # Orientation only: the agent explores the code itself with Read, Grep and Glob.
-      - { repo: frontend, paths: ["README.md", "AGENTS.md", "CLAUDE.md", "package.json", "docs/**/*.md"] }
-      - { repo: backend,  paths: ["README.md", "AGENTS.md", "CLAUDE.md", "package.json", "docs/**/*.md"] }
+      - { repo: frontend, paths: ["README.md", "package.json", "docs/**/*.md"] }
+      - { repo: backend,  paths: ["README.md", "package.json", "docs/**/*.md"] }
     outputs:
       - { name: scope, file: scope.md, type: md }
 

@@ -1,7 +1,7 @@
 # Code style
 
-The repo's own conventions win. Read its README, AGENTS.md / CLAUDE.md, lint config and
-neighbouring code first, and match them. Where a repo says nothing, use these defaults:
+The repo's own conventions win. Read its "Context for repo …" entries, its README, lint config
+and neighbouring code first, and match them. Where a repo says nothing, use these defaults:
 
 - **Small, focused changes.** Touch only what the slice needs. Don't reformat, rename or refactor
   unrelated code.

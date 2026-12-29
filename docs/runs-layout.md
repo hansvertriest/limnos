@@ -20,7 +20,8 @@ keeping its `mode` (it simply never paused). A v1 run reads without extra contex
 `extra-context/` folder and the `run.json` fields `mode` and `extraContext`. Patch mode added only
 optional fields (`patchedFrom`, `replayed` and `resolvedConflicts` in `status.json`, the fingerprint
 component `basis`, the `Replayed` event and `StepStarted.patch`), so it is still version 2: a reader
-that doesn't know them can ignore them. The same goes for `owner` in `run.json`.
+that doesn't know them can ignore them. The same goes for `owner` in `run.json`. Repo context
+added only the fingerprint component `repoContext`, so it is still version 4.
 
 ## Run id
 
@@ -265,7 +266,7 @@ key) and `branch` (the slice branch name).
 | `exitCode` | number? | Command |
 | `outputs` | object | Absolute output paths by output name (a stack's is empty) |
 | `commits` | object | The SHA each repo's branch ended at after this node, by repo name: the engine's commit, or the step's own commits it adopted |
-| `fingerprint` | `{ hash, components }`? | sha256 of what determined the result; `components` has one hash each for `definition`, `settings`, `instructions`, `context` (the declared context), `inputs`, `extraContext` (the extra context the node got; the hash of an empty list when it got none; v1 fingerprints lack it and compare as empty) and `basis` (for a patched node the result it patched: the parent node's fingerprint and its commit range per repo; the hash of `null` for any other node, and fingerprints without it compare as that) |
+| `fingerprint` | `{ hash, components }`? | sha256 of what determined the result; `components` has one hash each for `definition`, `settings`, `instructions`, `context` (the declared context), `repoContext` (the repo context the node got, [pipeline YAML](pipeline-yaml.md#context-sources-agent-steps); the hash of an empty list when it got none; fingerprints without it compare as empty), `inputs`, `extraContext` (the extra context the node got; the hash of an empty list when it got none; v1 fingerprints lack it and compare as empty) and `basis` (for a patched node the result it patched: the parent node's fingerprint and its commit range per repo; the hash of `null` for any other node, and fingerprints without it compare as that) |
 | `error` | string? | Why it failed |
 | `reusedFrom` | string? | Reused nodes: the run that executed it |
 | `patchedFrom` | string? | Patched nodes (patch mode): the run whose result this node patched |

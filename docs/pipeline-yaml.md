@@ -27,7 +27,7 @@ it: an absolute path or one with a `..` segment fails validation (`file-outside-
 |---|---|---|
 | `file` | `description`, `required` (default false), `default` | A path relative to the project root; the file must exist and is copied into the run |
 | `text` | `description`, `required`, `default` | A string |
-| `git` | `description`, `base` (required), `default` | A repo. The input's name is the repo name everywhere (context, templates, `cwd`, refs, events, CLI); `base` is the branch the run starts from; `default` is the repo path when the run gives none |
+| `git` | `description`, `base` (required), `default`, `context` | A repo. The input's name is the repo name everywhere (context, templates, `cwd`, refs, events, CLI); `base` is the branch the run starts from; `default` is the repo path when the run gives none; `context` is the repo's context: an ordered list of files in the project (not the repo) with its conventions for agents (below). Each is a literal path relative to the project root: no globs, no `..`, no file twice. Only a git input takes `context` |
 
 Values come from `--input name=value` and `--repo name=path`.
 
@@ -103,6 +103,15 @@ never inlined; within a source, paths are sorted.
 
 Validation checks that inputs and repos are declared (an input that is a repo must use `repo:`),
 steps are earlier, outputs exist, `file:` exists, and slice sources sit inside a stack.
+
+**Repo context.** Besides its declared context, an agent node gets the `context` files of its
+repos' git inputs; command steps never do. A top-level node gets every repo's; a node in a stack
+gets the repos its slice lists, or every repo when the slice lists none. They come per git input
+in declared order, files in the order written, read from the run's pipeline snapshot, each
+labelled `Context for repo <name>: <basename>`. A file the step also declares appears once, at
+its declared place. The bundle order is repo context, declared context, extra context
+([reruns](#reruns)), previous outputs. A repo's own `AGENTS.md` or `CLAUDE.md` is never read
+automatically: put its conventions in the repo context, or declare them with `repo:` and `paths:`.
 
 ## Outputs
 
@@ -247,7 +256,7 @@ the parent's nodes before the point and runs again from there.
   the entries add up over reruns, each labelled with the run that added it. They are copied into
   the run's `extra-context/` folder ([runs layout](runs-layout.md)) and `limnos show` lists them.
 - **Fingerprint warnings**: each node records a fingerprint of its definition, settings,
-  instructions, context files, inputs and extra context, and for a patched node the result it
+  instructions, context files, repo context, inputs and extra context, and for a patched node the result it
   patched (`basis`). When a reused node would fingerprint differently now, the
   rerun warns (`reused step \`<step>\` changed since run <id>: context, …`) and records it in
   `run.json` `warnings`. It still reuses the node; rerun from earlier to pick the change up. Extra
