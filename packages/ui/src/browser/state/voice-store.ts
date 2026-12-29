@@ -1,9 +1,9 @@
 /**
  * @mechanic voice-conversation
- * @responsibility Run the Review Buddy's voice conversation for the open review subject (a PR or a step) in either mode, push to talk (the default) or hands-free: send what the user says as a message to that subject's buddy, answer a fix card when the user says "log it" or "no change" (and say "Logged" back), read the buddy's replies and fix cards aloud, and let the user stop the reading.
- * @hides The voice session's state machine (push to talk: ready → hearing while held → transcribing → thinking → speaking → ready; hands-free: listening ⇄ hearing → transcribing → thinking → speaking → listening), opening the mic and unlocking audio within the user's tap, a hold that starts the session, pressing to talk stopping the reading, holding back new reading while held, not listening hands-free while a reply is read, asking the server what speech it offers, ending the session when the subject changes (by its subject key), what Stop drops (what is queued and the rest of what is on screen, never the buddy's turn), and the mode preference in localStorage.
+ * @responsibility Run the Review Buddy's voice conversation for the open review subject (a PR or a step) in either mode, push to talk (the default) or hands-free: send what the user says as a message to that subject's buddy, answer a fix card when the user says "log it" or "no change" (and say "Logged" back), say the buddy's replies as spoken rundowns and its fix cards aloud, and let the user stop the reading.
+ * @hides The voice session's state machine (push to talk: ready → hearing while held → transcribing → thinking → speaking → ready; hands-free: listening ⇄ hearing → transcribing → thinking → speaking → listening), staying in thinking while a reply's rundown is on its way, asking for rundowns only while the session speaks (TTS and rundown offered, r15), opening the mic and unlocking audio within the user's tap, a hold that starts the session, pressing to talk stopping the reading, holding back new reading while held, not listening hands-free while a reply is read, asking the server what speech it offers, ending the session when the subject changes (by its subject key), what Stop drops (what is queued, the rundowns on their way, and the rest of what is on screen, never the buddy's turn), "Logged" waiting behind a reply whose rundown is on its way, and the mode preference in localStorage.
  * @interface `check()`, `start()`, `stop()`, `press()`, `release()`, `stopTalking()`, `setMode(mode)`, `dismissFailure()`, `dispose()`; the `state` (voice-state) and `phase` signals.
- * @dependsOn voice-state, voice-listener, speech-playback, reply-narration, buddy-view-store, ui-api-client, ui-api-contract, buddy-view-state, review-subject
+ * @dependsOn voice-state, voice-listener, speech-playback, reply-narration, rundown-feed, buddy-view-store, ui-api-client, ui-api-contract, buddy-view-state, review-subject
  * @rejected Voice logic in the overlay component: the turn state would be spread over the mic button, the composer and the chat.
  * @rejected Cutting in by voice while a reply plays (hands-free): the mic hears the reply; the user presses to talk or Stop instead.
  */
@@ -12,6 +12,7 @@ import type { ReadonlySignal, Signal } from '@preact/signals';
 import type { SpeechStatus } from '../../contract/ui-api-contract';
 import { pendingProposal, ReplyNarration, voiceDecision } from '../voice/reply-narration';
 import type { Utterance } from '../voice/reply-narration';
+import type { RundownSource } from '../voice/rundown-feed';
 import type { Capture, ListenerEvents, ListenerState } from '../voice/voice-listener';
 import { isBusy } from './buddy-reducer';
 import type { BuddyState } from './buddy-state';
@@ -51,6 +52,12 @@ export interface ConversationPlayback {
   unlock(): void;
 }
 
+/** The rundowns the conversation asks for: what narration needs, a tick when one changes, and dropping them all. */
+export interface ConversationRundowns extends RundownSource {
+  readonly version: ReadonlySignal<number>;
+  clear(): void;
+}
+
 /** The mode the user last chose; push to talk until they choose. */
 export interface ModePreference {
   read(): VoiceMode;
@@ -63,6 +70,8 @@ export interface VoiceDeps {
   readonly listener: (events: ListenerEvents) => ConversationListener;
   readonly playback: ConversationPlayback;
   readonly preference: ModePreference;
+  /** Without it replies are read literally. */
+  readonly rundowns?: ConversationRundowns;
 }
 
 const CAPTURE: Readonly<Record<VoiceMode, Capture>> = { 'push-to-talk': 'held', 'hands-free': 'voice' };
@@ -76,6 +85,8 @@ export class VoiceStore {
   private narration = new ReplyNarration();
   /** Sentences that came while held: read on release. */
   private heldBack: Utterance[] = [];
+  /** Said by the conversation itself ("Logged."), waiting behind a reply whose rundown is on its way. */
+  private afterRundown: Utterance[] = [];
   /** The review subject the session talks about: run and subject key. */
   private subject: string | undefined;
   private readonly disposers: (() => void)[] = [];
@@ -108,7 +119,11 @@ export class VoiceStore {
           }
         }
       }),
-      effect(() => this.follow(deps.buddy.state.value)),
+      effect(() => {
+        // A rundown that grows or ends is new to say, as a buddy change is.
+        void deps.rundowns?.version.value;
+        this.follow(deps.buddy.state.value);
+      }),
     );
   }
 
@@ -144,6 +159,7 @@ export class VoiceStore {
     this.subject = sessionKey(buddy);
     this.narration = new ReplyNarration();
     this.narration.skip(buddy.view?.entries ?? []);
+    this.deps.rundowns?.clear();
     this.dispatch({ type: 'starting' });
     this.deps.playback.unlock();
     await this.listener.start(CAPTURE[state.mode]);
@@ -161,6 +177,8 @@ export class VoiceStore {
     this.listener.stop();
     this.deps.playback.stop();
     this.heldBack = [];
+    this.afterRundown = [];
+    this.deps.rundowns?.clear();
     this.subject = undefined;
     this.dispatch({ type: 'stopped' });
   }
@@ -195,8 +213,11 @@ export class VoiceStore {
   /** Stop: the reading goes silent, and what is on screen now won't be read. The buddy's turn goes on. */
   public stopTalking(): void {
     this.heldBack = [];
+    this.afterRundown = [];
     this.deps.playback.stop();
     this.narration.hush(this.deps.buddy.state.value?.view?.entries ?? []);
+    this.deps.rundowns?.clear();
+    this.dispatch({ type: 'rundown', pending: false });
   }
 
   public setMode(mode: VoiceMode): void {
@@ -241,9 +262,19 @@ export class VoiceStore {
     if (buddy.view === null || state.session !== 'on') {
       return;
     }
-    const utterances = this.narration.next(buddy.view.entries, buddy.view.status);
-    if (state.speech?.speak === true) {
+    const speaks = state.speech?.speak === true;
+    // r15: a rundown is asked only while this session speaks; else replies are read (or skipped) literally.
+    const feed = speaks && state.speech?.rundown === true ? this.deps.rundowns : undefined;
+    const utterances = this.narration.next(buddy.view.entries, buddy.view.status, feed);
+    const waiting = this.narration.waiting(buddy.view.entries);
+    this.dispatch({ type: 'rundown', pending: waiting });
+    if (speaks) {
       this.say(utterances);
+      if (!waiting && this.afterRundown.length > 0) {
+        const after = this.afterRundown;
+        this.afterRundown = [];
+        this.say(after);
+      }
     }
   }
 
@@ -269,7 +300,12 @@ export class VoiceStore {
     if (proposal !== undefined && decision !== null) {
       await this.deps.buddy.decide(proposal.id, decision);
       if (decision === 'log' && this.current.peek().speech?.speak === true && wasLogged(this.deps.buddy.state.peek(), proposal.id)) {
-        this.say([{ entryId: proposal.id, text: LOGGED }]);
+        const logged = { entryId: proposal.id, text: LOGGED };
+        if (this.narration.waiting(this.deps.buddy.state.peek()?.view?.entries ?? [])) {
+          this.afterRundown.push(logged);
+        } else {
+          this.say([logged]);
+        }
       }
       return;
     }

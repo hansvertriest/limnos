@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { BuddyEntry } from '../../contract/ui-api-contract';
-import { announcement, pendingProposal, ReplyNarration, segments, speakable, voiceDecision } from './reply-narration';
+import { announcement, pendingProposal, plainReply, ReplyNarration, segments, speakable, voiceDecision } from './reply-narration';
+import type { RundownProgress, RundownSource } from './rundown-feed';
 
 const spoken = (text: string, final: boolean): string[] => segments(text, final).map(s => s.speech).filter(Boolean);
 const reply = (id: string, text: string): BuddyEntry => ({ kind: 'buddy', id, at: 't', text });
@@ -77,6 +78,123 @@ describe('ReplyNarration', () => {
 
   it('words a card without doubled punctuation', () => {
     expect(announcement({ ...card('p'), draft: { problem: 'Rounds twice!', fix: 'x', priority: 'nice' } })).toBe('Proposed a fix: Rounds twice. Log it, or no change?');
+  });
+});
+
+/** A feed whose rundowns the test writes: `requests` records what was asked. */
+class FakeFeed implements RundownSource {
+  public readonly requests: { entryId: string; reply: string; asked?: string; earlier?: string }[] = [];
+  public readonly rundowns = new Map<string, RundownProgress>();
+
+  public request(entryId: string, replyText: string, asked?: string, earlier?: string): void {
+    this.requests.push({ entryId, reply: replyText, ...asked !== undefined ? { asked } : {}, ...earlier !== undefined ? { earlier } : {} });
+    this.rundowns.set(entryId, { text: '', state: 'coming' });
+  }
+
+  public progress(entryId: string): RundownProgress | undefined {
+    return this.rundowns.get(entryId);
+  }
+
+  public set(entryId: string, text: string, state: RundownProgress['state'] = 'coming'): void {
+    this.rundowns.set(entryId, { text, state });
+  }
+}
+
+const LONG = '## Findings\n- `OrdersService.create` skips the lock.\n- The retry test is flaky.\n\nShould I propose a fix for the lock?';
+const user = (id: string, text: string): BuddyEntry => ({ kind: 'user', id, at: 't', text });
+
+describe('ReplyNarration with rundowns', () => {
+  it('says a short, plain reply literally, with no rundown asked', () => {
+    const feed = new FakeFeed();
+    const narration = new ReplyNarration();
+    expect(narration.next([reply('e1', 'Yes, it is safe. Nothing else calls it.')], 'idle', feed)).toEqual([
+      { entryId: 'e1', text: 'Yes, it is safe.' }, { entryId: 'e1', text: 'Nothing else calls it.' },
+    ]);
+    expect(feed.requests).toEqual([]);
+  });
+
+  it('knows which replies are short and plain', () => {
+    expect(plainReply('Yes. That is it.')).toBe(true);
+    expect(plainReply('One. Two. Three.')).toBe(false);
+    expect(plainReply('It calls `priceFor`.')).toBe(false);
+    expect(plainReply('- one thing')).toBe(false);
+    expect(plainReply('| a | b |')).toBe(false);
+    expect(plainReply('```\nx\n```')).toBe(false);
+    expect(plainReply(`${'word '.repeat(80)}.`)).toBe(false);
+  });
+
+  it('waits for a reply to be final, then asks its rundown once with the question and what was said before', () => {
+    const feed = new FakeFeed();
+    const narration = new ReplyNarration();
+    const entries = [user('u1', 'Is this safe?'), reply('e0', 'Let me look.'), reply('e1', LONG)];
+    expect(narration.next(entries, 'streaming', feed)).toEqual([{ entryId: 'e0', text: 'Let me look.' }]);
+    expect(feed.requests).toEqual([]);
+    expect(narration.next(entries, 'idle', feed)).toEqual([]);
+    expect(feed.requests).toEqual([{ entryId: 'e1', reply: LONG, asked: 'Is this safe?', earlier: 'Let me look.' }]);
+    expect(narration.waiting(entries)).toBe(true);
+    narration.next(entries, 'idle', feed);
+    expect(feed.requests).toHaveLength(1);
+  });
+
+  it('says the rundown sentence by sentence as it streams, each once', () => {
+    const feed = new FakeFeed();
+    const narration = new ReplyNarration();
+    const entries = [reply('e1', LONG)];
+    narration.next(entries, 'idle', feed);
+    feed.set('e1', 'The orders service skips its lock. One more');
+    expect(narration.next(entries, 'idle', feed)).toEqual([{ entryId: 'e1', text: 'The orders service skips its lock.' }]);
+    feed.set('e1', 'The orders service skips its lock. One more thing is a flaky test. Want a fix for the lock?', 'done');
+    expect(narration.next(entries, 'idle', feed)).toEqual([
+      { entryId: 'e1', text: 'One more thing is a flaky test.' }, { entryId: 'e1', text: 'Want a fix for the lock?' },
+    ]);
+    expect(narration.waiting(entries)).toBe(false);
+    expect(narration.next(entries, 'idle', feed)).toEqual([]);
+  });
+
+  it('holds a fix card and the closing summary behind a reply whose rundown is coming, and keeps them literal', () => {
+    const feed = new FakeFeed();
+    const narration = new ReplyNarration();
+    const entries: BuddyEntry[] = [reply('e1', LONG), card('p1'), { kind: 'done', id: 'd', at: 't', summary: 'One fix. It is a must.' }];
+    expect(narration.next(entries, 'streaming', feed)).toEqual([]);
+    expect(feed.requests.map(r => r.entryId)).toEqual(['e1']);
+    feed.set('e1', 'The lock is missing.', 'done');
+    expect(narration.next(entries, 'idle', feed)).toEqual([
+      { entryId: 'e1', text: 'The lock is missing.' },
+      { entryId: 'p1', text: 'Proposed a fix: InvoiceService.total still calls priceFor. Log it, or no change?' },
+      { entryId: 'd', text: 'One fix.' }, { entryId: 'd', text: 'It is a must.' },
+    ]);
+  });
+
+  it('reads the reply literally when its rundown fails', () => {
+    const feed = new FakeFeed();
+    const narration = new ReplyNarration();
+    const entries = [reply('e1', 'First. Second. Third.')];
+    narration.next(entries, 'idle', feed);
+    feed.set('e1', '', 'failed');
+    expect(narration.next(entries, 'idle', feed).map(u => u.text)).toEqual(['First.', 'Second.', 'Third.']);
+    expect(narration.waiting(entries)).toBe(false);
+  });
+
+  it('does not repeat itself when a rundown fails part way', () => {
+    const feed = new FakeFeed();
+    const narration = new ReplyNarration();
+    const entries = [reply('e1', 'First. Second. Third.'), card('p1')];
+    narration.next(entries, 'idle', feed);
+    feed.set('e1', 'Three points. And', 'coming');
+    expect(narration.next(entries, 'idle', feed).map(u => u.text)).toEqual(['Three points.']);
+    feed.set('e1', 'Three points. And', 'failed');
+    expect(narration.next(entries, 'idle', feed).map(u => u.entryId)).toEqual(['p1']);
+  });
+
+  it('hush forgets a rundown that was waiting', () => {
+    const feed = new FakeFeed();
+    const narration = new ReplyNarration();
+    const entries = [reply('e1', LONG)];
+    narration.next(entries, 'idle', feed);
+    narration.hush(entries);
+    expect(narration.waiting(entries)).toBe(false);
+    feed.set('e1', 'Late.', 'done');
+    expect(narration.next(entries, 'idle', feed)).toEqual([]);
   });
 });
 

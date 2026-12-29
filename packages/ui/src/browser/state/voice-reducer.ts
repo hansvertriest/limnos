@@ -14,6 +14,7 @@ export type VoiceAction =
   | { readonly type: 'held'; readonly on: boolean }
   | { readonly type: 'level'; readonly level: number }
   | { readonly type: 'sending'; readonly on: boolean }
+  | { readonly type: 'rundown'; readonly pending: boolean }
   | { readonly type: 'speaking'; readonly utterance: Utterance | null }
   | { readonly type: 'failed'; readonly message: string }
   | { readonly type: 'dismiss' };
@@ -21,7 +22,7 @@ export type VoiceAction =
 /** Folds the voice conversation's events into voice-state (a Reducer: state in, new state out). */
 export class VoiceReducer {
   public initial(mode: VoiceMode): VoiceState {
-    return { speech: null, session: 'off', mode, listener: 'idle', held: false, level: 0, sending: false, speaking: null, failure: null };
+    return { speech: null, session: 'off', mode, listener: 'idle', held: false, level: 0, sending: false, rundownPending: false, speaking: null, failure: null };
   }
 
   public reduce(state: VoiceState, action: VoiceAction): VoiceState {
@@ -35,7 +36,7 @@ export class VoiceReducer {
       case 'blocked':
         return { ...state, session: 'blocked', held: false, failure: action.message };
       case 'stopped':
-        return { ...state, session: state.session === 'blocked' ? 'blocked' : 'off', listener: 'idle', held: false, level: 0, sending: false, speaking: null };
+        return { ...state, session: state.session === 'blocked' ? 'blocked' : 'off', listener: 'idle', held: false, level: 0, sending: false, rundownPending: false, speaking: null };
       case 'mode':
         return { ...state, mode: action.mode, held: false };
       case 'listener':
@@ -46,6 +47,8 @@ export class VoiceReducer {
         return { ...state, level: action.level };
       case 'sending':
         return { ...state, sending: action.on };
+      case 'rundown':
+        return state.rundownPending === action.pending ? state : { ...state, rundownPending: action.pending };
       case 'speaking':
         return { ...state, speaking: action.utterance };
       case 'failed':
@@ -73,7 +76,7 @@ export function voicePhase(state: VoiceState, buddyBusy: boolean): VoicePhase {
   if (state.speaking !== null) {
     return 'speaking';
   }
-  if (state.sending || buddyBusy) {
+  if (state.sending || buddyBusy || state.rundownPending) {
     return 'thinking';
   }
   return state.mode === 'push-to-talk' ? 'ready' : 'listening';

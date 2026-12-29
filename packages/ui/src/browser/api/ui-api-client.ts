@@ -10,7 +10,7 @@ import { signal } from '@preact/signals';
 import type { ReadonlySignal } from '@preact/signals';
 import { StreamMux } from './stream-mux';
 import { RERUN_FILES_FIELD, RERUN_REQUEST_FIELD, routes } from '../../contract/ui-api-contract';
-import type { ApiError, BuddyContext, BuddyFrame, BuddyView, CancelBody, CancelResult, FixesMarkdown, FixPatch, LogStream, NodeContextEntry, NodeLog, NodeOutput, NodeTranscript, OutputCommentBody, OutputCommentPatch, OutputOverallBody, OutputReview, OutputViewedBody, PauseAnswer, PipelineEntry, RawFile, RerunBody, RerunPreview, RunFixes, RunListFrame, RunPipeline, RunReview, RunStreamFrame, RunSummary, RunView, SavedFix, ShownExtraContextItem, SpeechStatus, StartedRun, StartRunBody, StepProvenance, StepReviewList, TranscriptionResult, ValidationError } from '../../contract/ui-api-contract';
+import type { ApiError, BuddyContext, BuddyFrame, BuddyView, CancelBody, CancelResult, FixesMarkdown, FixPatch, LogStream, NodeContextEntry, NodeLog, NodeOutput, NodeTranscript, OutputCommentBody, OutputCommentPatch, OutputOverallBody, OutputReview, OutputViewedBody, PauseAnswer, PipelineEntry, RawFile, RerunBody, RerunPreview, RunFixes, RunListFrame, RunPipeline, RunReview, RunStreamFrame, RunSummary, RunView, RundownBody, SavedFix, ShownExtraContextItem, SpeechStatus, StartedRun, StartRunBody, StepProvenance, StepReviewList, TranscriptionResult, ValidationError } from '../../contract/ui-api-contract';
 
 /** A call the server answered with a non-2xx status, or that never reached it (`status` 0). */
 export class ApiFailure extends Error {
@@ -263,6 +263,38 @@ export class UiApiClient {
       method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text }), ...signal !== undefined ? { signal } : {},
     });
     return await response.blob();
+  }
+
+  /** A finished reply's spoken rundown, chunk by chunk as the server streams it; `signal` drops it (Stop). Throws an ApiFailure, or when the stream is cut. */
+  public async *rundown(body: RundownBody, signal: AbortSignal): AsyncIterable<string> {
+    const response = await this.send(routes.speechRundown(), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal });
+    const reader = response.body?.getReader();
+    if (reader === undefined) {
+      return;
+    }
+    const decoder = new TextDecoder();
+    let finished = false;
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) {
+          finished = true;
+          break;
+        }
+        const text = decoder.decode(value, { stream: true });
+        if (text !== '') {
+          yield text;
+        }
+      }
+      const tail = decoder.decode();
+      if (tail !== '') {
+        yield tail;
+      }
+    } finally {
+      if (!finished) {
+        void reader.cancel().catch(() => undefined);
+      }
+    }
   }
 
   public cancel(runId: string, options: CancelBody = {}): Promise<CancelResult> {

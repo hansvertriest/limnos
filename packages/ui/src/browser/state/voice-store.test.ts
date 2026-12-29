@@ -6,7 +6,8 @@ import type { Capture, ListenerEvents, ListenerState } from '../voice/voice-list
 import type { BuddyState } from './buddy-state';
 import { buddyView } from './review-fixtures.test-support';
 import { LOGGED, VoiceStore } from './voice-store';
-import type { ConversationListener, ConversationPlayback, ModePreference, VoiceBuddy } from './voice-store';
+import type { ConversationListener, ConversationPlayback, ConversationRundowns, ModePreference, VoiceBuddy } from './voice-store';
+import type { RundownProgress } from '../voice/rundown-feed';
 import type { VoiceMode } from './voice-state';
 
 function buddyState(view: Partial<BuddyView> = {}, repo = 'backend'): BuddyState {
@@ -105,8 +106,35 @@ class FakePlayback implements ConversationPlayback {
   }
 }
 
+class FakeRundowns implements ConversationRundowns {
+  public readonly version = signal(0);
+  public readonly requests: string[] = [];
+  public clears = 0;
+  private readonly rundowns = new Map<string, RundownProgress>();
+
+  public request(entryId: string): void {
+    this.requests.push(entryId);
+    this.rundowns.set(entryId, { text: '', state: 'coming' });
+  }
+
+  public progress(entryId: string): RundownProgress | undefined {
+    return this.rundowns.get(entryId);
+  }
+
+  public clear(): void {
+    this.clears += 1;
+    this.rundowns.clear();
+  }
+
+  public set(entryId: string, text: string, state: RundownProgress['state']): void {
+    this.rundowns.set(entryId, { text, state });
+    this.version.value += 1;
+  }
+}
+
 function setup(speech: SpeechStatus = { transcribe: true, speak: true, rundown: false }, mode: VoiceMode = 'push-to-talk') {
   const buddy = new FakeBuddy();
+  const rundowns = new FakeRundowns();
   const playback = new FakePlayback();
   let listener: FakeListener | undefined;
   const preference: ModePreference = { read: () => mode, write: () => undefined };
@@ -119,11 +147,12 @@ function setup(speech: SpeechStatus = { transcribe: true, speak: true, rundown: 
     },
     playback,
     preference,
+    rundowns,
   });
   if (listener === undefined) {
     throw new Error('no listener');
   }
-  return { voice, buddy, playback, listener };
+  return { voice, buddy, playback, listener, rundowns };
 }
 
 const flush = () => new Promise(resolve => setTimeout(resolve, 0));
@@ -273,5 +302,88 @@ describe('voice-store session', () => {
     world.playback.playing.value = true;
     world.playback.playing.value = false;
     expect(world.listener.calls.slice(-2)).toEqual(['pause', 'resume']);
+  });
+});
+
+describe('voice-store rundowns', () => {
+  const RUNDOWN: SpeechStatus = { transcribe: true, speak: true, rundown: true };
+  const long = (id = 'e1'): BuddyEntry => ({ kind: 'buddy', id, at: 'x', text: '## Findings\n- one\n- two\n\nWhich first?' });
+
+  it('says a long reply as its rundown, thinking until it comes', async () => {
+    const world = setup(RUNDOWN);
+    await on(world);
+    world.buddy.state.value = buddyState({ entries: [long()], status: 'idle' });
+    expect(world.rundowns.requests).toEqual(['e1']);
+    expect(world.playback.said).toEqual([]);
+    expect(world.voice.state.value.rundownPending).toBe(true);
+    expect(world.voice.phase.value).toBe('thinking');
+    world.rundowns.set('e1', 'Two findings. Which first?', 'done');
+    expect(world.playback.said.map(u => u.text)).toEqual(['Two findings.', 'Which first?']);
+    expect(world.voice.state.value.rundownPending).toBe(false);
+  });
+
+  it('falls back to the literal reply when the rundown fails', async () => {
+    const world = setup(RUNDOWN);
+    await on(world);
+    world.buddy.state.value = buddyState({ entries: [long()], status: 'idle' });
+    world.rundowns.set('e1', '', 'failed');
+    expect(world.playback.said.map(u => u.text)).toEqual(['Findings', 'one', 'two', 'Which first?']);
+  });
+
+  it('never asks a rundown without one on offer, or when replies are text only', async () => {
+    const plain = setup({ transcribe: true, speak: true, rundown: false });
+    await on(plain);
+    plain.buddy.state.value = buddyState({ entries: [long()], status: 'idle' });
+    expect(plain.rundowns.requests).toEqual([]);
+    expect(plain.playback.said.map(u => u.text)).toContain('Which first?');
+
+    const textOnly = setup({ transcribe: true, speak: false, rundown: true });
+    await on(textOnly);
+    textOnly.buddy.state.value = buddyState({ entries: [long()], status: 'idle' });
+    expect(textOnly.rundowns.requests).toEqual([]);
+    expect(textOnly.playback.said).toEqual([]);
+  });
+
+  it('Stop and press to talk cancel the rundowns on their way, and what they would have said', async () => {
+    const world = setup(RUNDOWN);
+    await on(world);
+    world.buddy.state.value = buddyState({ entries: [long()], status: 'idle' });
+    const clears = world.rundowns.clears;
+    world.voice.stopTalking();
+    expect(world.rundowns.clears).toBe(clears + 1);
+    expect(world.voice.state.value.rundownPending).toBe(false);
+    world.rundowns.set('e1', 'Too late.', 'done');
+    expect(world.playback.said).toEqual([]);
+
+    world.buddy.state.value = buddyState({ entries: [long(), long('e2')], status: 'idle' });
+    expect(world.rundowns.requests).toEqual(['e1', 'e2']);
+    world.voice.press();
+    expect(world.rundowns.clears).toBe(clears + 2);
+    world.voice.release();
+    world.rundowns.set('e2', 'Too late.', 'done');
+    expect(world.playback.said).toEqual([]);
+  });
+
+  it('a subject change cancels them', async () => {
+    const world = setup(RUNDOWN);
+    await on(world);
+    world.buddy.state.value = buddyState({ entries: [long()], status: 'idle' });
+    const clears = world.rundowns.clears;
+    world.buddy.state.value = stepState();
+    expect(world.voice.state.value.session).toBe('off');
+    expect(world.rundowns.clears).toBe(clears + 1);
+  });
+
+  it('says Logged only after the reply before it was said', async () => {
+    const world = setup(RUNDOWN);
+    world.buddy.state.value = buddyState({ entries: [proposal('pending')] });
+    await on(world);
+    world.buddy.state.value = buddyState({ entries: [proposal('pending'), long()], status: 'idle' });
+    world.listener.events.utterance('log it');
+    await flush();
+    expect(world.buddy.decided).toHaveLength(1);
+    expect(world.playback.said).toEqual([]);
+    world.rundowns.set('e1', 'Two findings.', 'done');
+    expect(world.playback.said.map(u => u.text)).toEqual(['Two findings.', LOGGED]);
   });
 });

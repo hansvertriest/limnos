@@ -1,13 +1,16 @@
 /**
  * @mechanic reply-narration
- * @responsibility Decide what of the Review Buddy's conversation still has to be said aloud, so each sentence is said exactly once, and recognise a spoken answer to a fix card.
- * @hides How far each buddy reply has been said (an offset into its markdown), sentence splitting (while a reply streams only complete sentences go out; code blocks are skipped), turning markdown into speakable text, announcing a fix card once ("Proposed a fix: …. Log it, or no change?") and the review's closing summary, skipping what was there before voice started, and the phrases that count as "log it" and "no change".
- * @interface `skip(entries)` marks what is there as said; `next(entries, status)` returns the new utterances (entry id + text) in conversation order; `hush(entries)` drops the rest of what is there; `speakable(md)`, `segments(text, final)`, `voiceDecision(text)` and `pendingProposal(entries)`.
- * @dependsOn ui-api-contract
+ * @responsibility Decide what of the Review Buddy's conversation still has to be said aloud, so each reply is said once, as its spoken rundown or literally when it is already short and plain, and recognise a spoken answer to a fix card.
+ * @hides How far each buddy reply has been said; which replies are said literally (at most two short sentences with no list, table, heading, quote or code: no rundown is asked) and which as a rundown (asked from rundown-feed once the reply is final, that is closed by a tool call or the end of the turn, with the user's message and what was said before in the turn); sentence splitting of the literal text and of the rundown as it streams (only complete sentences go out); falling back to the literal sentences when a rundown failed before any of it was said; holding back later utterances while an earlier reply's rundown is still coming, so the conversation order holds; without a feed (no rundown offered) reading a reply literally sentence by sentence while it streams; turning markdown into speakable text; announcing a fix card once ("Proposed a fix: …. Log it, or no change?") and the review's closing summary; skipping what was there before voice started; and the phrases that count as "log it" and "no change".
+ * @interface `skip(entries)` marks what is there as said; `next(entries, status, feed?)` returns the new utterances (entry id + text) in conversation order and asks the feed for the rundowns it needs; `waiting(entries)` → whether a reply is waiting for its rundown; `hush(entries)` drops the rest of what is there; `speakable(md)`, `segments(text, final)`, `plainReply(md)`, `voiceDecision(text)` and `pendingProposal(entries)`.
+ * @dependsOn ui-api-contract, rundown-feed
  * @rejected Narrating raw SSE frames: the buddy store already folds them into entries, and offsets into an entry's text survive a reconnect's snapshot.
+ * @rejected Reading a reply sentence by sentence while it streams when a rundown is offered: it reads lists, paths and code aloud and can't give the gist; the rundown waits for the reply (or the part a tool call closed) and costs about a second before the first sentence.
  * @invariant a sentence is released at most once per entry
+ * @invariant fix cards, the closing summary and literal replies are never rewritten (r16); a failed rundown falls back to the literal reply (r17)
  */
 import type { BuddyEntry, BuddyStatus } from '../../contract/ui-api-contract';
+import type { RundownSource } from './rundown-feed';
 
 /** One thing to say, and the entry it belongs to (so the overlay can highlight it). */
 export interface Utterance {
@@ -118,12 +121,28 @@ export function announcement(entry: BuddyEntry & { kind: 'proposal' }): string {
   return `Proposed a fix: ${problem}. Log it, or no change?`;
 }
 
+/** Markdown that is no plain prose: a list, table, heading, quote, code block or code span. */
+const NOT_PLAIN = /^\s*(?:```|~~~|[-*+]\s|\d+[.)]\s|\||#{1,6}\s|>)|`/m;
+/** Longer than this is no short reply, however few its sentences. */
+const PLAIN_CHARS = 280;
+
+/** A reply short and plain enough to say as it is: at most two sentences, nothing a rundown would put in words. */
+export function plainReply(markdown: string): boolean {
+  return markdown.trim().length <= PLAIN_CHARS && !NOT_PLAIN.test(markdown) && segments(markdown, true).filter(segment => segment.speech !== '').length <= 2;
+}
+
 /** Narration of one review subject's conversation (a PR's or a step's): what each entry has had said. */
 export class ReplyNarration {
-  /** How far each buddy entry was said; Infinity when it is done with. */
+  /** How far each buddy entry was said (into its markdown); Infinity when it is done with. */
   private readonly said = new Map<string, number>();
+  /** How far each reply's rundown was said (into the rundown's text). */
+  private readonly rundownSaid = new Map<string, number>();
+  /** What was said aloud per entry, for the next rundown's `earlier`. */
+  private readonly spoken = new Map<string, string[]>();
   /** Cards and closing summaries already said (or skipped). */
   private readonly announced = new Set<string>();
+  /** Replies whose rundown is on its way: nothing after them is said yet. */
+  private readonly pending = new Set<string>();
 
   /** Voice started: what is there already is history, not read. */
   public skip(entries: readonly BuddyEntry[]): void {
@@ -131,50 +150,128 @@ export class ReplyNarration {
       this.said.set(entry.id, Number.POSITIVE_INFINITY);
       this.announced.add(entry.id);
     }
+    this.pending.clear();
   }
 
-  /** Stop: what is there now goes unsaid, including the rest of a reply still streaming. */
+  /** Stop: what is there now goes unsaid, including the rest of a reply still streaming or waiting for its rundown. */
   public hush(entries: readonly BuddyEntry[]): void {
     this.skip(entries);
   }
 
-  /** What is new to say, in conversation order. A reply is final once a later entry exists or the turn is over. */
-  public next(entries: readonly BuddyEntry[], status: BuddyStatus): Utterance[] {
+  /** Whether a reply among `entries` waits for its rundown (as of the last `next`). */
+  public waiting(entries: readonly BuddyEntry[]): boolean {
+    return entries.some(entry => this.pending.has(entry.id));
+  }
+
+  /**
+   * What is new to say, in conversation order. A reply is final once a later entry exists or the turn
+   * is over. With a `feed` (rundowns offered) a reply that isn't short and plain is said as its rundown
+   * once final, and what follows waits for it; without one, replies are read literally as they stream.
+   */
+  public next(entries: readonly BuddyEntry[], status: BuddyStatus, feed?: RundownSource): Utterance[] {
     const out: Utterance[] = [];
     const turnRuns = status === 'thinking' || status === 'streaming';
-    entries.forEach((entry, index) => {
+    const say = (entryId: string, texts: readonly string[]): void => {
+      if (texts.length > 0) {
+        out.push(...texts.map(text => ({ entryId, text })));
+        this.spoken.set(entryId, [...this.spoken.get(entryId) ?? [], ...texts]);
+      }
+    };
+    for (const [index, entry] of entries.entries()) {
       switch (entry.kind) {
         case 'buddy': {
           const from = this.said.get(entry.id) ?? 0;
           if (from === Number.POSITIVE_INFINITY) {
-            return;
+            continue;
           }
           const final = index < entries.length - 1 || !turnRuns;
-          const fresh = segments(entry.text, final).filter(segment => segment.end > from);
-          out.push(...fresh.filter(segment => segment.speech !== '').map(segment => ({ entryId: entry.id, text: segment.speech })));
-          this.said.set(entry.id, final ? Number.POSITIVE_INFINITY : fresh.at(-1)?.end ?? from);
-          return;
+          if (feed === undefined || (final && plainReply(entry.text))) {
+            const fresh = segments(entry.text, final).filter(segment => segment.end > from);
+            say(entry.id, speeches(fresh));
+            this.said.set(entry.id, final ? Number.POSITIVE_INFINITY : fresh.at(-1)?.end ?? from);
+            this.pending.delete(entry.id);
+            continue;
+          }
+          if (!final) {
+            // It may still turn out short, and a rundown needs the whole reply: wait.
+            return out;
+          }
+          const progress = feed.progress(entry.id);
+          if (progress === undefined) {
+            feed.request(entry.id, entry.text, this.asked(entries, index), this.earlier(entries, index));
+            this.pending.add(entry.id);
+            return out;
+          }
+          const saidOfRundown = this.rundownSaid.get(entry.id) ?? 0;
+          if (progress.state === 'failed') {
+            // Nothing of it said yet: the reply as written. Some said: the rest is dropped, never repeated.
+            if (saidOfRundown === 0) {
+              say(entry.id, speeches(segments(entry.text, true).filter(segment => segment.end > from)));
+            }
+            this.said.set(entry.id, Number.POSITIVE_INFINITY);
+            this.pending.delete(entry.id);
+            continue;
+          }
+          const done = progress.state === 'done';
+          const fresh = segments(progress.text, done).filter(segment => segment.end > saidOfRundown);
+          say(entry.id, speeches(fresh));
+          this.rundownSaid.set(entry.id, fresh.at(-1)?.end ?? saidOfRundown);
+          if (!done) {
+            this.pending.add(entry.id);
+            return out;
+          }
+          this.said.set(entry.id, Number.POSITIVE_INFINITY);
+          this.pending.delete(entry.id);
+          continue;
         }
         case 'proposal':
           if (!this.announced.has(entry.id)) {
             this.announced.add(entry.id);
             if (entry.state === 'pending') {
-              out.push({ entryId: entry.id, text: announcement(entry) });
+              say(entry.id, [announcement(entry)]);
             }
           }
-          return;
+          continue;
         case 'done':
           if (!this.announced.has(entry.id)) {
             this.announced.add(entry.id);
-            out.push(...segments(entry.summary, true).filter(segment => segment.speech !== '').map(segment => ({ entryId: entry.id, text: segment.speech })));
+            say(entry.id, speeches(segments(entry.summary, true)));
           }
-          return;
+          continue;
         default:
-          return;
+          continue;
       }
-    });
+    }
     return out;
   }
+
+  /** The user's message the reply at `index` answers: the last one before it. */
+  private asked(entries: readonly BuddyEntry[], index: number): string | undefined {
+    for (let i = index - 1; i >= 0; i--) {
+      const entry = entries[i];
+      if (entry?.kind === 'user') {
+        return entry.text;
+      }
+    }
+    return undefined;
+  }
+
+  /** What was said aloud in this turn before the reply at `index`: since the user's last message. */
+  private earlier(entries: readonly BuddyEntry[], index: number): string | undefined {
+    const texts: string[] = [];
+    for (let i = index - 1; i >= 0; i--) {
+      const entry = entries[i];
+      if (entry === undefined || entry.kind === 'user') {
+        break;
+      }
+      texts.unshift(...this.spoken.get(entry.id) ?? []);
+    }
+    return texts.length > 0 ? texts.join(' ') : undefined;
+  }
+}
+
+function speeches(pieces: readonly Segment[]): string[] {
+  return pieces.map(segment => segment.speech).filter(speech => speech !== '');
 }
 
 /** The newest fix card still waiting for Log fix / No change. */

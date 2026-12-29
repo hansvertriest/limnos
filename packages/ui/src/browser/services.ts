@@ -13,6 +13,7 @@ import { RunsListStore, RunViewStore } from './state/run-view-store';
 import { ViewerBridge } from './state/viewer-bridge';
 import { storedModePreference, VoiceStore } from './state/voice-store';
 import { Theme } from './ui/theme';
+import { RundownFeed } from './voice/rundown-feed';
 import { browserEngines, SpeechPlayback } from './voice/speech-playback';
 import { TalkControl } from './voice/talk-control';
 import { browserMic, VoiceListener } from './voice/voice-listener';
@@ -47,6 +48,7 @@ export const voice = new VoiceStore({
   listener: events => new VoiceListener(events, { mic: browserMic, transcribe: audio => api.transcribe(audio) }),
   playback: new SpeechPlayback(browserEngines((text, signal) => api.speak(text, signal))),
   preference: storedModePreference(),
+  rundowns: new RundownFeed(api),
 });
 /** Space and the hold-to-talk button, while a PR's buddy is open in push to talk and speech to text is on. */
 export const talk = new TalkControl(
