@@ -42,7 +42,7 @@ export function warnTool(sink: ExecutionSink): SdkMcpToolDefinition<{ message: z
       text = `not recorded: ${messageOf(error)}`;
     }
     return { content: [{ type: 'text', text }] };
-  });
+  }, { annotations: { readOnlyHint: true }, alwaysLoad: true });
 }
 
 export class AgentStepExecutor implements StepExecutor {
@@ -114,7 +114,9 @@ export class AgentStepExecutor implements StepExecutor {
    * - `env` replaces the session's environment in the SDK, so the base env is merged in first.
    * - The `limnos` server's warn tool is always there and always allowed (r22): `tools` only
    *   picks built-in tools, and the warn tool is added to `allowedTools` whatever the allowlist
-   *   and the permission mode, so pipelines never declare it.
+   *   and the permission mode, so pipelines never declare it. `alwaysLoad` keeps it in the prompt
+   *   instead of deferring it behind ToolSearch (which a `tools` allowlist usually leaves out), and
+   *   `readOnlyHint` keeps plan mode from blocking it.
    */
   private async options(invocation: AgentInvocation, sink: ExecutionSink): Promise<Options> {
     const instructions = invocation.instructionsPath !== undefined ? await readFile(invocation.instructionsPath, 'utf8') : undefined;
@@ -128,7 +130,7 @@ export class AgentStepExecutor implements StepExecutor {
       permissionPrompts: 'none',
       ...invocation.tools !== undefined ? { tools: [...invocation.tools] } : {},
       allowedTools: [...invocation.tools ?? [], WARN_TOOL],
-      mcpServers: { [LIMNOS_SERVER]: createSdkMcpServer({ name: LIMNOS_SERVER, version: '1.0.0', tools: [warnTool(sink)] }) },
+      mcpServers: { [LIMNOS_SERVER]: createSdkMcpServer({ name: LIMNOS_SERVER, version: '1.0.0', tools: [warnTool(sink)], alwaysLoad: true }) },
       ...invocation.model !== undefined ? { model: invocation.model } : {},
       ...invocation.maxTurns !== undefined ? { maxTurns: invocation.maxTurns } : {},
       env: { ...withoutLeakyGitEnv(this.baseEnv), CLAUDE_AGENT_SDK_CLIENT_APP: CLIENT_APP, ...invocation.env },

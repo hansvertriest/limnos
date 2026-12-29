@@ -1,10 +1,10 @@
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { McpServerConfig, Options, SDKMessage } from '@anthropic-ai/claude-agent-sdk';
+import type { Options, SDKMessage } from '@anthropic-ai/claude-agent-sdk';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { assistant, result, scriptedSession, toolResults } from '../testing/fake-agent-session.js';
-import { AgentStepExecutor, taskMessage, WARN_TOOL } from './agent-step-executor.js';
+import { AgentStepExecutor, LIMNOS_SERVER, taskMessage, WARN_TOOL, warnTool } from './agent-step-executor.js';
 import type { QueryFunction } from './agent-step-executor.js';
 import type { ExecutionSink } from './step-executor.js';
 import type { AgentInvocation } from './step-invocation.js';
@@ -262,49 +262,39 @@ describe('AgentStepExecutor cancel', () => {
   });
 });
 
-/** Calls a tool of a session's in-process MCP server, the way the SDK does when the agent uses it. */
-async function callTool(options: Options, server: string, name: string, args: Record<string, unknown>): Promise<unknown> {
-  const config = options.mcpServers?.[server] as (McpServerConfig & { instance?: { _registeredTools?: Record<string, { handler: (a: unknown, extra: unknown) => Promise<unknown> }> } }) | undefined;
-  const registered = config?.instance?._registeredTools?.[name];
-  if (registered === undefined) {
-    throw new Error(`no tool ${server}/${name}`);
-  }
-  return registered.handler(args, {});
-}
-
 describe('AgentStepExecutor warn tool', () => {
-  it('gives every session the warn tool, passing the raw text to the sink and answering what became of it', async () => {
-    const answers: unknown[] = [];
-    const executor = new AgentStepExecutor(params => {
-      calls.push(params);
-      return (async function* () {
-        answers.push(await callTool(params.options, 'limnos', 'warn', { message: 'too many open questions' }));
-        answers.push(await callTool(params.options, 'limnos', 'warn', { message: 'again' }));
-        yield* scriptedSession('done');
-      })();
-    }, {});
-    // A narrow allowlist and the strictest mode still leave the warn tool allowed (r22).
-    const outcome = await executor.execute(invocation({ tools: ['Read'], permissionMode: 'default' }), sink);
+  it('gives every session the warn tool, allowed whatever the allowlist and the permission mode (r22)', async () => {
+    const executor = new AgentStepExecutor(fakeQuery(() => scriptedSession('done')), {});
+    const outcome = await executor.execute(invocation({ tools: ['Read'], permissionMode: 'plan' }), sink);
     expect(outcome.ok).toBe(true);
+    const options = calls[0]?.options ?? {};
+    expect(options.tools).toEqual(['Read']);
+    expect(options.allowedTools).toEqual(['Read', WARN_TOOL]);
+    expect(options.mcpServers?.[LIMNOS_SERVER]).toMatchObject({ type: 'sdk', name: LIMNOS_SERVER });
+    // No wording about warnings in the prompt: the tool description is it.
+    expect(calls[0]?.prompt).not.toMatch(/warn/i);
+  });
+
+  it('is always loaded, never deferred behind ToolSearch, and read-only so plan mode keeps it', () => {
+    const definition = warnTool(sink);
+    expect(definition.name).toBe('warn');
+    expect(definition._meta).toMatchObject({ 'anthropic/alwaysLoad': true });
+    expect(definition.annotations).toMatchObject({ readOnlyHint: true });
+  });
+
+  it('passes the raw text to the sink and answers what became of it', async () => {
+    const { handler } = warnTool(sink);
+    const answers = [await handler({ message: 'too many open questions' }, {}), await handler({ message: 'again' }, {})];
     expect(warnings).toEqual(['too many open questions', 'again']);
     expect(answers).toEqual([
       { content: [{ type: 'text', text: 'recorded' }] },
       { content: [{ type: 'text', text: 'not recorded: this warning was already recorded' }] },
     ]);
-    expect(calls[0]?.options.tools).toEqual(['Read']);
-    expect(calls[0]?.options.allowedTools).toContain(WARN_TOOL);
-    // No wording about warnings in the prompt: the tool description is it.
-    expect(calls[0]?.prompt).not.toMatch(/warn/i);
   });
 
   it('answers instead of erroring when recording the warning fails (r19)', async () => {
-    let answer: unknown;
     const failing = { ...sink, warning: () => Promise.reject(new Error('disk full')) };
-    const executor = new AgentStepExecutor(params => (async function* () {
-      answer = await callTool(params.options, 'limnos', 'warn', { message: 'x' });
-      yield* scriptedSession('done');
-    })(), {});
-    expect((await executor.execute(invocation(), failing)).ok).toBe(true);
+    const answer = await warnTool(failing).handler({ message: 'x' }, {});
     expect(answer).toEqual({ content: [{ type: 'text', text: 'not recorded: disk full' }] });
   });
 });
