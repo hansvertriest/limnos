@@ -479,6 +479,7 @@ function screens(runs) {
   const run = `#/run/${runs.rerun}`;
   const slice = 'build/01-auth-api/implement';
   return [
+    { name: 'home', hash: '#/', ready: '.home pre.vol' },
     { name: 'runs', hash: '#/runs' },
     { name: 'run-outputs', hash: `${run}?node=slice&tab=out` },
     { name: 'run-transcript', hash: `${run}?node=slice&tab=tx` },

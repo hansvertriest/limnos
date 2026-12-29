@@ -2,10 +2,10 @@
    Everything is scoped under #lm. Tokens: --em ember (live only), --ok bronze (succeeded),
    --tm steel (reused), --fl cracked red (failed, cancelled), --ash (pending, skipped). */
 html,body{margin:0;padding:0;background:#0f0e0d}
-#lm{--bg:#0f0e0d;--pn:#151413;--rs:#1c1a18;--ln:#272422;--ln2:#36322e;--tx:#e9e4dd;--dm:#9b9289;--ft:#655e57;--em:#ff6a2a;--ok:#b48f5a;--tm:#8b97a4;--fl:#b4473c;--ash:#4f4943;--ink-on-em:#1b0c04;
+#lm{--bg:#0f0e0d;--pn:#151413;--rs:#1c1a18;--ln:#272422;--ln2:#36322e;--tx:#e9e4dd;--dm:#9b9289;--ft:#655e57;--em:#ff6a2a;--ok:#b48f5a;--tm:#8b97a4;--fl:#b4473c;--ash:#4f4943;--ink-on-em:#1b0c04;--lava:#ffb347;
 --sans:"Inter","SF Pro Text",-apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif;--mono:"JetBrains Mono","SF Mono","Berkeley Mono",ui-monospace,Menlo,Consolas,monospace;
 font-family:var(--sans);font-size:13px;line-height:1.4;color:var(--tx);background:var(--bg);overflow:hidden;height:100vh;display:flex;flex-direction:column;-webkit-font-smoothing:antialiased}
-#lm.ash{--bg:#f5f2ed;--pn:#edeae4;--rs:#e4dfd8;--ln:#dcd5cb;--ln2:#c9c0b4;--tx:#1d1b19;--dm:#6b635a;--ft:#9a9187;--em:#e2531a;--ok:#8c6b37;--tm:#5b6875;--fl:#a8362b;--ash:#bcb3a8;--ink-on-em:#fff}
+#lm.ash{--bg:#f5f2ed;--pn:#edeae4;--rs:#e4dfd8;--ln:#dcd5cb;--ln2:#c9c0b4;--tx:#1d1b19;--dm:#6b635a;--ft:#9a9187;--em:#e2531a;--ok:#8c6b37;--tm:#5b6875;--fl:#a8362b;--ash:#bcb3a8;--ink-on-em:#fff;--lava:#c2410c}
 #lm.steel{--ok:#8b97a4;--tm:#b48f5a}
 #lm.ash.steel{--ok:#5b6875;--tm:#8c6b37}
 #lm *{box-sizing:border-box}
@@ -359,6 +359,65 @@ font-family:var(--sans);font-size:13px;line-height:1.4;color:var(--tx);backgroun
 #lm .ad{color:var(--ok)}
 #lm .de{color:var(--fl)}
 
+/* Home, the forge (design direction C, "Lava run"): the ASCII volcano, the tagline, the lava channel
+   into the runs in the fire, then Forged and Cracked as two compact lists. */
+#lm .home{padding:26px 26px 40px}
+#lm .home .ban{margin:0 0 16px}
+#lm .home .hero{text-align:center}
+#lm .home pre.vol{font-family:var(--mono);font-size:11px;line-height:1.08;letter-spacing:0;margin:0;color:var(--ash);white-space:pre;user-select:none;text-align:left;display:inline-block;background:none;border:0;padding:0}
+#lm .home .vol .sw{color:color-mix(in srgb,var(--em) 45%,var(--dm))}
+#lm .home .vol .sm{color:var(--dm)}
+#lm .home .vol .sf{color:var(--ft)}
+#lm .home .vol .em{color:var(--em);text-shadow:0 0 6px color-mix(in srgb,var(--em) 70%,transparent)}
+#lm .home .vol .lv{color:var(--lava);text-shadow:0 0 8px color-mix(in srgb,var(--em) 80%,transparent)}
+#lm .home .vol .lc{color:color-mix(in srgb,var(--em) 70%,var(--fl))}
+#lm .home .vol .rk{color:var(--ln2)}
+#lm .home .vol .rr{color:var(--ft)}
+#lm .home .glow{position:relative;display:inline-block}
+#lm .home .glow:after{content:"";position:absolute;left:30%;right:30%;top:42%;height:30%;background:radial-gradient(closest-side,color-mix(in srgb,var(--em) 22%,transparent),transparent);pointer-events:none;opacity:var(--heat,1);transition:opacity 1s}
+#lm .home .glow.cold{filter:grayscale(1)}
+#lm .home .tagl{font-family:Georgia,"Iowan Old Style",serif;font-style:italic;font-weight:400;font-size:24px;letter-spacing:.01em;margin:10px 0 0}
+#lm .home .tagl em{color:var(--em)}
+#lm .home .tally{font-size:12px;color:var(--ft);margin-top:8px;display:flex;gap:14px;justify-content:center;flex-wrap:wrap;min-height:17px}
+#lm .home .tally b{font-variant-numeric:tabular-nums;font-weight:500}
+#lm .home .tally b.L{color:var(--em)}
+#lm .home .tally b.S{color:var(--ok)}
+#lm .home .tally b.F{color:var(--fl)}
+#lm .home pre.chan{display:block;width:max-content;margin:4px auto 6px}
+#lm .home .fire{max-width:720px;margin:0 auto}
+#lm .home .two{display:grid;grid-template-columns:1fr 1fr;gap:22px;margin:22px auto 0;max-width:1100px}
+#lm .home .grp{min-width:0}
+#lm .home .grp .sk{margin:12px 0}
+#lm .home .gh{display:flex;align-items:baseline;gap:8px;padding:0 2px 8px;border-bottom:1px solid var(--ln);margin-bottom:8px}
+#lm .home .gn{font-size:10.5px;letter-spacing:.14em;text-transform:uppercase;font-weight:600}
+#lm .home .gc{font-family:var(--mono);font-size:11px;color:var(--ft)}
+#lm .home .gs{font-size:11.5px;color:var(--ft);margin-left:auto}
+#lm .home .gh.L .gn{color:var(--em)}
+#lm .home .gh.S .gn{color:var(--ok)}
+#lm .home .gh.F .gn{color:var(--fl)}
+#lm .home .fcard{border:1px solid color-mix(in srgb,var(--em) 35%,var(--ln));border-radius:8px;padding:14px 16px;margin-bottom:8px;background:linear-gradient(100deg,color-mix(in srgb,var(--em) 9%,var(--pn)),var(--pn) 60%)}
+#lm .home .fcard .bars{margin:7px 0 2px}
+#lm .home .cr{display:flex;align-items:center;gap:8px}
+#lm .home .cid{font-family:var(--mono);font-size:12px;font-weight:500;white-space:nowrap}
+#lm .home .cp{font-size:12px;color:var(--dm);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+#lm .home .fcard .cp{margin-top:3px}
+#lm .home .cm{font-size:11.5px;color:var(--ft);font-family:var(--mono);margin-top:5px;display:flex;gap:10px;flex-wrap:wrap}
+#lm .home .cm .st{color:var(--em)}
+#lm .home a.pri,#lm .home a.sec,#lm .home a.dng{text-decoration:none;font-size:12px}
+#lm .home a.sec,#lm .home a.dng{padding:5px 11px;color:inherit}
+#lm .home a.sec.ok{color:var(--ok);border-color:color-mix(in srgb,var(--ok) 50%,transparent)}
+#lm .home a.dng{color:var(--fl)}
+#lm .home .hrow{display:grid;grid-template-columns:10px auto 1fr auto auto;gap:10px;align-items:center;padding:7px 4px;border-bottom:1px solid var(--ln)}
+#lm .home .hrow:hover{background:var(--pn)}
+#lm .home .more{display:block;font-size:12px;color:var(--dm);padding:6px 2px;text-decoration:none}
+#lm .home .more:hover{color:var(--tx)}
+#lm .home .nonegrp{font-size:12px;color:var(--ft);padding:10px 2px;font-style:italic}
+#lm .home .cold{text-align:center;margin-top:22px;color:var(--dm);line-height:1.6}
+#lm .home .cold .big{font-family:Georgia,serif;font-style:italic;font-size:19px;color:var(--tx)}
+#lm .home .off-dim{filter:grayscale(.6)}
+@media (prefers-reduced-motion:reduce){
+  #lm .home .glow:after{transition:none}
+}
 /* Phone (≤ 640px): the mockup has no phone layout, so this keeps it simple. The page scrolls as a
    whole instead of in fixed panes, two-column screens stack, and the runs table drops the columns
    a phone has no room for (pipeline, rerun of, started). */
@@ -408,6 +467,15 @@ font-family:var(--sans);font-size:13px;line-height:1.4;color:var(--tx);backgroun
   #lm .rvm{display:flex}
   #lm .rvf{height:calc(100vh - 150px);flex:none}
   #lm .rvsum{flex-wrap:wrap}
+  #lm .home{padding:16px 14px 28px}
+  #lm .home pre.vol{font-size:7.2px}
+  #lm .home .tagl{font-size:19px}
+  #lm .home .two{grid-template-columns:1fr;gap:20px}
+  #lm .home .hrow{grid-template-columns:10px 1fr auto}
+  #lm .home .hrow .rp,#lm .home .hrow .rd{display:none}
+  #lm .home .cr{flex-wrap:wrap}
+  #lm .home .cid{overflow:hidden;text-overflow:ellipsis}
+  #lm .home .ban{margin:0 0 12px}
 }
 
 /* Review Buddy: a floating overlay over the review (desktop), a pill when collapsed, a bottom sheet on a phone. */

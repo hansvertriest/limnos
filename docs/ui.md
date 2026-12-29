@@ -27,12 +27,33 @@ Routes are hashes (`ui-router`), so a reload or a shared link opens the same scr
 
 | Route | Screen |
 |---|---|
+| `#/` | Home, the forge: the ASCII volcano, the tagline, the runs in the fire, forged and cracked. An empty or unknown hash opens it too |
 | `#/runs?pipeline=` | Runs: live cards, pipeline chips, every run newest first |
 | `#/run/<id>?node=&tab=` | Run view: header, timeline, detail of the selected node or slice |
 | `#/run/<id>/rerun?from=&mode=&fixes=` | Reforge / Patch form from a point (`build:02`), mode `reforge` or `patch`; `fixes=<repo>` fills the extra context with that PR's review fix list |
 | `#/run/<id>/review?repo=&file=&sym=` | Review: the run's PR in `repo`, its file `file` and changed symbol `sym` (a dyffle node id) |
 | `#/new?pipeline=` | New run |
 | `#/validate?path=` | Validate |
+
+### Home, the forge
+
+The top nav's first item, **Forge**. An ASCII volcano (`volcano-scene`, drawn by `forge-volcano`) sits
+above the tagline *The Divine Forge* and a tally of the three groups. A lava channel runs from the
+volcano's foot down into the runs **In the fire**, all of them as wide cards with their progress and
+an **Enter the forge →** button to the live run view. Below it, **Forged** (succeeded) and
+**Cracked** (failed) list the 5 most recent runs each, then `+N more in Runs →` to `#/runs`.
+
+- **Review** (a forged run) opens the run on its last top-level agent or command node, Outputs tab.
+  **See the crack** (a cracked run) opens the first failed agent or command node, on its Logs
+  (command) or Transcript (agent). A run summary has no nodes, so a click fetches the run view
+  (`GET /api/runs/:id`, the route the run screen loads) and picks the node with `reviewTarget` /
+  `crackTarget` in `node-presentation`. If that fetch fails, it opens the plain run; the href is
+  the plain run too, for a new tab.
+- The volcano shows the forge's state: it erupts in bursts, every few seconds while runs are in
+  the fire (the channel flows then) and about half as often when nothing is running ("The fire is
+  banked"). With no runs it lies dormant ("The forge is cold", **Light the forge →** to `#/new`).
+  While loading it smoulders over skeletons ("Stoking the fire…"). Offline it goes grey and still,
+  under the offline banner, with the last known runs dimmed. With reduced motion it is a still frame.
 
 ### New run
 
@@ -286,7 +307,7 @@ The UI shows what the engine stored, never wording of its own:
 | `api/` | `ui-api-client`: one method per route, SSE with reconnect, the `online` signal, `ApiFailure` (`byField`, `onFields`) |
 | `router/` | `ui-router`: hash codec and the `route` signal |
 | `state/` | `run-view-store` / `RunViewReducer` (snapshot + events → run view state), `review-store` / `ReviewReducer` / `ReviewMarks` (PR reviews, selection, viewed marks), `buddy-store` / `BuddyReducer` (the Review Buddy), `rerun-form`, `fix-rerun` (Rerun with fixes), `voice-store` / `VoiceReducer` (the buddy's voice conversation), `new-run-form` |
-| `presentation/` | `node-presentation`: display status, metal, marks and labels, preview actions included; `review-presentation`: change list groups, finding and checks wording, the summary strip and badge |
+| `presentation/` | `node-presentation`: display status, metal, marks and labels, preview actions included, where Review and See the crack land; `volcano-scene`: the home's ASCII volcano; `review-presentation`: change list groups, finding and checks wording, the summary strip and badge |
 | `voice/` | `voice-listener` (mic → utterances, held or by voice activity, with `speech-gate` and `wav`), `speech-playback` (the TTS queue), `reply-narration` (what is still to be said, and "log it" / "no change"), `rundown-feed` (the spoken rundowns, per reply), `talk-control` (Space and the hold button as one press and release) |
 | `ui/` | the screens and their parts (Preact components) |
 

@@ -1,15 +1,16 @@
 /**
  * @mechanic ui-router
  * @responsibility Map the browser's URL to a screen and its selection.
- * @hides Hash routes: runs, run/:id with node path and tab, new, validate, run/:id/rerun with from, mode and the repo whose fix list fills the extra context, run/:id/review with the subject shown (a PR, or a step and its output; the old `pr=` still reads). Hides parsing and writing them, so a node, tab or rerun form can be linked and survives a reload.
+ * @hides Hash routes: home (`#/`, also any empty or unknown hash), runs, run/:id with node path and tab, new, validate, run/:id/rerun with from, mode and the repo whose fix list fills the extra context, run/:id/review with the subject shown (a PR, or a step and its output; the old `pr=` still reads). Hides parsing and writing them, so a node, tab or rerun form can be linked and survives a reload.
  * @interface the `route` signal { screen, … }; navigate(route, { replace? }); href(route).
- * @rejected A router library: five routes don't need one; and no URL state at all, which loses the selection on reload.
+ * @rejected A router library: seven routes don't need one; and no URL state at all, which loses the selection on reload.
  */
 import { signal } from '@preact/signals';
 import type { ReadonlySignal, Signal } from '@preact/signals';
 
 /** A screen and what it shows. Node paths are storage step-paths (`build/02-auth-api/implement`). */
 export type Route =
+  | { readonly screen: 'home' }
   | { readonly screen: 'runs'; readonly pipeline?: string }
   | { readonly screen: 'run'; readonly runId: string; readonly node?: string; readonly tab?: string }
   /** The Reforge / Patch form; `fixes` names the repo whose review fix list fills in the extra context. */
@@ -32,7 +33,7 @@ export function pageKey(route: Route): string {
 
 /**
  * Parses and writes `#/…` URLs:
- * `#/runs?pipeline=`, `#/run/<id>?node=&tab=`, `#/run/<id>/rerun?from=&mode=&fixes=`, `#/run/<id>/review?subject=&output=&view=` (and the older `?pr=`),
+ * `#/` (home), `#/runs?pipeline=`, `#/run/<id>?node=&tab=`, `#/run/<id>/rerun?from=&mode=&fixes=`, `#/run/<id>/review?subject=&output=&view=` (and the older `?pr=`),
  * `#/new?pipeline=`, `#/validate?path=`.
  */
 export class HashCodec {
@@ -71,11 +72,16 @@ export class HashCodec {
     if (first === 'validate') {
       return { screen: 'validate', ...optional('path', query.get('path')) };
     }
-    return { screen: 'runs', ...optional('pipeline', query.get('pipeline')) };
+    if (first === 'runs') {
+      return { screen: 'runs', ...optional('pipeline', query.get('pipeline')) };
+    }
+    return { screen: 'home' };
   }
 
   public format(route: Route): string {
     switch (route.screen) {
+      case 'home':
+        return '#/';
       case 'runs':
         return `#/runs${queryOf({ pipeline: route.pipeline })}`;
       case 'run':

@@ -7,7 +7,7 @@ import { OfflineBanner } from './offline-banner';
 import { now } from './clock';
 import { Glyph, PatchTag, Pill, Skeleton } from './glyph';
 
-/** Runs (home): the live cards of running runs, pipeline chips, and every run, newest first. */
+/** Runs: the live cards of running runs, pipeline chips, and every run, newest first. */
 export function RunsScreen({ pipeline }: { readonly pipeline?: string | undefined }) {
   const runs = runsList.runs.value;
   const live = runsList.live.value;

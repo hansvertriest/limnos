@@ -7,6 +7,7 @@ const codec = new HashCodec();
 describe('ui-router hash codec', () => {
   it('round-trips every screen, node paths and tabs included', () => {
     const routes: Route[] = [
+      { screen: 'home' },
       { screen: 'runs' },
       { screen: 'runs', pipeline: 'feature-from-scope' },
       { screen: 'run', runId: '20261225-0812-4b8' },
@@ -29,9 +30,12 @@ describe('ui-router hash codec', () => {
     expect(codec.parse('#/run/x/review?pr=backend%3A2&view=classic')).toEqual({ screen: 'review', runId: 'x', subject: 'backend:2', view: 'classic' });
   });
 
-  it('reads an empty or unknown hash as the runs list', () => {
-    expect(codec.parse('')).toEqual({ screen: 'runs' });
-    expect(codec.parse('#/nonsense')).toEqual({ screen: 'runs' });
+  it('reads an empty or unknown hash as home, and #/runs as the runs list', () => {
+    expect(codec.parse('')).toEqual({ screen: 'home' });
+    expect(codec.parse('#/')).toEqual({ screen: 'home' });
+    expect(codec.parse('#/nonsense')).toEqual({ screen: 'home' });
+    expect(codec.parse('#/runs')).toEqual({ screen: 'runs' });
+    expect(codec.format({ screen: 'home' })).toBe('#/');
     expect(codec.parse('#/run/x/rerun?mode=bogus')).toEqual({ screen: 'rerun', runId: 'x' });
   });
 });

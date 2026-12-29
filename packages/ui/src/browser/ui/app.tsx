@@ -3,6 +3,7 @@ import { pageKey } from '../router/ui-router';
 import type { Route } from '../router/ui-router';
 import { api, router, runsList, theme } from '../services';
 import { Logo } from './glyph';
+import { HomeScreen } from './home-screen';
 import { NewRunScreen } from './new-run-screen';
 import { RerunScreen } from './rerun-screen';
 import { ReviewScreen } from './review-screen';
@@ -37,6 +38,7 @@ export function App() {
       <header class="top">
         <Logo />
         <nav>
+          <a class={`nv${nav === 'home' ? ' on' : ''}`} href={router.href({ screen: 'home' })} style={{ textDecoration: 'none' }}>Forge</a>
           <a class={`nv${nav === 'runs' ? ' on' : ''}`} href={router.href({ screen: 'runs' })} style={{ textDecoration: 'none' }}>Runs</a>
           <a class={`nv${nav === 'new' ? ' on' : ''}`} href={router.href({ screen: 'new' })} style={{ textDecoration: 'none' }}>New run</a>
           <a class={`nv${nav === 'validate' ? ' on' : ''}`} href={router.href({ screen: 'validate' })} style={{ textDecoration: 'none' }}>Validate</a>
@@ -68,5 +70,7 @@ function Screen({ route }: { readonly route: Route }) {
       return <ValidateScreen path={route.path} />;
     case 'runs':
       return <RunsScreen pipeline={route.pipeline} />;
+    case 'home':
+      return <HomeScreen />;
   }
 }
