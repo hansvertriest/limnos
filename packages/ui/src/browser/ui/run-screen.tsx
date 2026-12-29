@@ -3,7 +3,7 @@ import type { ShownExtraContextItem } from '../../contract/ui-api-contract';
 import { ApiFailure } from '../api/ui-api-client';
 import {
   axisTicks, cancelAction, displayNode, displayRun, formatDuration, formatTime, formatTokens, formatUsd, pauseAction, pauseTargetText, shortSha,
-  sliceDisplay, timelineRows,
+  sliceDisplay, stackDisplay, timelineRows,
 } from '../presentation/node-presentation';
 import type { TimelineRow } from '../presentation/node-presentation';
 import { api, router, runsList, runView } from '../services';
@@ -237,7 +237,7 @@ function RunHeader({ state }: { readonly state: RunViewState }) {
       )}
       {run.error !== undefined && (
         <div class="strip e">
-          <Glyph display={display} />
+          <Glyph display={display} mark={false} />
           <span>
             {run.error}
             {failedNode !== undefined && <> · <button class="mono lnk" onClick={() => router.navigate({ screen: 'run', runId: run.id, node: failedNode.path })}>{failedNode.label}</button></>}
@@ -298,7 +298,7 @@ function TimelineItem({ row, state, start, total, onSelect }: {
     );
   }
   const node = row.node as LiveNode;
-  const display = displayNode(node);
+  const display = node.kind === 'stack' ? stackDisplay(node, state.nodes) : displayNode(node);
   if (node.kind === 'stack') {
     const slices = new Set(state.nodes.filter(n => n.path.startsWith(`${node.path}/`)).map(n => n.path.split('/')[1])).size;
     return (

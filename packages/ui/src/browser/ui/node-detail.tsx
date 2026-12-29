@@ -3,14 +3,14 @@ import { Fragment } from 'preact';
 import type { ComponentChildren } from 'preact';
 import type { LogStream, NodeContextEntry, Slice, TooLarge, TranscriptEntry } from '../../contract/ui-api-contract';
 import {
-  displayNode, formatDuration, formatTokens, formatUsd, pathParts, repoContextRows, shortSha, sliceDisplay, slicesOf,
+  displayNode, formatDuration, formatTokens, formatUsd, pathParts, repoContextRows, shortSha, sliceDisplay, slicesOf, stackDisplay, stepWarningRows,
   tabsFor, transcriptLine,
 } from '../presentation/node-presentation';
 import { api, router, runView } from '../services';
 import { pointOf } from '../state/rerun-form';
 import type { LiveEntry, LiveNode, RunViewState } from '../state/run-view-state';
 import { now } from './clock';
-import { Empty, Glyph, Hammer, Pill, Skeleton } from './glyph';
+import { Empty, Glyph, Hammer, Pill, Skeleton, Ticked } from './glyph';
 import { Markdown } from './markdown';
 import type { ContextSourceDef, OutputDef } from './run-data';
 import { baseName, declaredOutputs, pipelineOf, sliceFor, stepDefinition, useRunPipeline, useSlices } from './run-data';
@@ -32,19 +32,20 @@ export function Detail({ state }: { readonly state: RunViewState }) {
   }
   const tabs = tabsFor(node);
   const tab = tabs.find(t => t.id === state.tab)?.id ?? tabs[0]?.id ?? 'out';
-  const display = displayNode(node);
+  const display = node.kind === 'stack' ? stackDisplay(node, state.nodes) : displayNode(node);
   const point = pointOf(node.path);
   return (
     <div class="dt">
       <div class="dh">
         <div class="rt">
-          <Glyph display={display} />
+          <Glyph display={display} mark={false} />
           <span class="dpath">{node.path}</span>
           <Pill display={display} />
           <span class="sp" />
           <RerunButtons runId={state.run.id} point={point} />
         </div>
         <div class="facts">{nodeFacts(node).map((fact, i) => <span key={i}>{fact}</span>)}</div>
+        <StepWarnings node={node} />
       </div>
       <div class="tabs">
         {tabs.map(t => (
@@ -54,6 +55,20 @@ export function Detail({ state }: { readonly state: RunViewState }) {
       <div class="dc">
         <TabBody state={state} node={node} tab={tab} outputs={declaredOutputs(stepDefinition(pipeline, node.path))} pipelineLoaded={pipeline !== undefined} />
       </div>
+    </div>
+  );
+}
+
+/** The warnings the step gave itself, as stored: never a status, only something to look at (r19). */
+function StepWarnings({ node }: { readonly node: LiveNode }) {
+  const rows = stepWarningRows(node);
+  if (rows.length === 0) {
+    return null;
+  }
+  return (
+    <div class="swn">
+      <div class="fsec">Step warnings</div>
+      <ul>{rows.map((message, i) => <li key={i}>⚠ <Ticked text={message} /></li>)}</ul>
     </div>
   );
 }
@@ -573,7 +588,7 @@ function SliceDetail({ state, slicePath }: { readonly state: RunViewState; reado
     <div class="dt">
       <div class="dh">
         <div class="rt">
-          <Glyph display={display} />
+          <Glyph display={display} mark={false} />
           <span class="dpath">{slicePath}</span>
           <Pill display={display} />
           <span class="sp" />

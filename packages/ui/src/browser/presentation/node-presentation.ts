@@ -2,7 +2,7 @@
  * @mechanic node-presentation
  * @responsibility Decide how a run or node is shown: its display status, metal, marks and labels.
  * @hides Pure functions. Hides the mapping from stored state to what the user sees: cancelled derived from a failed status with the cancel error, reused shown as tempered (steel), succeeded as bronze, running as ember, a paused run as banked ember (still), skipped and pending as ash, the patch hammer, a running run not owned by this server with no event for 20 minutes shown as stale, durations, cost and the node label (the `step[:slice]` user form arrives with the run view, since the browser can't use step-path-codec).
- * @interface displayNode(node) / displayRun(run, liveness) / displaySummary(summary, mode?) → { status, tone, word, patched }; sliceDisplay(sub-nodes, runStatus?); timelineRows(nodes); repoContextRows(pipeline, repos, declaredFiles); transcriptLine(entry); previewActionDisplay(action); cancelAction(run, owned) (Cancel on a running run this server owns, and on any paused run); pauseAction(run, pauseRequested, nodes, pauseAfter) (a pending target is `target`, worded by pauseTargetText as r28 says); axisTicks(total); formatDuration, formatUsd, formatTokens, shortSha.
+ * @interface displayNode(node) / displayRun(run, liveness) / displaySummary(summary, mode?) → { status, tone, word, patched, warned } (`warned`: the step-warning count); sliceDisplay(sub-nodes, runStatus?) and stackDisplay(stack, nodes) (their sub-nodes' warnings summed); stepWarningRows(node); timelineRows(nodes); repoContextRows(pipeline, repos, declaredFiles); transcriptLine(entry); previewActionDisplay(action); cancelAction(run, owned) (Cancel on a running run this server owns, and on any paused run); pauseAction(run, pauseRequested, nodes, pauseAfter) (a pending target is `target`, worded by pauseTargetText as r28 says); axisTicks(total); formatDuration, formatUsd, formatTokens, shortSha.
  * @dependsOn ui-api-contract
  * @rejected Status rules inside each screen's markup: the derived states (cancelled, tempered, stale) are exactly the ones that drift when written twice.
  */
@@ -27,6 +27,8 @@ export interface Display {
   readonly aside?: string;
   /** The patch hammer: the node changed its parent's result instead of starting over. */
   readonly patched: boolean;
+  /** How many warnings the steps gave themselves (a node's, a slice's or stack's sub-nodes', a run's). */
+  readonly warned: number;
 }
 
 /** The node error of a step stopped by a cancel, and the run error of a cancelled run. */
@@ -40,19 +42,34 @@ const TONES: Readonly<Record<DisplayStatus, Tone>> = {
   succeeded: 'S', reused: 'U', running: 'L', paused: 'H', failed: 'F', cancelled: 'C', pending: 'P', skipped: 'K', stale: 'K',
 };
 
-function display(status: DisplayStatus, patched = false, aside?: string): Display {
+function display(status: DisplayStatus, patched = false, aside?: string, warned = 0): Display {
   const asides: Partial<Record<DisplayStatus, string>> = { running: 'forging', reused: 'tempered' };
   const text = [aside ?? asides[status], patched ? 'patched' : undefined].filter(Boolean).join(' · ');
-  return { status, tone: TONES[status], word: status, patched, ...text !== '' ? { aside: text } : {} };
+  return { status, tone: TONES[status], word: status, patched, warned, ...text !== '' ? { aside: text } : {} };
 }
 
-/** How a node looks. */
+/** How a node looks. A stack has no warnings of its own: its row uses stackDisplay. */
 export function displayNode(node: StepRun): Display {
   const patched = node.patchedFrom !== undefined;
+  const warned = node.warnings?.length ?? 0;
   if (node.status === 'failed' && node.error === NODE_CANCELLED_ERROR) {
-    return display('cancelled', patched);
+    return display('cancelled', patched, undefined, warned);
   }
-  return display(node.status, patched);
+  return display(node.status, patched, undefined, warned);
+}
+
+/** How a stack's row looks: its own status, with the warnings of every node under it. */
+export function stackDisplay(stack: StepRun, nodes: readonly StepRun[]): Display {
+  return { ...displayNode(stack), warned: warnedCount(nodes.filter(node => node.path.startsWith(`${stack.path}/`))) };
+}
+
+/** The step warnings of a node, in the order the step gave them, for the node detail. */
+export function stepWarningRows(node: Pick<StepRun, 'warnings'>): readonly string[] {
+  return node.warnings ?? [];
+}
+
+function warnedCount(nodes: readonly StepRun[]): number {
+  return nodes.reduce((sum, node) => sum + (node.warnings?.length ?? 0), 0);
 }
 
 /** What tells whether a running run is still alive. */
@@ -66,13 +83,14 @@ export interface Liveness {
 /** How a run looks: cancelled from its error, stale when a foreign running run has gone quiet. */
 export function displayRun(run: Run, liveness?: Liveness): Display {
   const patched = run.mode === 'patch';
+  const warned = run.stepWarnings?.length ?? 0;
   if (run.status === 'failed' && run.error === RUN_CANCELLED_ERROR) {
-    return display('cancelled', patched);
+    return display('cancelled', patched, undefined, warned);
   }
   if (run.status === 'running' && liveness !== undefined && isStale(liveness)) {
-    return display('stale', patched, 'no events for 20 min');
+    return display('stale', patched, 'no events for 20 min', warned);
   }
-  return display(run.status, patched);
+  return display(run.status, patched, undefined, warned);
 }
 
 /** How a run summary looks in the list (it carries no error, so a cancelled run reads as failed). */
@@ -86,18 +104,21 @@ export function pauseTargetText(after: string): string {
 }
 
 /** How a run summary looks with its pause state: `paused · before X`, `running · pausing`, or `running · will pause after X`. */
-export function displaySummary(summary: Pick<RunSummary, 'status' | 'pausedBefore' | 'pauseRequested' | 'pauseAfter'>, mode?: Run['mode']): Display {
+export function displaySummary(
+  summary: Pick<RunSummary, 'status' | 'pausedBefore' | 'pauseRequested' | 'pauseAfter'> & Partial<Pick<RunSummary, 'stepWarnings'>>, mode?: Run['mode'],
+): Display {
   const patched = mode === 'patch';
+  const warned = summary.stepWarnings ?? 0;
   if (summary.status === 'paused') {
-    return display('paused', patched, summary.pausedBefore === undefined ? undefined : `before ${summary.pausedBefore}`);
+    return display('paused', patched, summary.pausedBefore === undefined ? undefined : `before ${summary.pausedBefore}`, warned);
   }
   if (summary.status === 'running' && summary.pauseRequested === true) {
-    return display('running', patched, 'pausing');
+    return display('running', patched, 'pausing', warned);
   }
   if (summary.status === 'running' && summary.pauseAfter !== undefined) {
-    return display('running', patched, `will pause after ${summary.pauseAfter}`);
+    return display('running', patched, `will pause after ${summary.pauseAfter}`, warned);
   }
-  return display(summary.status, patched);
+  return display(summary.status, patched, undefined, warned);
 }
 
 function isStale(liveness: Liveness): boolean {
@@ -127,7 +148,8 @@ export function lastActivity(run: Run, nodes: readonly StepRun[]): string {
  */
 export function sliceDisplay(subNodes: readonly StepRun[], runStatus?: Run['status']): Display {
   const shown = sliceStatus(subNodes);
-  return runStatus === 'paused' && shown.status === 'running' ? display('paused', shown.patched) : shown;
+  const warned = warnedCount(subNodes);
+  return { ...runStatus === 'paused' && shown.status === 'running' ? display('paused', shown.patched) : shown, warned };
 }
 
 function sliceStatus(subNodes: readonly StepRun[]): Display {
@@ -300,15 +322,15 @@ export function transcriptLine(entry: TranscriptEntry): TranscriptLine {
 export function previewActionDisplay(action: RerunPreview['nodes'][number]['action']): Display {
   switch (action) {
     case 'reuse':
-      return { status: 'reused', tone: 'U', word: 'reused', aside: 'tempered', patched: false };
+      return { status: 'reused', tone: 'U', word: 'reused', aside: 'tempered', patched: false, warned: 0 };
     case 'run':
-      return { status: 'pending', tone: 'P', word: 'runs again', patched: false };
+      return { status: 'pending', tone: 'P', word: 'runs again', patched: false, warned: 0 };
     case 'patch':
-      return { status: 'pending', tone: 'P', word: 'patched', patched: true };
+      return { status: 'pending', tone: 'P', word: 'patched', patched: true, warned: 0 };
     case 'fresh':
-      return { status: 'pending', tone: 'P', word: 'built fresh', patched: false };
+      return { status: 'pending', tone: 'P', word: 'built fresh', patched: false, warned: 0 };
     case 'skip':
-      return { status: 'skipped', tone: 'K', word: 'skipped', aside: 'after to', patched: false };
+      return { status: 'skipped', tone: 'K', word: 'skipped', aside: 'after to', patched: false, warned: 0 };
   }
 }
 

@@ -238,6 +238,11 @@ font-family:var(--sans);font-size:13px;line-height:1.4;color:var(--tx);backgroun
 #lm .g.hm::after{content:'';position:absolute;left:-2px;right:-2px;top:-4px;height:2px;border-radius:1px;background:var(--tx);opacity:.85}
 #lm .ham{flex:none;vertical-align:-1px}
 #lm .ptag{display:inline-flex;gap:4px;align-items:center;font-size:10.5px;font-family:var(--mono);color:var(--dm);border:1px solid var(--ln2);border-radius:4px;padding:0 5px;line-height:16px;white-space:nowrap}
+#lm .wm{display:inline-flex;align-items:center;margin-left:4px;font-family:var(--mono);font-size:10.5px;color:var(--dm);white-space:nowrap}
+#lm .swn{margin-top:10px}
+#lm .swn .fsec{margin-top:0}
+#lm .swn ul{margin:4px 0 0;padding-left:0;list-style:none;color:var(--dm);font-size:12px}
+#lm .swn li{margin:2px 0}
 #lm .bar.hm{background:repeating-linear-gradient(90deg,transparent 0 5px,color-mix(in srgb,var(--bg) 55%,transparent) 5px 6px),var(--ok)}
 #lm .bar.hm.L{background:repeating-linear-gradient(90deg,transparent 0 5px,color-mix(in srgb,var(--bg) 45%,transparent) 5px 6px),var(--em)}
 #lm .ing.hm{background:repeating-linear-gradient(90deg,transparent 0 6px,color-mix(in srgb,var(--bg) 40%,transparent) 6px 7px),color-mix(in srgb,var(--ok) 34%,var(--pn));padding-top:4px;padding-bottom:4px}

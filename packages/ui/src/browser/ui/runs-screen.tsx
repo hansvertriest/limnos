@@ -101,7 +101,7 @@ function LiveCard({ summary, view }: { readonly summary: RunSummary; readonly vi
   const pausing = summary.pauseRequested === true || view?.pauseRequested === true;
   const target = pausing ? undefined : view?.pauseAfter ?? summary.pauseAfter;
   const display = run === undefined
-    ? displaySummaryStatus('running')
+    ? { ...displaySummaryStatus('running'), warned: summary.stepWarnings }
     : displayRun(run, { owned: view?.owned ?? false, lastEventAt: lastActivity(run, view?.nodes ?? []), now: now.value });
   return (
     <div class="live" onClick={() => router.navigate({ screen: 'run', runId: summary.id })}>

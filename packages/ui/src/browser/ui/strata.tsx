@@ -2,7 +2,7 @@ import { Fragment } from 'preact';
 import { shortSha, sliceDisplay, slicesOf } from '../presentation/node-presentation';
 import { router } from '../services';
 import type { RunViewState } from '../state/run-view-state';
-import { Empty } from './glyph';
+import { Empty, WarnMark } from './glyph';
 
 /**
  * The branch strata of a stack: per repo a column of slice branches stacked on the run branch,
@@ -40,7 +40,7 @@ export function Strata({ state, stack, highlight }: { readonly state: RunViewSta
                   return (
                     <Fragment key={key}>
                       <div class={`ing S hm${hl}`} style={{ margin }} title={`patched commit on ${ref?.branch ?? ''}`} onClick={() => open(key)}>
-                        <span>{key.slice(0, 2)} · patched</span><span class="sha">{shaText}</span>
+                        <span>{key.slice(0, 2)} · patched<WarnMark count={display.warned} /></span><span class="sha">{shaText}</span>
                       </div>
                       <div class={`ing U${hl}`} style={{ margin }} title={`original commits from ${run.parent ?? 'the parent'}, replayed${conflicted ? ' (conflicts resolved)' : ''}`} onClick={() => open(key)}>
                         <span>{key}</span><span class="sha">{replayed.length > 0 ? `↻ ${shortSha(replayed.at(-1))}` : 'kept'}</span>
@@ -51,7 +51,7 @@ export function Strata({ state, stack, highlight }: { readonly state: RunViewSta
                 const made = display.status !== 'pending' && display.status !== 'skipped';
                 return (
                   <div key={key} class={`ing ${display.tone}${hl}`} style={{ margin }} title={ref?.branch} onClick={() => open(key)}>
-                    <span>{key}</span><span class="sha">{made ? shaText : 'not created'}</span>
+                    <span>{key}<WarnMark count={display.warned} /></span><span class="sha">{made ? shaText : 'not created'}</span>
                   </div>
                 );
               })}

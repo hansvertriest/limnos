@@ -263,6 +263,22 @@ The run header's **Cancel run** is enabled only for runs this server started. Th
 **Force** box. Without it the current step is asked to stop. With it the step is killed at once,
 like a second Ctrl-C in the CLI.
 
+### Step warnings
+
+A step can warn without failing (the agent's `warn` tool, a command's `$LIMNOS_WARNINGS` file).
+The UI shows what the engine stored, never wording of its own:
+
+- **The mark.** `⚠ n` sits after the status glyph (and at the end of a status pill) wherever
+  `node-presentation` gives a `warned` count above 0: a node's timeline row, a slice heading and the
+  slices table (its sub-nodes summed), a stack's row (every node under it), the strata ingots, the
+  run header, the runs table (the summary's `stepWarnings` count) and the live cards.
+- **Step warnings.** The node detail lists the node's own warnings under its facts, in the order
+  the step gave them.
+- **Live.** A `Warning` event with `source: 'step'` is added to its node and to `run.stepWarnings`
+  by the run-view store, once per sequence number. Engine warnings (no `source`) stay in the run's
+  warnings strip; the two are told apart by `source` and their fields, never by text (r21 of the
+  step warnings design).
+
 ## Code layout (`packages/ui/src/browser/`)
 
 | Folder | What lives there |

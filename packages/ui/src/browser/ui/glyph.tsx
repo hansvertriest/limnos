@@ -1,9 +1,22 @@
 import type { ComponentChildren } from 'preact';
 import type { Display } from '../presentation/node-presentation';
 
-/** The status glyph: an ingot in the status's metal, with the hammer mark when patched. */
-export function Glyph({ display }: { readonly display: Display }) {
-  return <i class={`g ${display.tone}${display.patched ? ' hm' : ''}`} title={display.aside !== undefined ? `${display.word}, ${display.aside}` : display.word} />;
+/** The status glyph: an ingot in the status's metal, with the hammer mark when patched, and the `⚠ n` mark when steps warned. */
+export function Glyph({ display, mark = true }: { readonly display: Display; readonly mark?: boolean }) {
+  return (
+    <>
+      <i class={`g ${display.tone}${display.patched ? ' hm' : ''}`} title={display.aside !== undefined ? `${display.word}, ${display.aside}` : display.word} />
+      {mark && <WarnMark count={display.warned} />}
+    </>
+  );
+}
+
+/** The step-warning mark, `⚠ n`; nothing when no step warned. */
+export function WarnMark({ count }: { readonly count: number }) {
+  if (count <= 0) {
+    return null;
+  }
+  return <span class="wm" title={`${count} step warning${count === 1 ? '' : 's'}`}>⚠ {count}</span>;
 }
 
 /**
@@ -14,9 +27,10 @@ export function Pill({ display, word }: { readonly display: Display; readonly wo
   const text = word ?? display.word;
   return (
     <span class={`pill ${display.tone}`} title={display.aside !== undefined ? `${text} · ${display.aside}` : text}>
-      <Glyph display={display} />
+      <Glyph display={display} mark={false} />
       {text}
       {display.aside !== undefined && <span class="fnt"> · {display.aside}</span>}
+      <WarnMark count={display.warned} />
     </span>
   );
 }

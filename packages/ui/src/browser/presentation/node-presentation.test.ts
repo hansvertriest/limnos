@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Pipeline, Run, StepRun } from '../../contract/ui-api-contract';
 import {
-  axisTicks, cancelAction, displayNode, displayRun, displaySummary, formatDuration, formatTokens, formatUsd, pauseAction, pauseTargetText, previewActionDisplay, repoContextRows, sliceDisplay, slicesOf, STALE_AFTER_MS,
+  axisTicks, cancelAction, displayNode, displayRun, displaySummary, formatDuration, formatTokens, formatUsd, pauseAction, pauseTargetText, previewActionDisplay, repoContextRows, sliceDisplay, slicesOf, stackDisplay, STALE_AFTER_MS, stepWarningRows,
   tabsFor, timelineRows, transcriptLine,
 } from './node-presentation';
 
@@ -171,5 +171,30 @@ describe('node-presentation', () => {
     expect(repoContextRows(pipeline, [], [])).toEqual([]);
     // An older run records no repos: the browser doesn't guess them.
     expect(repoContextRows(pipeline, undefined, [])).toEqual([]);
+  });
+
+  it('counts step warnings on a node, a slice, a stack, a run and a summary; none when there are none', () => {
+    const plan = node('build/01-api/plan', { warnings: ['two open questions'] });
+    const impl = node('build/01-api/implement', { warnings: ['tests skipped', 'no lint config'] });
+    const other = node('build/02-web/implement');
+    const stack = node('build', { kind: 'stack' });
+    expect(displayNode(impl).warned).toBe(2);
+    expect(displayNode(other).warned).toBe(0);
+    expect(displayNode(node('a', { status: 'failed', error: 'cancelled', warnings: ['w'] }))).toMatchObject({ status: 'cancelled', warned: 1 });
+    expect(sliceDisplay([plan, impl]).warned).toBe(3);
+    expect(sliceDisplay([plan, node('build/01-api/x', { status: 'running' })], 'paused')).toMatchObject({ status: 'paused', warned: 1 });
+    expect(displayNode(stack).warned).toBe(0);
+    expect(stackDisplay(stack, [node('scope', { warnings: ['x'] }), stack, plan, impl, other])).toMatchObject({ status: 'succeeded', warned: 3 });
+    expect(displayRun(run({ stepWarnings: [{ path: 'scope', message: 'x' }] })).warned).toBe(1);
+    expect(displayRun(run()).warned).toBe(0);
+    expect(displaySummary({ status: 'succeeded', stepWarnings: 4 }).warned).toBe(4);
+    expect(displaySummary({ status: 'paused', pausedBefore: 'b', stepWarnings: 2 })).toMatchObject({ aside: 'before b', warned: 2 });
+    expect(displaySummary({ status: 'succeeded' }).warned).toBe(0);
+    expect(previewActionDisplay('reuse').warned).toBe(0);
+  });
+
+  it('lists a node\'s step warnings in the order the step gave them', () => {
+    expect(stepWarningRows(node('a', { warnings: ['first', 'second'] }))).toEqual(['first', 'second']);
+    expect(stepWarningRows(node('a'))).toEqual([]);
   });
 });
