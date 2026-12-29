@@ -8,8 +8,8 @@ import { join } from 'node:path';
 import { createEngine } from '@limnos/engine';
 import type { EngineConfig } from '@limnos/engine';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { routes } from '../contract/ui-api-contract.js';
-import type { ApiError, BuddyFrame, BuddyView, FixesMarkdown, RunFixes, NodeLog, NodeOutput, OutputReview, PipelineEntry, PrReview, RunListFrame, RunReview, RunStreamFrame, RunView, SpeechStatus, StartedRun, StepProvenance, StepReviewList, StreamFrame, StreamTopic } from '../contract/ui-api-contract.js';
+import { MAX_SHOWN_BYTES, routes } from '../contract/ui-api-contract.js';
+import type { ApiError, BuddyFrame, BuddyView, FixesMarkdown, RunFixes, NodeContextEntry, NodeLog, NodeOutput, OutputReview, PipelineEntry, PrReview, RunListFrame, RunReview, RunStreamFrame, RunView, SpeechStatus, StartedRun, StepProvenance, StepReviewList, StreamFrame, StreamTopic } from '../contract/ui-api-contract.js';
 import { FakeBuddyAgent, says } from '../testing/fake-buddy-agent.js';
 import { GatedExecutor, SseReader, testProject } from '../testing/ui-test-kit.js';
 import type { SseFrame, TestProject } from '../testing/ui-test-kit.js';
@@ -52,6 +52,22 @@ steps:
     outputs:
       - { name: scope, file: scope.md, type: md }
       - { name: slices, file: slices.json, type: slices }
+`;
+
+/** An agent step whose context is a text input (so the engine writes `context/input-note.txt`) and an md output. */
+const LARGE_PIPELINE = `name: ui-large
+inputs:
+  a: { type: git, base: main }
+  note: { type: text }
+steps:
+  - id: dump
+    kind: agent
+    prompt: "Dump {{inputs.note}}"
+    git: { commit: none }
+    context:
+      - input: note
+    outputs:
+      - { name: dump, file: dump.md, type: md }
 `;
 
 beforeEach(async () => {
@@ -634,6 +650,40 @@ describe('the UI server', () => {
     expect(output.body).toMatchObject({ text: '# Scope\nOnly the API.\n', type: 'md', hash: expect.any(String) as unknown });
     expect((await call<ApiError>('GET', routes.step(runId, 'nope'))).status).toBe(404);
     expect((await call<ApiError>('GET', routes.steps('no-such-run'))).status).toBe(404);
+  });
+
+  it('answers tooLarge for an output, log and context file over the shown limit, streams each raw, and finds raw files only by what names them', async () => {
+    await writeFile(join(project.root, 'pipelines/ui-large.yaml'), LARGE_PIPELINE);
+    executor.files.set('dump.md', 'x'.repeat(MAX_SHOWN_BYTES + 1));
+    // The gated executor logs the rendered prompt to stdout, so a big note makes a big log too.
+    const started = await call<StartedRun>('POST', routes.runs(), { pipeline: 'pipelines/ui-large.yaml', repos: { a: 'a' }, inputs: { note: 'n'.repeat(MAX_SHOWN_BYTES + 1) } });
+    expect(started.status).toBe(201);
+    const runId = started.body.runId;
+    expect((await settle(runId)).run.status).toBe('succeeded');
+    const tooLarge = { bytes: expect.any(Number) as unknown, limit: MAX_SHOWN_BYTES };
+
+    const output = await call<NodeOutput>('GET', routes.output(runId, 'dump', 'dump'));
+    expect(output.status).toBe(200);
+    expect(output.body).toEqual({ name: 'dump', type: 'md', tooLarge: { bytes: MAX_SHOWN_BYTES + 1, limit: MAX_SHOWN_BYTES } });
+    const log = await call<NodeLog>('GET', routes.logs(runId, 'dump', 'stdout'));
+    expect(log.body).toMatchObject({ stream: 'stdout', text: null, tooLarge });
+    const context = await call<NodeContextEntry[]>('GET', routes.context(runId, 'dump'));
+    const index = context.body.findIndex(entry => entry.path.endsWith('input-note.txt'));
+    expect(index).toBeGreaterThanOrEqual(0);
+    expect(context.body[index]).toMatchObject({ tooLarge });
+    expect(context.body[index]?.text).toBeUndefined();
+
+    for (const file of [{ kind: 'output', name: 'dump' }, { kind: 'log', stream: 'stdout' }, { kind: 'context', index }] as const) {
+      const response = await fetch(`${base}${routes.raw(runId, 'dump', file)}`);
+      expect(response.status).toBe(200);
+      expect(response.headers.get('content-type')).toBe('text/plain; charset=utf-8');
+      expect((await response.arrayBuffer()).byteLength).toBeGreaterThan(MAX_SHOWN_BYTES);
+    }
+
+    // Never a path from the URL: an encoded `..%2F`, an unknown output and a context index past the end.
+    for (const file of [{ kind: 'output', name: '../run.json' }, { kind: 'output', name: 'nope' }, { kind: 'context', index: 99 }] as const) {
+      expect([400, 404]).toContain((await fetch(`${base}${routes.raw(runId, 'dump', file)}`)).status);
+    }
   });
 
   it('keeps a step\'s output review: line comments, edits, removal, the overall comment and viewed marks; 400 for what it refuses, 404 for an unknown node', async () => {
