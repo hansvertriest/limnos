@@ -2,8 +2,8 @@
  * @mechanic stack-runner
  * @responsibility Run a stack node: expand `foreach` over the slice list and run its sub-steps once per slice, each slice on its own stacked branch.
  * @hides A service. Hides reading the validated slice list, slice keys, the sub-nodes' run order, which repos a slice applies to, opening the slice branch per repo, the slice's execution scope (slice, position, branch, the slice list, the earlier slices' outputs, and the slice's repos as the node's repos), restricting commits to the slice's repos, stopping at the first failed node (the rest are skipped), the stack's aggregated outputs (each output as the list across slices), and in a rerun reusing the slices before the point (their branches were restored, their nodes are copied through step-runner) or the whole stack when the point is after it; a dry mode for rerun previews that reuses the slices before the point and stops before the first slice that would run; pausing before the next sub-node that would run (between sub-steps and between slices, never before a reused one) and taking up a paused stack where it stopped (its finished slices and sub-nodes are kept as they are, a half-done slice continues on its open branch); and in a patch, matching the slice list as it is now against the parent's by slice id (a kept slice is patched, a new one runs fresh, a dropped one is left out with a warning), opening each slice branch on the patched head of the slice before it, so every later slice is restacked by its sub-nodes replaying their own commits, only in the repos the slice lists now (a range in a dropped repo is left out with a warning).
- * @interface run({ stack, scope, workspace, pipeline, order, reused?, treatments?, dry?, pause?, resumed? }) → the stack's step-run, its aggregated outputs and the reuse and slice-list warnings, and `pausedBefore` when it paused (the stack is then `pending` again); the sub-nodes are recorded through run-store. It reports each finished sub-node and each finished slice to the pause signal, and once it knows the slice list it checks a pending target that names one of its slices (pause-target.locate).
- * @dependsOn step-runner, run-pause, pause-target, run-workspace, run-store, step-path-codec, event-bus, execution-scope, slice, step-run, step-path, pipeline, pipeline-schema, step-definition, validation-error, rerun-plan
+ * @interface run({ stack, scope, workspace, pipeline, order, reused?, treatments?, dry?, pause?, resumed? }) → the stack's step-run, its aggregated outputs and the reuse and slice-list warnings (dropped slices, and inherited extra context for a dropped slice), and `pausedBefore` when it paused (the stack is then `pending` again); the sub-nodes are recorded through run-store. It reports each finished sub-node and each finished slice to the pause signal, and once it knows the slice list it checks a pending target that names one of its slices (pause-target.locate).
+ * @dependsOn step-runner, run-pause, pause-target, run-workspace, run-store, step-path-codec, event-bus, execution-scope, slice, step-run, step-path, pipeline, pipeline-schema, step-definition, validation-error, rerun-plan, extra-context, extra-context-targeting
  * @rejected A generic `foreach` in the pipeline runner: stacking branches per repo is not generic iteration, and mixing it in makes the runner own git.
  * @invariant Every state change is written through run-store before its event is published (r8).
  */
@@ -12,6 +12,7 @@ import type { ExecutionScope, NodeOutputs } from '../execution/execution-scope.j
 import { withOutputs } from '../execution/execution-scope.js';
 import type { DeepReadonly, Pipeline } from '../pipeline/pipeline.js';
 import type { StepRun } from '../run/step-run.js';
+import { extraContextTargeting } from '../context/extra-context-targeting.js';
 import { parseSliceList } from '../schema/pipeline-schema.js';
 import type { Slice, StackStep } from '../schema/pipeline-schema.js';
 import type { RunStore } from '../store/run-store.js';
@@ -195,11 +196,18 @@ export class StackRunner {
     const now = new Set(slices.map(slice => slice.id));
     const parent = treatments?.of({ step: stack.id }).previous?.run;
     const path = stepPathCodec.format({ step: stack.id }, 'storage');
-    return had.filter(id => !now.has(id)).map(id => {
-      const message = `slice \`${id}\` of \`${stack.id}\` is no longer in the slice list, so its result${parent !== undefined ? ` from run ${parent}` : ''} is left out`;
+    const gone = had.filter(id => !now.has(id));
+    const messages = [
+      ...gone.map(id => `slice \`${id}\` of \`${stack.id}\` is no longer in the slice list, so its result${parent !== undefined ? ` from run ${parent}` : ''} is left out`),
+      // Inherited extra context for a slice that is gone reaches no node, inside the stack or after it.
+      ...(scope.extraContext ?? [])
+        .filter(entry => entry.target?.step === stack.id && entry.target.slice !== undefined && gone.includes(entry.target.slice))
+        .map(entry => `extra context from rerun ${entry.addedBy} for \`${entry.target === undefined ? stack.id : extraContextTargeting.format(entry.target)}\` is left out: slice \`${entry.target?.slice ?? ''}\` is no longer in the slice list of \`${stack.id}\``),
+    ];
+    for (const message of messages) {
       this.events.publish({ runId: scope.runId, type: 'Warning', path, message });
-      return message;
-    });
+    }
+    return messages;
   }
 
   /**

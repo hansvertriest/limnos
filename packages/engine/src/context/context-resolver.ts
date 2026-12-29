@@ -1,9 +1,9 @@
 /**
  * @mechanic context-resolver
  * @responsibility Turn a step's context sources into a context bundle of paths, writing the files that don't exist yet into the node's context folder.
- * @hides A service with one strategy per source kind (Strategy). Hides where each source lives (inputs copy, earlier node outputs, the pipeline snapshot for `file:`, repo globs expanded inside the worktree, the current slice written as `context/slice.json`, the slicer's `slices.json` for `slices: all`, the same sub-step's output in every earlier slice for `slice: previous`), text inputs written as files, and the deterministic ordering and labels. Before the declared sources comes the implicit repo context (agent nodes only): for each of the node's repos in the scope, in the order the git inputs are declared, that input's `context` files in the order written, read from the run's pipeline snapshot like `file:` and labelled "Context for repo <name>: <basename>"; a file the step also declares is given once, at its declared place. Bundle order: repo context → declared context → extra context → previous outputs, each entry tagged with its origin. Another implicit source no YAML declares is appended after the declared ones: the run's extra context when the scope carries it (only nodes that run again), reduced to this node's selection by extra-context-targeting, each entry a path in the run's `extra-context/` folder, labelled by its relation: run-wide "Additional context from the user for rerun <id>"; own "Additional context from the user for this step (<target>), rerun <id>"; earlier in another slice "Fixed in the previous PR: <target> (<slice title>), rerun <id>"; earlier, not in another slice "Fixed in an earlier step: <target>, rerun <id>" (<target> in user form); and in a patch the node's previous outputs (the copies seeded into its output dir), labelled "Your previous output <name>".
+ * @hides A service with one strategy per source kind (Strategy). Hides where each source lives (inputs copy, earlier node outputs, the pipeline snapshot for `file:`, repo globs expanded inside the worktree, the current slice written as `context/slice.json`, the slicer's `slices.json` for `slices: all`, the same sub-step's output in every earlier slice for `slice: previous`), text inputs written as files, and the deterministic ordering and labels. Before the declared sources comes the implicit repo context (agent nodes only): for each of the node's repos in the scope, in the order the git inputs are declared, that input's `context` files in the order written, read from the run's pipeline snapshot like `file:` and labelled "Context for repo <name>: <basename>"; a file the step also declares is given once, at its declared place. Bundle order: repo context → declared context → extra context → previous outputs, each entry tagged with its origin. Another implicit source no YAML declares is appended after the declared ones: the run's extra context when the scope carries it (only nodes that run again), reduced to this node's selection by extra-context-targeting against the slice lists the node knows (its own stack's, and every stack whose slicer finished, read from the slicer's output), each entry a path in the run's `extra-context/` folder, labelled by its relation: run-wide "Additional context from the user for rerun <id>"; own "Additional context from the user for this step (<target>), rerun <id>"; earlier in another slice "Fixed in the previous PR: <target> (<slice title>), rerun <id>"; earlier, not in another slice "Fixed in an earlier step: <target>, rerun <id>" (<target> in user form); and in a patch the node's previous outputs (the copies seeded into its output dir), labelled "Your previous output <name>".
  * @interface Context sources + execution-scope (with the node's repos) + node + the pipeline's steps and inputs → context bundle (ordered label + path + origin).
- * @dependsOn context-source, execution-scope, run-store, step-invocation, repo-binding, step-path, step-path-codec, pipeline, input-spec, extra-context, extra-context-targeting
+ * @dependsOn context-source, execution-scope, run-store, step-invocation, repo-binding, step-path, step-path-codec, pipeline, input-spec, extra-context, extra-context-targeting, pipeline-schema, slice
  * @rejected A separate mechanic that selects a node's repo context: the selection is just "node repos ∩ repos with context", and which repos a slice touches is stack-runner's call.
  * @rejected Inlining content into the prompt: rejected by the scope (context is always paths). Also rejected: each executor resolving its own context, which copies source knowledge into agent and command code.
  * @invariant Never inlines content; every entry is a path the agent can read.
@@ -13,14 +13,16 @@ import { basename, join } from 'node:path';
 import type { ExecutionScope } from '../execution/execution-scope.js';
 import type { ContextEntry } from '../execution/step-invocation.js';
 import type { DeepReadonly, Pipeline } from '../pipeline/pipeline.js';
-import type { ContextSource } from '../schema/pipeline-schema.js';
+import type { ExtraContextEntry } from '../run/extra-context.js';
+import { parseSliceList } from '../schema/pipeline-schema.js';
+import type { ContextSource, Slice } from '../schema/pipeline-schema.js';
 import type { RunStore } from '../store/run-store.js';
 import { stepPathCodec } from '../step-path/step-path-codec.js';
 import { extraContextTargeting } from './extra-context-targeting.js';
 import type { SelectedEntry } from './extra-context-targeting.js';
 
 /** The part of run-store the resolver uses. */
-export type ContextStore = Pick<RunStore, 'writeContextFile' | 'snapshotFile'>;
+export type ContextStore = Pick<RunStore, 'writeContextFile' | 'snapshotFile' | 'readRunFile'>;
 
 /** Where a source is resolved: the scope and the node (storage path) whose context it is. */
 export interface ResolveTarget {
@@ -72,7 +74,7 @@ export class ContextResolver {
     return [
       ...this.repoContextEntries(target).filter(entry => !given.has(entry.path)),
       ...declared,
-      ...extraContextEntries(target),
+      ...await this.extraContextEntries(target),
       ...Object.keys(target.previousOutputs ?? {}).sort().map((name): ContextEntry => ({ label: `Your previous output ${name}`, path: target.previousOutputs?.[name] ?? '', origin: 'previous-output' })),
     ];
   }
@@ -99,32 +101,68 @@ export class ContextResolver {
     }
     return bundle;
   }
+
+  /**
+   * The node's selection of the user's extra context as labelled paths. A v2 run's texts share one
+   * `note.md`, so a path is listed once.
+   */
+  private async extraContextEntries(target: ResolveTarget): Promise<ContextEntry[]> {
+    const { scope, node, pipeline } = target;
+    const entries = scope.extraContext ?? [];
+    const address = extraContextTargeting.addressOf(node);
+    if (entries.length === 0 || address === undefined) {
+      return [];
+    }
+    const order = extraContextTargeting.order(pipeline, await this.sliceLists(target, address.step, entries));
+    const seen = new Set<string>();
+    const bundle: ContextEntry[] = [];
+    for (const selected of extraContextTargeting.select(entries, address, order)) {
+      const { entry } = selected;
+      if (seen.has(entry.path)) {
+        continue;
+      }
+      seen.add(entry.path);
+      const label = extraContextLabel(selected);
+      bundle.push({ label: entry.kind === 'text' ? label : `${label}: ${basename(entry.path)}`, path: entry.path, origin: 'extra-context' });
+    }
+    return bundle;
+  }
+
+  /**
+   * The slice lists known to the node, for the stacks an entry names a slice of: inside a stack its
+   * own list, and every stack whose slicer finished from the slicer's output. So a node after a
+   * stack leaves out an entry for a slice the list no longer has, instead of calling it fixed.
+   */
+  private async sliceLists({ scope, pipeline }: ResolveTarget, nodeStep: string, entries: readonly ExtraContextEntry[]): Promise<Map<string, readonly Slice[]>> {
+    const named = new Set(entries.filter(entry => entry.target?.slice !== undefined).map(entry => entry.target?.step));
+    const lists = new Map<string, readonly Slice[]>();
+    for (const step of pipeline.steps) {
+      if (step.kind !== 'stack' || !named.has(step.id)) {
+        continue;
+      }
+      if (scope.slice !== undefined && nodeStep === step.id) {
+        lists.set(step.id, scope.slice.slices);
+        continue;
+      }
+      const file = scope.outputs[step.foreach.slices.step]?.[step.foreach.slices.output];
+      const text = typeof file === 'string' ? await this.store.readRunFile(scope.runId, file) : undefined;
+      const parsed = text === undefined ? undefined : sliceList(text);
+      if (parsed !== undefined) {
+        lists.set(step.id, parsed);
+      }
+    }
+    return lists;
+  }
 }
 
-/**
- * The node's selection of the user's extra context as labelled paths. A v2 run's texts share one
- * `note.md`, so a path is listed once.
- */
-function extraContextEntries({ scope, node, pipeline }: ResolveTarget): ContextEntry[] {
-  const entries = scope.extraContext ?? [];
-  const address = extraContextTargeting.addressOf(node);
-  if (entries.length === 0 || address === undefined) {
-    return [];
+/** A slicer's output as a slice list, or undefined when it isn't one. */
+function sliceList(text: string): readonly Slice[] | undefined {
+  try {
+    const parsed = parseSliceList(JSON.parse(text));
+    return parsed.ok ? parsed.value.slices : undefined;
+  } catch {
+    return undefined;
   }
-  const slices = scope.slice !== undefined ? { [address.step]: scope.slice.slices } : {};
-  const order = extraContextTargeting.order(pipeline, slices);
-  const seen = new Set<string>();
-  const bundle: ContextEntry[] = [];
-  for (const selected of extraContextTargeting.select(entries, address, order)) {
-    const { entry } = selected;
-    if (seen.has(entry.path)) {
-      continue;
-    }
-    seen.add(entry.path);
-    const label = extraContextLabel(selected);
-    bundle.push({ label: entry.kind === 'text' ? label : `${label}: ${basename(entry.path)}`, path: entry.path, origin: 'extra-context' });
-  }
-  return bundle;
 }
 
 /** The label of one selected entry, by how it relates to the node (r2: only the resolver words it). */

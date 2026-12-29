@@ -299,6 +299,10 @@ describe('patch rerun', () => {
 
   it('matches a patched slicer\'s new list by slice id: kept slices patched, a new one fresh, dropped ones warned about', async () => {
     const parent = await parentRun();
+    // An inherited note for s2, which the new list drops.
+    const runFile = join(root.dir, 'runs', parent.id, 'run.json');
+    const record = JSON.parse(await readFile(runFile, 'utf8')) as Run;
+    await writeFile(runFile, JSON.stringify({ ...record, extraContext: [{ kind: 'text', addedBy: parent.id, note: 'old', path: runFile, target: { step: 'build', slice: 's2' } }] }));
     behaviour = { ...behaviour, slices: patching => (patching ? ids('s1', 's3', 's5') : ids('s1', 's2', 's3', 's4')) };
     const { run, events } = await patch(parent.id, { step: 'slice' });
     expect(run.status, run.error).toBe('succeeded');
@@ -315,8 +319,9 @@ describe('patch rerun', () => {
     expect(run.warnings).toEqual([
       `slice \`s2\` of \`build\` is no longer in the slice list, so its result from run ${parent.id} is left out`,
       `slice \`s4\` of \`build\` is no longer in the slice list, so its result from run ${parent.id} is left out`,
+      `extra context from rerun ${parent.id} for \`build:s2\` is left out: slice \`s2\` is no longer in the slice list of \`build\``,
     ]);
-    expect(events.filter(e => e.type === 'Warning')).toHaveLength(2);
+    expect(events.filter(e => e.type === 'Warning')).toHaveLength(3);
     // s3 replays its own commit only: s2's file is gone, s3's is patched on top of s1.
     expect(git(a, 'show', `limnos/${run.id}/02-s3:s3.txt`)).toBe('s3 v1\npatched');
     expect(() => git(a, 'show', `limnos/${run.id}/02-s3:s2.txt`)).toThrow();

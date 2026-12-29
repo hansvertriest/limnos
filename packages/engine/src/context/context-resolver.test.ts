@@ -11,6 +11,7 @@ import type { ContextStore } from './context-resolver.js';
 
 let dir: string;
 let written: Record<string, string>;
+let runFiles: Record<string, string>;
 let resolver: ContextResolver;
 let scope: ExecutionScope;
 
@@ -34,6 +35,7 @@ beforeEach(async () => {
   await writeFile(join(worktree, 'src/b.ts'), '');
   await writeFile(join(worktree, 'src/nested/a.ts'), '');
   written = {};
+  runFiles = {};
   const store: ContextStore = {
     writeContextFile: (_id, node, name, content) => {
       const path = `/runs/r1/steps/${node}/context/${name}`;
@@ -41,6 +43,7 @@ beforeEach(async () => {
       return Promise.resolve(path);
     },
     snapshotFile: (_id, file) => `/runs/r1/pipeline/${file}`,
+    readRunFile: (_id, path) => Promise.resolve(runFiles[path]),
   };
   resolver = new ContextResolver(store);
   scope = {
@@ -232,6 +235,23 @@ describe('ContextResolver', () => {
         'Fixed in an earlier step: impl, rerun r2',
         'Fixed in an earlier step: build:model/implement, rerun r2: r.md',
         'Fixed in an earlier step: build:auth-api/verify, rerun r2',
+        'Fixed in an earlier step: build, rerun r2',
+      ]);
+    });
+
+    it('after a stack, leaves out an entry for a slice its slice list no longer has', async () => {
+      runFiles['/runs/r1/steps/plan/out/slices.json'] = JSON.stringify({ slices: [{ id: 'model', title: 'Model', description: '' }, { id: 'ui', title: 'UI', description: '' }] });
+      const text = (n: number, target?: ExtraContextTarget) => ({ kind: 'text' as const, addedBy: 'r2', note: `t${n}`, path: `/x/note-${n}.md`, ...target !== undefined ? { target } : {} });
+      const extraContext = [
+        text(1, { step: 'build', slice: 'ui' }),
+        text(2, { step: 'build', slice: 'auth-api' }),
+        text(3, { step: 'build', slice: 'auth-api', subStep: 'implement' }),
+        text(4, { step: 'build' }),
+      ];
+      const outputs = { ...scope.outputs, plan: { ...scope.outputs['plan'], slices: '/runs/r1/steps/plan/out/slices.json' } };
+      const after = await resolver.resolve([], { pipeline, scope: { ...scope, outputs, extraContext }, node: 'report' });
+      expect(after.map(e => e.label)).toEqual([
+        'Fixed in an earlier step: build:ui, rerun r2',
         'Fixed in an earlier step: build, rerun r2',
       ]);
     });
