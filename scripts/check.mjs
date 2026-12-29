@@ -601,18 +601,36 @@ function screens(runs) {
 const EMPTY_SCREENS = [{ name: 'home-empty', hash: '#/', ready: '.home .cold', act: sameWidthRows }];
 
 /**
- * Home's volcano is a centred `<pre>`, so one row wider than the others pushes it off-centre and
- * makes it jitter as the smoke moves: every row of every `pre.vol` must render at the same width.
+ * Home's volcano is a centred `<pre>` of monospace rows, so a row only renders right when it is
+ * exactly its character count times one character wide. Rows differ in length (short smoke rows
+ * against the full ground row), so each row is held to its own count: a class clash that pads or
+ * resizes the spans (M1) makes some row wider than its characters and fails the check.
  */
 async function sameWidthRows(page) {
   /* eslint-disable no-undef -- runs in the browser */
-  const widths = await page.evaluate(() => [...document.querySelectorAll('.home pre.vol')].map(pre => [...pre.children]
-    .map(row => Math.round((row.getClientRects()[0]?.width ?? 0) * 10) / 10)));
+  const rows = await page.evaluate(() => [...document.querySelectorAll('.home pre.vol')].map(pre => {
+    const probe = document.createElement('div');
+    probe.style.cssText = 'display:inline-block;padding:0;margin:0;border:0';
+    probe.textContent = 'M'.repeat(100);
+    pre.append(probe);
+    const char = probe.getBoundingClientRect().width / 100;
+    probe.remove();
+    return [...pre.children].map(row => {
+      const chars = row.textContent.replace(/\n$/, '').length;
+      // a row with coloured runs has one rect per run, so measure its extent on its own line
+      const rects = [...row.getClientRects()];
+      const line = rects.filter(r => r.top === rects[0]?.top);
+      const width = line.length ? Math.max(...line.map(r => r.right)) - Math.min(...line.map(r => r.left)) : 0;
+      return { chars, width, expected: chars * char };
+    });
+  }));
   /* eslint-enable no-undef */
-  for (const [i, rows] of widths.entries()) {
-    const spread = Math.max(...rows) - Math.min(...rows);
-    if (spread > 0.5) {
-      throw new Error(`pre.vol #${i}: rows are ${Math.min(...rows)} to ${Math.max(...rows)}px wide`);
+  for (const [i, pre] of rows.entries()) {
+    for (const [j, row] of pre.entries()) {
+      if (Math.abs(row.width - row.expected) > 1) {
+        throw new Error(`pre.vol #${i} row ${j}: ${row.chars} characters render ${row.width.toFixed(1)}px wide, `
+          + `expected ${row.expected.toFixed(1)}px`);
+      }
     }
   }
 }
