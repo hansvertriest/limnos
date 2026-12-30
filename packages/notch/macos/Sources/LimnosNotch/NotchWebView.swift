@@ -39,8 +39,35 @@ final class NotchWebView: NSObject, WKNavigationDelegate {
     view.evaluateJavaScript("window.limnosNotch && window.limnosNotch.setExpanded(\(value ? "true" : "false"))", completionHandler: nil)
   }
 
+  /// Once loaded, the page must install the hook: a server without @limnos/notch's folder answers
+  /// `notch.html` with the app's `index.html`, which must never sit over the notch. WebKit may
+  /// report the load before the page's module has run, so the hook gets a few seconds to appear.
   func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-    setExpanded(expanded)
+    awaitHook(in: webView, triesLeft: Self.hookTries)
+  }
+
+  private static let hookTries = 50
+  private static let hookInterval: TimeInterval = 0.1
+
+  private func awaitHook(in webView: WKWebView, triesLeft: Int) {
+    webView.evaluateJavaScript("typeof (window.limnosNotch && window.limnosNotch.setExpanded) === 'function'") { [weak self] result, _ in
+      MainActor.assumeIsolated {
+        guard let self else {
+          return
+        }
+        if result as? Bool == true {
+          self.setExpanded(self.expanded)
+        } else if triesLeft > 1 {
+          DispatchQueue.main.asyncAfter(deadline: .now() + Self.hookInterval) { [weak self] in
+            MainActor.assumeIsolated {
+              self?.awaitHook(in: webView, triesLeft: triesLeft - 1)
+            }
+          }
+        } else {
+          self.onFatal("\(webView.url?.absoluteString ?? "the page") isn't the notch page (no window.limnosNotch); was the server started with @limnos/notch's static folder?")
+        }
+      }
+    }
   }
 
   func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
