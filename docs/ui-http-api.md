@@ -20,7 +20,9 @@ which is described in [UI](ui.md).
   `--host`, the machine's non-internal IPv4 addresses, its hostname and `<hostname>.local` (each with
   the port) join the accepted set, for `Host` and `Origin` alike.
 - Everything outside `/api` serves the static browser bundle (`index.html` for any path that names
-  no file).
+  no file), including `/manifest.webmanifest` (`application/manifest+json`), the icons under
+  `/icons/` and the offline shell's service worker at `/sw.js` (root scope). Every file goes out
+  with `cache-control: no-cache`.
 
 ## Errors
 

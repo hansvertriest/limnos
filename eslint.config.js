@@ -151,4 +151,13 @@ export default tseslint.config(
       '@typescript-eslint/explicit-member-accessibility': 'off',
     },
   },
+
+  {
+    // The UI's service worker is a plain script in the worker's global scope.
+    files: ['packages/ui/static/sw.js'],
+    languageOptions: {
+      sourceType: 'script',
+      globals: globals.serviceworker,
+    },
+  },
 );

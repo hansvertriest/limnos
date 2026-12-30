@@ -21,6 +21,26 @@ it can start paid runs; the CLI prints a warning saying so.
 The bundle is Preact with `@preact/signals`, bundled by esbuild (`packages/ui/scripts/build-browser.mjs`)
 into `static/assets/main.js` and `main.css`. Nothing is loaded from a CDN.
 
+### Install as an app
+
+The UI is a progressive web app: in Chrome or Edge use **Install Limnos** in the address bar (on
+iOS Safari, Share → Add to Home Screen) to open it in its own window, with the volcano icon.
+
+- `static/manifest.webmanifest` names it "Limnos — The Divine Forge", starts at `#/` and uses the
+  basalt background; `index.html` links it with the favicon, the apple-touch icon and a
+  `theme-color` per light and dark scheme.
+- The icons live in `static/icons/` and are committed. They are drawn by
+  `packages/ui/scripts/build-icons.mjs` (one SVG, rasterized by Playwright); rerun it after changing
+  the drawing.
+- `static/sw.js` is a small hand-written service worker (the `offline-shell` mechanic). It precaches
+  the app shell (the page, the bundle, the manifest and the icons) and serves it **network first**,
+  so a rebuilt bundle shows on the next reload and the cached copy only when the server is gone: the
+  app then opens into its usual offline state. `/api/*` and the event streams are never cached.
+  Bump `CACHE` in `sw.js` when the shell list changes; activate deletes older shell caches.
+- `main.tsx` registers it after load, only in a secure context. `http://127.0.0.1` and `localhost`
+  count; plain http on the LAN (`--host`) does not, so there the app runs without a worker (and
+  can't be installed), silently.
+
 ## Screens and routes
 
 Routes are hashes (`ui-router`), so a reload or a shared link opens the same screen and selection.
@@ -309,6 +329,7 @@ The UI shows what the engine stored, never wording of its own:
 | `state/` | `run-view-store` / `RunViewReducer` (snapshot + events → run view state), `review-store` / `ReviewReducer` / `ReviewMarks` (PR reviews, selection, viewed marks), `buddy-store` / `BuddyReducer` (the Review Buddy), `rerun-form`, `fix-rerun` (Rerun with fixes), `voice-store` / `VoiceReducer` (the buddy's voice conversation), `new-run-form` |
 | `presentation/` | `node-presentation`: display status, metal, marks and labels, preview actions included, where Review and See the crack land; `volcano-scene`: the home's ASCII volcano; `review-presentation`: change list groups, finding and checks wording, the summary strip and badge |
 | `voice/` | `voice-listener` (mic → utterances, held or by voice activity, with `speech-gate` and `wav`), `speech-playback` (the TTS queue), `reply-narration` (what is still to be said, and "log it" / "no change"), `rundown-feed` (the spoken rundowns, per reply), `talk-control` (Space and the hold button as one press and release) |
+| `pwa/` | `ShellWorker`: registers the offline shell's service worker (`static/sw.js`) in a secure context |
 | `ui/` | the screens and their parts (Preact components) |
 
 ## Rules the browser code keeps

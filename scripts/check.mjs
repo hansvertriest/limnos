@@ -13,6 +13,8 @@
 // 4. Opens every screen with Playwright at desktop (1440×900) and phone (390×844), in dark and
 //    light, and saves screenshots to check-output/. Prints the console errors, page errors and
 //    failed requests per screen, and exits 1 if there were any.
+//    Then checks that home installs as an app: the manifest and its icons load, and the service
+//    worker registers, controls the page and leaves `/api` to the network (`--only install-pwa`).
 //
 // 5. The review flow, PR per PR: the stacked NestJS repo `app` (two slices, so two PRs, with dyffle's
 //    checks) and the plain repo `notes` (one PR). The PR picker (and its phone select), dyffle's
@@ -1324,6 +1326,82 @@ async function shoot(url, list) {
   return problems;
 }
 
+/**
+ * The UI installs as an app: on home, the manifest loads with its name and icons, every icon (and
+ * the favicon links) resolves as an image, the service worker registers and takes control, and with
+ * it in control `/api` is still answered by the network, never by the worker. No console errors.
+ */
+async function checkInstallable(url) {
+  const browser = await chromium.launch();
+  const found = [];
+  try {
+    const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    const page = await context.newPage();
+    page.on('console', msg => msg.type() === 'error' && found.push(`console: ${msg.text()}`));
+    page.on('pageerror', error => found.push(`page error: ${error.message}`));
+    await page.goto(`${url}#/`);
+    await page.waitForSelector('.home', { timeout: 10000 });
+    /* eslint-disable no-undef -- runs in the browser */
+    const manifest = await page.evaluate(async () => {
+      const link = document.querySelector('link[rel="manifest"]');
+      if (link === null) {
+        return { error: 'index.html links no manifest' };
+      }
+      const response = await fetch(link.href);
+      return { type: response.headers.get('content-type'), base: response.url, body: await response.json() };
+    });
+    if (manifest.error !== undefined) {
+      throw new Error(manifest.error);
+    }
+    if (!manifest.type?.startsWith('application/manifest+json')) {
+      found.push(`manifest: served as ${manifest.type}`);
+    }
+    if (manifest.body.short_name !== 'Limnos' || manifest.body.display !== 'standalone' || !manifest.body.name?.includes('The Divine Forge')) {
+      found.push(`manifest: unexpected ${JSON.stringify({ name: manifest.body.name, short_name: manifest.body.short_name, display: manifest.body.display })}`);
+    }
+    const linked = await page.evaluate(() => [...document.querySelectorAll('link[rel="icon"], link[rel="apple-touch-icon"]')].map(link => link.href));
+    /* eslint-enable no-undef */
+    const icons = [...manifest.body.icons.map(icon => new URL(icon.src, manifest.base).href), ...linked];
+    if (!manifest.body.icons.some(icon => icon.purpose === 'maskable')) {
+      found.push('manifest: no maskable icon');
+    }
+    for (const icon of icons) {
+      const response = await page.request.get(icon);
+      if (!response.ok() || !response.headers()['content-type']?.startsWith('image/')) {
+        found.push(`icon: ${icon} answered ${response.status()} ${response.headers()['content-type']}`);
+      }
+    }
+    const scope = await page.evaluate(() => Promise.race([navigator.serviceWorker.ready.then(r => r.scope), new Promise(done => setTimeout(() => done(undefined), 10000))]));
+    if (scope !== url) {
+      found.push(`service worker: ${scope === undefined ? 'did not register' : `registered with scope ${scope}`}`);
+    } else {
+      const api = [];
+      page.on('response', response => new URL(response.url()).pathname.startsWith('/api/') && api.push(response));
+      await page.reload();
+      await page.waitForSelector('.home .fcard', { timeout: 10000 });
+      if (!await page.evaluate(() => navigator.serviceWorker.controller !== null)) {
+        found.push('service worker: does not control the page after a reload');
+      }
+      if (api.length === 0) {
+        found.push('service worker: home made no /api request after the reload');
+      }
+      for (const response of api.filter(r => r.fromServiceWorker())) {
+        found.push(`service worker: answered ${response.url()}`);
+      }
+    }
+    await context.close();
+  } catch (error) {
+    found.push(`check: ${error instanceof Error ? error.message.split('\n')[0] : String(error)}`);
+  } finally {
+    await browser.close();
+  }
+  console.log(`${found.length === 0 ? 'ok  ' : 'FAIL'} install-pwa`);
+  for (const line of found) {
+    console.log(`       ${line}`);
+  }
+  return found.map(line => `install-pwa: ${line}`);
+}
+
 /** The newest modification time of the files under `dir`, skipping test files. */
 async function newest(dir) {
   let latest = 0;
@@ -1379,7 +1457,7 @@ async function main() {
     console.log(`ui without runs: ${emptyUi.url}`);
     await rm(OUT, { recursive: true, force: true });
     await mkdir(OUT, { recursive: true });
-    const problems = [...await shoot(ui.url, screens(runs)), ...await shoot(emptyUi.url, EMPTY_SCREENS)];
+    const problems = [...await shoot(ui.url, screens(runs)), ...await shoot(emptyUi.url, EMPTY_SCREENS), ...only === undefined || only === 'install-pwa' ? await checkInstallable(ui.url) : []];
     console.log(`\nscreenshots in ${OUT}`);
     if (problems.length > 0) {
       console.log(`${problems.length} problem(s)`);
