@@ -1,7 +1,7 @@
 /**
  * @mechanic notch-fold
  * @responsibility Fold the run list and the live frames of the runs in the fire into the notch model, and project that model at a moment in time into notch-view-state.
- * @hides A pure reducer plus a projection. Which runs are in the fire (running or paused, newest first, 3 shown, the rest +n); that each run's frames go through run-view-store's reducer; the latest message per run for the ticker, and the "no messages" case of a run this server doesn't own; progress (each top-level step counts 1, a stack the share of its slices that are done, never dropping); the current stack's slices; commit count and newest SHA across repos, the mode stamp and the warning count; keeping a just-ended run for its banner; recent runs; today's cost (the runs started on today's local date); the activity, mapped as on the homepage.
+ * @hides A pure reducer plus a projection. Which runs are in the fire (running or paused, newest first, 3 shown, the rest +n); that each run's frames go through run-view-store's reducer; the latest message per run for the ticker, and the "no messages" case of a run this server doesn't own; progress (each top-level step counts 1, a stack the share of its slices that are done, never dropping); the current stack's slices; commit count and newest SHA across repos, the mode stamp and the warning count; keeping a just-ended run for its banner; recent runs; today's cost (the runs started on today's local date, a followed run at its live cost); the activity, mapped as on the homepage.
  * @interface NotchFold: initial(); reduce(model, action) with the actions runs-list, run-frame, run-closed and online-changed; project(model, now) → notch-view-state; followed(model) → the run ids whose run topic to follow.
  * @dependsOn ui-browser-kit, run-view-store, run-view-state, ui-api-contract, notch-view-state
  * @rejected A second switch over engine events in the notch: status, reuse, patch and commits would be decoded twice and could disagree with the run page.
@@ -85,7 +85,7 @@ export class NotchFold {
       overflow: Math.max(0, fire.length - SHOWN_RUNS),
       ticker: tickerOf(model, shown, now),
       recent: recentOf(model.runs ?? [], now),
-      todayCostUsd: todayCost(model.runs ?? [], now),
+      todayCostUsd: todayCost(model, now),
       banner: bannerOf(model, now),
     };
   }
@@ -400,10 +400,18 @@ function recentOf(runs: readonly RunSummary[], now: number): readonly NotchRecen
     });
 }
 
-/** The cost of the runs started on today's local date. */
-function todayCost(runs: readonly RunSummary[], now: number): number {
+/**
+ * The cost of the runs started on today's local date. A followed run's list summary only
+ * refreshes on list frames, so its live view's cost counts when that is further along.
+ */
+function todayCost(model: NotchModel, now: number): number {
   const today = new Date(now).toDateString();
-  return runs.reduce((sum, run) => new Date(run.startedAt).toDateString() === today ? sum + run.costUsd : sum, 0);
+  return (model.runs ?? []).reduce((sum, run) => {
+    if (new Date(run.startedAt).toDateString() !== today) {
+      return sum;
+    }
+    return sum + Math.max(run.costUsd, model.views[run.id]?.run.costUsd ?? 0);
+  }, 0);
 }
 
 function bannerOf(model: NotchModel, now: number): NotchBanner | null {

@@ -149,6 +149,17 @@ describe('notch-fold', () => {
     expect(state.recent[0]?.agoMs).toBe(NOW - today - 3_600_000 - 1000);
   });
 
+  it("counts a followed run's live cost in today's cost before the list catches up", () => {
+    const model = apply(
+      list([summary('a', { costUsd: 0 })]),
+      frame('a', { type: 'snapshot', seq: 1, view: view('a', [node('fix', 0, { status: 'running' })]) }),
+      frame('a', event('a', NOW, { type: 'StepFinished', path: 'fix', durationMs: 10, outputs: {}, costUsd: 0.04 })),
+    );
+    const state = fold.project(model, NOW);
+    expect(state.runs[0]?.costUsd).toBeCloseTo(0.04);
+    expect(state.todayCostUsd).toBeCloseTo(0.04);
+  });
+
   it('projects a run without a snapshot yet from its summary', () => {
     const state = fold.project(apply(list([summary('a', { costUsd: 0.3, stepWarnings: 2 })])), NOW);
     expect(state.runs[0]).toMatchObject({ id: 'a', steps: [], progress: 0, costUsd: 0.3, warnings: 2, elapsedMs: 60_000 });
