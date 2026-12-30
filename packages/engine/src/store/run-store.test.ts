@@ -39,6 +39,14 @@ describe('RunStore', () => {
     expect(a).not.toBe(b);
   });
 
+  it('names a run after the slug it is given', async () => {
+    const id = await store.createRun('checkout-v2');
+    expect(id).toMatch(/^checkout-v2-20261223-1412-[0-9a-f]{3}$/);
+    expect(RunStore.isRunId(id)).toBe(true);
+    await store.writeRun(run(id));
+    expect((await store.readRun(id))?.id).toBe(id);
+  });
+
   it('writes and reads run.json, and refuses a format it does not know', async () => {
     const id = await store.createRun();
     await store.writeRun(run(id));
@@ -138,6 +146,8 @@ describe('RunStore', () => {
     expect(() => store.runDir('../elsewhere')).toThrow('not a run id');
     expect(RunStore.isRunId('20261223-1412-a3f')).toBe(true);
     expect(RunStore.isRunId('20261223-1412-A3F')).toBe(false);
+    expect(RunStore.isRunId('checkout-v2-20261223-1412-a3f')).toBe(true);
+    expect(RunStore.isRunId('../20261223-1412-a3f')).toBe(false);
   });
 
   it('lists runs newest first, filtered and limited, skipping unreadable ones', async () => {
@@ -153,6 +163,13 @@ describe('RunStore', () => {
     await store.writeRun(run('20261223-1412-fff', { startedAt: '2026-12-23T14:12:01.000Z' }));
     await store.writeRun(run('20261223-1412-000', { startedAt: '2026-12-23T14:12:40.000Z' }));
     expect((await store.listRuns()).map(r => r.id)).toEqual(['20261223-1412-000', '20261223-1412-fff']);
+  });
+
+  it('orders runs by start time even when their ids sort the other way', async () => {
+    await store.writeRun(run('zebra-20261223-0900-aaa', { startedAt: '2026-12-23T09:00:00Z' }));
+    await store.writeRun(run('alpha-20261223-1000-bbb', { startedAt: '2026-12-23T10:00:00Z' }));
+    await store.writeRun(run('20261224-0800-ccc', { startedAt: '2026-12-22T08:00:00Z' }));
+    expect((await store.listRuns()).map(r => r.id)).toEqual(['alpha-20261223-1000-bbb', 'zebra-20261223-0900-aaa', '20261224-0800-ccc']);
   });
 
   it('keeps node state under steps/<storage path>/ and reads it back in run order', async () => {

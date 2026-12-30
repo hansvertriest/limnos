@@ -32,8 +32,14 @@ has no step warnings.
 
 ## Run id
 
-`YYYYMMDD-HHMM-xxx`: the local start time to the minute plus 3 random hex characters, e.g.
-`20261223-1412-a3f`. Ids sort by minute only; to order runs, use `startedAt` in `run.json`.
+`<slug>-YYYYMMDD-HHMM-xxx`: the scoping doc's slug, the local start time to the minute and 3 random
+hex characters, e.g. `checkout-v2-20261230-1412-a3f`. The slug is the doc's file name without its
+extension (the first required file input, else the first file input), accents stripped, lowercase,
+every run of other characters one `-`, at most 32 characters. A run without a file input, or whose
+doc name leaves no slug, gets the old format `YYYYMMDD-HHMM-xxx` (`20261223-1412-a3f`); both formats
+are valid run ids. An id uses only `a-z`, `0-9` and single dashes, and its last three dash-separated
+parts are always the date, time and hex. Ids don't sort in time order: to order runs, use
+`startedAt` in `run.json`.
 
 ## The run folder
 

@@ -1,9 +1,9 @@
 /**
  * @mechanic pipeline-runner
  * @responsibility Own a run from creation to its final status: walk the steps in order, stop on failure, stop after `to`, stop when cancelled, pause between nodes when asked and resume in place, and skip reused nodes.
- * @hides A service. Hides run creation (store, snapshot, workspace, journal, the owner process it records in `run.json`), dispatching each top-level step to step-runner or stack-runner, applying a rerun plan (record parent, from, mode and extra context, snapshot from the right root, restore branches, reuse the nodes before the point and collect their warnings, pass each later node its treatment and previous result), putting the extra context into the execution scope only for nodes that run again, a dry mode for rerun previews (walk only the reuse phase, in the scratch store and workspace it was built with, and stop before the first node that would execute), the growing execution scope, run status transitions, skipped nodes and totals (reused nodes cost nothing); pausing before the next node that would execute when the run's pause signal says so (never before a reused node, never after the last one: a run that has nothing left finishes), leaving the rest `pending` and the run `paused` with the node it resumes with; and resuming a paused run in place (its workspace taken up from `refs.json`, the nodes that finished kept with their outputs, its owner updated only once its workspace is taken up, the time paused left out of its duration); and ending a paused run as a cancel would (pending nodes skipped, the run failed as cancelled).
+ * @hides A service. Hides run creation (the run's slug asked of run-id from the pipeline's inputs and the bound inputs, so a rerun is named after its own scoping doc, overridden or inherited; store, snapshot, workspace, journal, the owner process it records in `run.json`), dispatching each top-level step to step-runner or stack-runner, applying a rerun plan (record parent, from, mode and extra context, snapshot from the right root, restore branches, reuse the nodes before the point and collect their warnings, pass each later node its treatment and previous result), putting the extra context into the execution scope only for nodes that run again, a dry mode for rerun previews (walk only the reuse phase, in the scratch store and workspace it was built with, and stop before the first node that would execute), the growing execution scope, run status transitions, skipped nodes and totals (reused nodes cost nothing); pausing before the next node that would execute when the run's pause signal says so (never before a reused node, never after the last one: a run that has nothing left finishes), leaving the rest `pending` and the run `paused` with the node it resumes with; and resuming a paused run in place (its workspace taken up from `refs.json`, the nodes that finished kept with their outputs, its owner updated only once its workspace is taken up, the time paused left out of its duration); and ending a paused run as a cancel would (pending nodes skipped, the run failed as cancelled).
  * @interface create(pipeline, bound request, { to, pauseAfter?, rerun?, dry? }) → a prepared run (run id) whose execute(abort signal?) walks it and resolves to the final (or paused) run; an aborted signal stops the current step and fails the run as cancelled. A checked `pauseAfter` is written as the run's targeted pause request at creation, before its first event (never in dry mode). resume(paused run, its snapshot's pipeline, { nodes, refs, treatments }) → the same, or throws with the run still paused when its workspace can't be taken up. cancelPaused(paused run) → the failed run. requestPause(run id) / withdrawPause(run id) nudge a run this runner executes. Creation and execution are split so a client can subscribe before the first event.
- * @dependsOn step-runner, stack-runner, run-pause, run-workspace, run-store, event-bus, event-journal, execution-scope, run, input-binder, step-path-codec, rerun-plan, pipeline, repo-binding, step-run, pause-request
+ * @dependsOn step-runner, stack-runner, run-pause, run-workspace, run-store, event-bus, event-journal, execution-scope, run, input-binder, step-path-codec, rerun-plan, pipeline, repo-binding, step-run, pause-request, run-id
  * @rejected Making reruns a separate runner: two walkers that drift. A rerun is a normal run with a plan of reused nodes.
  */
 import type { EventPublisher } from '../events/event-bus.js';
@@ -14,6 +14,7 @@ import type { BoundRequest } from '../inputs/input-binder.js';
 import type { Pipeline } from '../pipeline/pipeline.js';
 import type { NodeTreatments, RerunPlan } from '../rerun/rerun-plan.js';
 import type { Refs } from '../run/refs.js';
+import { scopingSlug } from '../run/run-id.js';
 import { RUN_FORMAT_VERSION } from '../run/run.js';
 import type { RunOwner } from '../run/run.js';
 import type { Run } from '../run/run.js';
@@ -183,7 +184,7 @@ export class PipelineRunner {
    * it fails, the folder is removed again and the error is rethrown.
    */
   public async create(pipeline: Pipeline, bound: BoundRequest, options: RunOptions = {}): Promise<PreparedRun> {
-    const runId = await this.store.createRun();
+    const runId = await this.store.createRun(scopingSlug(pipeline.inputs, bound.inputs));
     const workspace = this.workspaces.create({
       runId,
       workspaceDir: this.store.workspaceDir(runId),

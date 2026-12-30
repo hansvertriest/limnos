@@ -57,6 +57,7 @@ describe('limnos run, list and show', () => {
     const run = await cli('run', 'pipelines/command-demo.yaml', '--repo', 'a=a', '--repo', 'b=b', '--input', 'note=hey');
     expect(run.code).toBe(EXIT_OK);
     const id = /^run (\S+)/.exec(run.out)?.[1] ?? '';
+    // No file input is given, so the run keeps the old id format (no scoping-doc slug).
     expect(id).toMatch(/^\d{8}-\d{4}-[0-9a-f]{3}$/);
     expect(run.out).toContain('  ✓ write-a');
     expect(run.out).toContain(`branch a  limnos/${id}`);

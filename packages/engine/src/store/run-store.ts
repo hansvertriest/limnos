@@ -1,9 +1,9 @@
 /**
  * @mechanic run-store
  * @responsibility Be the only reader and writer of the documented `runs/<id>/` layout.
- * @hides A repository (Repository pattern) over the file system. Hides the folder layout, file names, formatVersion, run-id generation, atomic writes (write-then-rename so a crash never leaves a half file), the pipeline/context/input snapshot, the `extra-context/` folder (per run that added entries, each text as its own `note-<n>.md` and copies of its files; each entry's target recorded in run.json), transcript appends, copying a reused node from a parent run, seeding a patched node's output dir with copies of its previous outputs, scratch stores (a temporary folder for dry runs that reads existing runs from the real one), the pause request file and the claim file (`claim.json`, created exclusively), the optional `warnings` of a node and `stepWarnings` of a run (written one after another within this store's process, so a later write of the run record by the executing process never drops them; kept with a copied node). Layout version 4: it writes 4 and still reads 3, 2 and 1; a v3 or v2 run reads with every entry untargeted (its shared `note.md` as one text entry) and, written back as v2 or v3, keeps its extra context as stored; a v1 run as a reforge without extra context.
- * @interface createRun() → run id + folders; writePauseRequest(id, { after? }) / readPauseRequest(id) → pause-request | none / removePauseRequest(id); create/read/removeClaim(id) (an exclusive create); snapshot(pipeline files, inputs, root); snapshotExtraContext(bound entries) → stored entries; readExtraContext(id) → entries with their text; write/read run, step-run, refs; appendStepWarning(id, entry); nodeDirs(step-path) → output and context dirs; appendTranscript / appendLog / appendEvent; copyNode(parent, run, step-path) → the node's state with its paths moved into the run; seedOutputs(previous result, run, step-path) → copies of a patched node's previous outputs in its output dir; listRuns(filter) → summaries, each with its pending pause request and step-warning count; readOutput, readTranscript; readLog(id, step-path, stream) → a command's stdout or stderr; readContext(id, step-path) → the files in the node's context folder with their labels; nodeFiles(id, step-run) → where its outputs, transcript, logs and context files are, unread; scratch() → a scratch store and its dispose().
- * @dependsOn run, step-run, refs, step-path-codec, pipeline, engine-event, validation-error, extra-context, pause-request
+ * @hides A repository (Repository pattern) over the file system. Hides the folder layout, file names, formatVersion, reserving a run id (a fresh 3-hex suffix per attempt, an exclusive folder create, retried on a clash; the id's format and validity are run-id's), atomic writes (write-then-rename so a crash never leaves a half file), the pipeline/context/input snapshot, the `extra-context/` folder (per run that added entries, each text as its own `note-<n>.md` and copies of its files; each entry's target recorded in run.json), transcript appends, copying a reused node from a parent run, seeding a patched node's output dir with copies of its previous outputs, scratch stores (a temporary folder for dry runs that reads existing runs from the real one), the pause request file and the claim file (`claim.json`, created exclusively), the optional `warnings` of a node and `stepWarnings` of a run (written one after another within this store's process, so a later write of the run record by the executing process never drops them; kept with a copied node). Layout version 4: it writes 4 and still reads 3, 2 and 1; a v3 or v2 run reads with every entry untargeted (its shared `note.md` as one text entry) and, written back as v2 or v3, keeps its extra context as stored; a v1 run as a reforge without extra context. Run lists are ordered by recorded start time, newest first, never by id.
+ * @interface createRun(slug?) → run id + folders (the slug-first format with a slug, the old format without); writePauseRequest(id, { after? }) / readPauseRequest(id) → pause-request | none / removePauseRequest(id); create/read/removeClaim(id) (an exclusive create); snapshot(pipeline files, inputs, root); snapshotExtraContext(bound entries) → stored entries; readExtraContext(id) → entries with their text; write/read run, step-run, refs; appendStepWarning(id, entry); nodeDirs(step-path) → output and context dirs; appendTranscript / appendLog / appendEvent; copyNode(parent, run, step-path) → the node's state with its paths moved into the run; seedOutputs(previous result, run, step-path) → copies of a patched node's previous outputs in its output dir; listRuns(filter) → summaries newest first by start time, each with its pending pause request and step-warning count; readOutput, readTranscript; readLog(id, step-path, stream) → a command's stdout or stderr; readContext(id, step-path) → the files in the node's context folder with their labels; nodeFiles(id, step-run) → where its outputs, transcript, logs and context files are, unread; scratch() → a scratch store and its dispose().
+ * @dependsOn run, step-run, refs, step-path-codec, pipeline, engine-event, validation-error, extra-context, pause-request, run-id
  * @rejected Each component writing its own files: the layout is a public contract, and scattered writers break it silently.
  * @invariant The layout it writes is exactly the documented one; a layout change bumps formatVersion.
  */
@@ -16,6 +16,7 @@ import type { EngineEvent, LogStream } from '../events/engine-event.js';
 import type { Pipeline } from '../pipeline/pipeline.js';
 import type { BoundExtraContext, ExtraContextEntry, ExtraContextItem } from '../run/extra-context.js';
 import type { Refs } from '../run/refs.js';
+import { formatRunId, isRunId } from '../run/run-id.js';
 import { READABLE_FORMAT_VERSIONS, RUN_FORMAT_VERSION, summarize } from '../run/run.js';
 import type { PauseRequest } from '../run/pause-request.js';
 import type { InputValue, Run, RunClaim, RunSummary, StepWarning } from '../run/run.js';
@@ -92,8 +93,6 @@ const NOTE_FILE = /^note(?:-\d+)?\.md$/;
 /** Separated the texts of one run in a v2 `note.md`. */
 const NOTE_SEPARATOR = '\n\n---\n\n';
 const ID_ATTEMPTS = 20;
-/** The run id format `createRun` makes (`20261223-1412-a3f`). */
-const RUN_ID = /^\d{8}-\d{4}-[0-9a-f]{3}$/;
 /** What belongs to a node itself; a stack's slice folders are nodes of their own. */
 const NODE_ENTRIES = [STATUS_FILE, TRANSCRIPT_FILE, 'stdout.log', 'stderr.log', 'out', 'context'];
 
@@ -136,11 +135,14 @@ export class RunStore {
 
   // ---- runs ----------------------------------------------------------------------------------
 
-  /** Reserves a new run id (`20261223-1412-a3f`) and creates its folder. */
-  public async createRun(): Promise<string> {
+  /**
+   * Reserves a new run id and creates its folder: `checkout-v2-20261230-1412-a3f` named after the
+   * scoping doc's slug, or `20261223-1412-a3f` without one.
+   */
+  public async createRun(slug?: string): Promise<string> {
     await mkdir(this.runsDir, { recursive: true });
     for (let attempt = 0; attempt < ID_ATTEMPTS; attempt++) {
-      const id = `${timestamp(this.now())}-${randomBytes(2).toString('hex').slice(0, 3)}`;
+      const id = formatRunId(slug, this.now(), randomBytes(2).toString('hex').slice(0, 3));
       try {
         if (this.readsFrom !== undefined) {
           this.own.add(id);
@@ -163,7 +165,7 @@ export class RunStore {
 
   /** Whether `id` has the run id format; anything else is no run (and no path under `runs/`). */
   public static isRunId(id: string): boolean {
-    return RUN_ID.test(id);
+    return isRunId(id);
   }
 
   /** The run's folder. Throws for a string that is not a run id, so it can't name a path elsewhere. */
@@ -350,8 +352,8 @@ export class RunStore {
         continue;
       }
     }
-    // Newest first by start time: run ids sort by minute only, so two runs in one minute would tie.
-    runs.sort((x, y) => Date.parse(y.startedAt) - Date.parse(x.startedAt) || y.id.localeCompare(x.id));
+    // Newest first by start time, never by id: ids start with the doc's slug, so they don't sort in time order.
+    runs.sort((x, y) => Date.parse(y.startedAt) - Date.parse(x.startedAt));
     const summaries: RunSummary[] = [];
     for (const run of runs.slice(0, filter.limit ?? runs.length)) {
       summaries.push(summarize(run, run.status === 'running' ? await this.readPauseRequest(run.id) : undefined));
@@ -760,11 +762,6 @@ function upgrade(run: Run): Run {
     }
   }
   return { ...run, extraContext: entries };
-}
-
-function timestamp(date: Date): string {
-  const pad = (n: number) => String(n).padStart(2, '0');
-  return `${date.getFullYear()}${pad(date.getMonth() + 1)}${pad(date.getDate())}-${pad(date.getHours())}${pad(date.getMinutes())}`;
 }
 
 async function copyInto(from: string, to: string): Promise<void> {

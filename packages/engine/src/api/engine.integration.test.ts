@@ -108,6 +108,19 @@ describe('a command-only run over two repos', () => {
     expect(await readFile(join(dir, 'run.log'), 'utf8')).toMatch(/run succeeded in \d+ ms\n$/);
   });
 
+  it('names runs after the scoping doc: a rerun keeps the inherited doc\'s slug and takes an overridden one', async () => {
+    const parent = await (await start()).done;
+    expect(parent.id).toMatch(/^brief-\d{8}-\d{4}-[0-9a-f]{3}$/);
+    const inherited = await engine.rerun({ parent: parent.id, from: { step: 'write-b' } });
+    expect(inherited.ok).toBe(true);
+    expect(inherited.ok && (await inherited.handle.done).id).toMatch(/^brief-\d{8}-/);
+    await writeFile(join(root.dir, 'project/Checkout V2.md'), '# Checkout\n');
+    const overridden = await engine.rerun({ parent: parent.id, from: { step: 'write-a' }, inputs: { brief: 'Checkout V2.md' } });
+    expect(overridden.ok).toBe(true);
+    expect(overridden.ok && (await overridden.handle.done).id).toMatch(/^checkout-v2-\d{8}-/);
+    expect((await engine.listRuns()).map(run => run.id)).toHaveLength(3);
+  });
+
   it('answers queries about the run', async () => {
     const run = await (await start()).done;
     const details = await engine.getRun(run.id);
