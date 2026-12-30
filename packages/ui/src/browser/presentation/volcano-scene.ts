@@ -1,16 +1,22 @@
 /**
  * @mechanic volcano-scene
  * @responsibility Simulate the home screen's ASCII volcano: smoke billowing from the crater, embers spat into the sky in bursts, lava flickering down its flanks and along the channel at its foot.
- * @hides A small particle system on a character grid. Hides the mountain's art, how smoke puffs rise, spread and thin with age, how embers arc and fall, how the activity (cold, dormant, smouldering, erupting) sets the spawn rates and how often a burst comes, when the flanks and the lava channel glow, and merging cells into runs of one tone.
+ * @hides A small particle system on a character grid. Hides the mountain's art, how smoke puffs rise, spread and thin with age, how embers arc and fall, when the flanks and the lava channel glow, and merging cells into runs of one tone. Burst timing, spawn rates and heat per activity come from eruption-rhythm, which it steps once per tick.
  * @interface new VolcanoScene(activity, random?); step() advances one tick; frame() → lines of { tone, text } runs; channel() → the lava channel's lines; bursting and heat (0..1, for the crater's glow). seededRandom(seed) for a repeatable scene (tests, the reduced-motion still).
+ * @dependsOn eruption-rhythm
  * @rejected A canvas or SVG animation: the volcano is meant to be ASCII, and text in a `<pre>` follows the theme's colours and font sizes for free. A list of hand-drawn frames: it loops visibly and can't react to how busy the forge is.
  */
+
+import { EruptionRhythm } from './eruption-rhythm';
+import type { EruptionActivity, Random } from './eruption-rhythm';
+
+export type { Random } from './eruption-rhythm';
 
 /**
  * How busy the forge is: `cold` the server is out of reach (a grey, dead volcano), `dormant` no runs
  * at all, `smoulder` nothing running, `erupt` runs in the fire.
  */
-export type VolcanoActivity = 'cold' | 'dormant' | 'smoulder' | 'erupt';
+export type VolcanoActivity = EruptionActivity;
 
 /**
  * The colour of a cell, as the stylesheet's class: `v-sw` smoke lit warm by the crater, `v-sm` smoke,
@@ -27,9 +33,6 @@ export interface VolcanoRun {
 }
 
 export type VolcanoLine = readonly VolcanoRun[];
-
-/** A source of numbers in [0, 1). */
-export type Random = () => number;
 
 /** A small linear congruential generator, so a scene can be replayed exactly. */
 export function seededRandom(seed: number): Random {
@@ -70,28 +73,6 @@ const SMOKE = ['@', '@', 'O', 'O', 'o', 'o', '°', '°', '.', '.', '`'] as const
 const EMBER = ['*', '*', '+', "'", '.'] as const;
 const MOLTEN = ['~', '^', '~', '=', '~', '^', '*'] as const;
 const FLOW = ['|', '!', ':', '|', ';', '!'] as const;
-/** Ticks a burst lasts. */
-const BURST_TICKS = 6;
-
-interface Rates {
-  /** Smoke puffs per tick, between bursts and during one. */
-  readonly smoke: number;
-  readonly burstSmoke: number;
-  /** The chance of embers per tick, between bursts and during one. */
-  readonly ember: number;
-  readonly burstEmber: number;
-  /** Ticks from one burst to the next; 0 is never. */
-  readonly burstEvery: number;
-}
-
-const RATES: Readonly<Record<VolcanoActivity, Rates>> = {
-  cold: { smoke: 0, burstSmoke: 0, ember: 0, burstEmber: 0, burstEvery: 0 },
-  // A rare wisp from a cold crater.
-  dormant: { smoke: 1 / 70, burstSmoke: 0, ember: 0, burstEmber: 0, burstEvery: 0 },
-  smoulder: { smoke: 0.5, burstSmoke: 3.4, ember: 0.02, burstEmber: 1, burstEvery: 110 },
-  erupt: { smoke: 0.5, burstSmoke: 3.4, ember: 0.02, burstEmber: 1, burstEvery: 55 },
-};
-
 interface Cell {
   ch: string;
   tone: VolcanoTone | null;
@@ -113,8 +94,11 @@ export class VolcanoScene {
   private readonly particles: Particle[] = [];
   private tick = 0;
   private spawnDebt = 0;
+  private readonly rhythm: EruptionRhythm;
 
-  constructor(private readonly activity: VolcanoActivity, private readonly random: Random = Math.random) {}
+  constructor(private readonly activity: VolcanoActivity, private readonly random: Random = Math.random) {
+    this.rhythm = new EruptionRhythm(activity, random);
+  }
 
   /** The grid's size in characters, without the channel. */
   public static get size(): { readonly width: number; readonly height: number } {
@@ -123,28 +107,19 @@ export class VolcanoScene {
 
   /** Whether the volcano is in a burst right now: thick smoke, an ember fountain, lit flanks. */
   public get bursting(): boolean {
-    const every = RATES[this.activity].burstEvery;
-    return every > 0 && this.tick % every < BURST_TICKS;
+    return this.rhythm.bursting;
   }
 
   /** How hot the crater glows, 0 (cold) to 1 (erupting). */
   public get heat(): number {
-    switch (this.activity) {
-      case 'erupt':
-        return 1;
-      case 'smoulder':
-        return this.bursting ? 0.8 : 0.5;
-      default:
-        return 0;
-    }
+    return this.rhythm.heat;
   }
 
   /** Advances one tick: spawns new particles, then moves and ages every particle and drops the dead. */
   public step(): void {
     this.tick++;
-    const rates = RATES[this.activity];
-    const burst = this.bursting;
-    this.spawnDebt += burst ? rates.burstSmoke : rates.smoke;
+    const { bursting: burst, rates } = this.rhythm.step();
+    this.spawnDebt += rates.smoke;
     while (this.spawnDebt >= 1) {
       this.spawnDebt--;
       this.particles.push({
@@ -157,9 +132,8 @@ export class VolcanoScene {
         life: 26 + this.random() * 22,
       });
     }
-    if (this.random() < (burst ? rates.burstEmber : rates.ember)) {
-      const count = burst || this.activity === 'erupt' ? 3 : 1;
-      for (let i = 0; i < count; i++) {
+    if (this.random() < rates.ember) {
+      for (let i = 0; i < rates.emberCount; i++) {
         this.particles.push({
           kind: 'ember',
           x: CRATER + (this.random() * 4 - 2),

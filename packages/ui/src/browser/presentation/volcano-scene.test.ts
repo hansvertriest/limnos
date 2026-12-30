@@ -91,3 +91,32 @@ describe('volcano-scene', () => {
     expect(run('erupt', 25)).toEqual(run('erupt', 25));
   });
 });
+
+/**
+ * The homepage volcano's whole output under a seed, as one FNV-1a hash per activity: frame, channel,
+ * bursting and heat for 240 ticks. Recorded before burst timing moved to eruption-rhythm, so a
+ * refactor that changes a single cell, a random draw or a burst tick fails here.
+ */
+describe('volcano-scene output', () => {
+  const fingerprint = (activity: VolcanoActivity): string => {
+    const volcano = new VolcanoScene(activity, seededRandom(1209));
+    let hash = 0x811c9dc5;
+    const feed = (text: string): void => {
+      for (let i = 0; i < text.length; i++) {
+        hash = Math.imul(hash ^ text.charCodeAt(i), 0x01000193) >>> 0;
+      }
+    };
+    for (let i = 0; i < 240; i++) {
+      feed(JSON.stringify([volcano.frame(), volcano.channel(), volcano.bursting, volcano.heat]));
+      volcano.step();
+    }
+    return hash.toString(16);
+  };
+
+  it('is unchanged for every activity', () => {
+    expect({ cold: fingerprint('cold'), dormant: fingerprint('dormant'), smoulder: fingerprint('smoulder'), erupt: fingerprint('erupt') })
+      .toEqual(GOLDEN);
+  });
+});
+
+const GOLDEN = { cold: '66a7a415', dormant: '80d9f05a', smoulder: '3bbe44ed', erupt: '54b2db0c' };
