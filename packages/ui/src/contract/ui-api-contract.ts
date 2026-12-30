@@ -1,9 +1,9 @@
 /**
  * @entity ui-api-contract
- * @holds The wire contract shared by server and browser: the routes, and only the shapes that differ from engine types: run view (run + nodes in run order, each with its user-form label + refs + `owned`, and the pending pause request), pipeline entry (path, name, inputs, valid, validation errors), api error, node log, node output (its text, type and hash), node context entry, the extra context entry as shown (its text or too large), the shown-file limit and the too-large state a file over it is answered with (instead of its text), the raw file route, the start-run body (with `pauseAfter`), the rerun body (with `pauseAfter`), stream frames (snapshot, event with its sequence number, run-list change, end), the one multiplexed stream (its topics, their key and its frames; the buddy topic keyed by subject key), the review subject, the step review list, step provenance, the output review and its bodies, and the Review Buddy's shapes (fix with the steps it concerns, fix draft (code, output or pipeline location) and patch, the fix list as markdown, buddy context (finding, file, symbol, comment, or output and line), conversation entry, buddy view, its bodies and its stream frames, run fixes with a section per PR and per step), and speech (its status, a transcription, the speak body, the rundown body and their limits). Every other shape is the engine's exported type, imported with `import type` and re-exported.
+ * @holds The wire contract shared by server and browser: the routes, and only the shapes that differ from engine types: run view (run + nodes in run order, each with its user-form label + refs + `owned`, and the pending pause request), pipeline entry (path, name, inputs, valid, validation errors), api error, node log, node output (its text, type and hash), node context entry, the extra context entry as shown (its text or too large), the shown-file limit and the too-large state a file over it is answered with (instead of its text), the raw file route, the start-run body (with `pauseAfter` and `bases`: the base override per git input, by repo name), the branch-list route (`GET /api/repos/branches?path=`) answered with the engine's repo-branches type re-exported, the rerun body (with `pauseAfter`), stream frames (snapshot, event with its sequence number, run-list change, end), the one multiplexed stream (its topics, their key and its frames; the buddy topic keyed by subject key), the review subject, the step review list, step provenance, the output review and its bodies, and the Review Buddy's shapes (fix with the steps it concerns, fix draft (code, output or pipeline location) and patch, the fix list as markdown, buddy context (finding, file, symbol, comment, or output and line), conversation entry, buddy view, its bodies and its stream frames, run fixes with a section per PR and per step), and speech (its status, a transcription, the speak body, the rundown body and their limits). Every other shape is the engine's exported type, imported with `import type` and re-exported.
  * @invariant The only module browser code imports for types; it holds type-only imports from the engine and no runtime code from it.
  * @invariant A shape is added here only when the wire differs from the engine type.
- * @dependsOn run, step-run, refs, engine-event, validation-error, rerun-preview-result, run-request, extra-context, pipeline, review-subject
+ * @dependsOn run, step-run, refs, engine-event, validation-error, rerun-preview-result, run-request, extra-context, pipeline, review-subject, repo-branches
  */
 import type {
   EngineEvent,
@@ -28,6 +28,7 @@ export type {
   LogStream,
   Pipeline,
   Refs,
+  RepoBranches,
   RerunMode,
   RerunPreview,
   Run,
@@ -49,6 +50,8 @@ export const API_PREFIX = '/api';
 export const routes = {
   pipelines: () => `${API_PREFIX}/pipelines`,
   validate: () => `${API_PREFIX}/validate`,
+  /** `GET`: the branches the repo at `path` offers as a base (relative paths against the project root). */
+  branches: (path: string) => `${API_PREFIX}/repos/branches?path=${encodeURIComponent(path)}`,
   runs: () => `${API_PREFIX}/runs`,
   runListEvents: () => `${API_PREFIX}/events`,
   /** The one multiplexed stream a tab holds: every topic it follows on one connection. */
@@ -153,6 +156,8 @@ export interface StartRunBody {
   readonly pipeline: string;
   readonly inputs?: Readonly<Record<string, string>>;
   readonly repos?: Readonly<Record<string, string>>;
+  /** Base overrides by repo name, any ref git resolves; passed as written, checked by the engine. */
+  readonly bases?: Readonly<Record<string, string>>;
   readonly to?: string;
   /** Pause once this node has finished (`step[:slice]`), checked by the engine. */
   readonly pauseAfter?: string;

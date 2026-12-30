@@ -2,14 +2,14 @@
  * @mechanic ui-http-api
  * @responsibility Translate HTTP/JSON requests into engine-api calls and engine results into the wire contract.
  * @hides A thin router (a route table over Node `http`). Hides the URL scheme, JSON (de)serialisation, multipart rerun bodies, step-paths in URLs in their storage form via step-path-codec, mapping validation-error[] to 422 and unknown runs or nodes to 404, staging uploaded extra-context files inside the project root before calling rerun or planRerun (deleted once the engine has copied them), and the localhost guard: requests whose Host or Origin is not the server's own are refused, so no web page can start a paid run.
- * @interface handle(request, response, url) → whether it was an API route. Routes (all JSON, under `/api`): GET pipelines; POST validate {path}; POST runs {run request, `pauseAfter`?} → {runId}; GET runs?pipeline&limit; GET runs/:id → run view; GET runs/:id/pipeline; GET runs/:id/extra-context (each file copy read through shown-file: one over the limit answers `tooLarge` instead of its text); GET runs/:id/review → the run's PRs; GET runs/:id/review/:pr → one PR's review (`:pr` is the PR id, `<repo>` or `<repo>:<n>`, URL-encoded); GET runs/:id/steps → the step review list (with viewed marks, comment and fix counts); GET runs/:id/steps/:path → the node's step provenance (`:path` in storage form, URL-encoded; 404 for a node step-review doesn't list); the step's output review under runs/:id/steps/:path/review: GET, POST comments {output, line, text}, PATCH comments/:cid {text}, DELETE comments/:cid, PUT overall {text}, PUT viewed {output, viewed} → the output review (400 when the review refuses it); a subject's Review Buddy under runs/:id/review/:pr/buddy or runs/:id/steps/:path/buddy (the subject key `~steps/<path>`), with the same routes for both: GET → buddy view, POST start, POST messages {text, context? {file?, symbol?, comment? (a dyffle or output comment id), finding?, output?, line?}, voice?} → 202, POST stop, POST finish (Finish review: declines pending cards, marks the review done), POST proposals/:pid {decision}, PATCH and DELETE fixes/:fid (a pipeline fix's `pipeline` {target?, step?, diff?} is checked again), POST fixes/:fid/save (Save to project file: a pipeline fix's change into the project's pipeline or context file) → {file}, GET fixes.md → {markdown, file?}; GET runs/:id/fixes → every started subject's fix list in one markdown {runId, markdown, file?, prs, steps}; GET runs/:id/nodes/:path/(output/:name (with its type and hash, through step-review) | transcript | logs/:stream | context), each read through shown-file: a file over the shown limit answers `tooLarge` with its size instead of its text; GET runs/:id/nodes/:path/raw/(output/:name | logs/:stream | transcript | context/:index | instructions) → the file streamed as text/plain (only a recorded node's files, found by what names them, never a path from the URL); POST runs/:id/rerun/preview and POST runs/:id/rerun (JSON, or multipart: request + files; `pauseAfter`? as written, checked by the engine) → preview | {runId}; POST runs/:id/cancel {force?} (a run this server follows, through its handle: force kills the current step at once, like a second Ctrl-C; otherwise a paused run, through engine.cancelRun); POST runs/:id/pause {cancel?} (the run pauses after its current step, wherever it runs; `cancel` withdraws the request) → {runId, pauseRequested}; POST runs/:id/resume (a paused run continues in place, followed live by this server) → {runId}.
+ * @interface handle(request, response, url) → whether it was an API route. Routes (all JSON, under `/api`): GET pipelines; POST validate {path}; GET repos/branches?path=<repo path> → repo-branches (one engine.listBranches call; the path as the New run form holds it, relative paths against the project root like a start-run repo path; a path that is not a git repository answers 422 with the binder's validation error on field `path`); POST runs {run request, `pauseAfter`?, `bases`?} → {runId}; GET runs?pipeline&limit; GET runs/:id → run view; GET runs/:id/pipeline; GET runs/:id/extra-context (each file copy read through shown-file: one over the limit answers `tooLarge` instead of its text); GET runs/:id/review → the run's PRs; GET runs/:id/review/:pr → one PR's review (`:pr` is the PR id, `<repo>` or `<repo>:<n>`, URL-encoded); GET runs/:id/steps → the step review list (with viewed marks, comment and fix counts); GET runs/:id/steps/:path → the node's step provenance (`:path` in storage form, URL-encoded; 404 for a node step-review doesn't list); the step's output review under runs/:id/steps/:path/review: GET, POST comments {output, line, text}, PATCH comments/:cid {text}, DELETE comments/:cid, PUT overall {text}, PUT viewed {output, viewed} → the output review (400 when the review refuses it); a subject's Review Buddy under runs/:id/review/:pr/buddy or runs/:id/steps/:path/buddy (the subject key `~steps/<path>`), with the same routes for both: GET → buddy view, POST start, POST messages {text, context? {file?, symbol?, comment? (a dyffle or output comment id), finding?, output?, line?}, voice?} → 202, POST stop, POST finish (Finish review: declines pending cards, marks the review done), POST proposals/:pid {decision}, PATCH and DELETE fixes/:fid (a pipeline fix's `pipeline` {target?, step?, diff?} is checked again), POST fixes/:fid/save (Save to project file: a pipeline fix's change into the project's pipeline or context file) → {file}, GET fixes.md → {markdown, file?}; GET runs/:id/fixes → every started subject's fix list in one markdown {runId, markdown, file?, prs, steps}; GET runs/:id/nodes/:path/(output/:name (with its type and hash, through step-review) | transcript | logs/:stream | context), each read through shown-file: a file over the shown limit answers `tooLarge` with its size instead of its text; GET runs/:id/nodes/:path/raw/(output/:name | logs/:stream | transcript | context/:index | instructions) → the file streamed as text/plain (only a recorded node's files, found by what names them, never a path from the URL); POST runs/:id/rerun/preview and POST runs/:id/rerun (JSON, or multipart: request + files; `pauseAfter`? as written, checked by the engine) → preview | {runId}; POST runs/:id/cancel {force?} (a run this server follows, through its handle: force kills the current step at once, like a second Ctrl-C; otherwise a paused run, through engine.cancelRun); POST runs/:id/pause {cancel?} (the run pauses after its current step, wherever it runs; `cancel` withdraws the request) → {runId, pauseRequested}; POST runs/:id/resume (a paused run continues in place, followed live by this server) → {runId}. The rerun bodies carry no `bases`.
  * @dependsOn engine-api, shown-file, step-path-codec, live-run-registry, pr-review, review-buddy, step-review, step-output-review, review-subject, ui-api-contract, validation-error, run-request, rerun-preview-result
  * @rejected Letting the server read `runs/` files directly for what engine-api lacks: it would be a second reader of the run-store layout (r20).
  * @invariant Holds no state and makes no decisions: one engine call (or registry, review or buddy call) per route.
  */
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { stepPathCodec } from '@limnos/engine';
-import type { Engine, ExtraContextFile, LoadResult, PipelineFile, RerunRequest, StepPath, ValidationError } from '@limnos/engine';
+import type { Engine, ExtraContextFile, LoadResult, PipelineFile, RepoBranches, RerunRequest, StepPath, ValidationError } from '@limnos/engine';
 import { API_PREFIX, RERUN_FILES_FIELD, RERUN_REQUEST_FIELD, subjectKey } from '../contract/ui-api-contract.js';
 import type {
   ApiError,
@@ -88,6 +88,7 @@ export class UiHttpApi {
     this.routes = [
       { method: 'GET', pattern: new RegExp(`^${API_PREFIX}/pipelines$`), handle: () => this.pipelines() },
       { method: 'POST', pattern: new RegExp(`^${API_PREFIX}/validate$`), handle: r => this.validate(r) },
+      { method: 'GET', pattern: new RegExp(`^${API_PREFIX}/repos/branches$`), handle: r => this.branches(r) },
       { method: 'GET', pattern: new RegExp(`^${API_PREFIX}/runs$`), handle: r => this.listRuns(r) },
       { method: 'POST', pattern: new RegExp(`^${API_PREFIX}/runs$`), handle: r => this.startRun(r) },
       { method: 'GET', pattern: new RegExp(`${run}$`), handle: r => this.getRun(r) },
@@ -183,6 +184,17 @@ export class UiHttpApi {
     return result.ok ? ok(entry({ path, ...result })) : invalid(result.errors);
   }
 
+  // ---- repos --------------------------------------------------------------------------------
+
+  private async branches({ url }: RouteRequest): Promise<Reply> {
+    const path = url.searchParams.get('path');
+    if (path === null || path.trim() === '') {
+      throw new BadRequest('`path` is required');
+    }
+    const listed = await this.engine.listBranches(path);
+    return listed.ok ? ok(listed.branches satisfies RepoBranches) : invalid(listed.errors);
+  }
+
   // ---- runs ---------------------------------------------------------------------------------
 
   private async listRuns({ url }: RouteRequest): Promise<Reply> {
@@ -201,10 +213,13 @@ export class UiHttpApi {
     const pauseAfter = stringField(body, 'pauseAfter', false);
     const inputs = recordField(body, 'inputs');
     const repos = recordField(body, 'repos');
+    // Passed as written: the engine alone decides each base (r1).
+    const bases = recordField(body, 'bases');
     const started = await this.engine.startRun({
       pipeline: stringField(body, 'pipeline', true),
       ...inputs !== undefined ? { inputs } : {},
       ...repos !== undefined ? { repos } : {},
+      ...bases !== undefined ? { bases } : {},
       ...to !== undefined ? { to } : {},
       ...pauseAfter !== undefined ? { pauseAfter } : {},
     });
