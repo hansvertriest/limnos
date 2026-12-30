@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Pipeline, Run, StepRun } from '../../contract/ui-api-contract';
 import {
-  axisTicks, cancelAction, crackTarget, displayNode, displayRun, displaySummary, formatDuration, formatTokens, formatUsd, pauseAction, pauseTargetText, previewActionDisplay, repoContextRows, runName, sliceDisplay, slicesOf, stackDisplay, STALE_AFTER_MS, stepWarningRows,
+  axisTicks, cancelAction, crackTarget, displayNode, displayRun, displaySummary, formatDuration, formatTokens, formatUsd, pauseAction, pauseTargetText, previewActionDisplay, repoContextRows, runName, scopingDoc, sliceDisplay, slicesOf, stackDisplay, STALE_AFTER_MS, stepWarningRows,
   tabsFor, timelineRows, transcriptLine,
 } from './node-presentation';
 
@@ -224,5 +224,36 @@ describe('runName', () => {
     for (const junk of ['x', '', 'a-b-c', 'checkout-2026123-1412-a3f', 'checkout-20261230-1412-xyz']) {
       expect(runName(junk)).toEqual({ name: junk, full: junk });
     }
+  });
+});
+
+describe('scopingDoc', () => {
+  const file = (source: string, path = '/runs/x/inputs/doc.md') => ({ type: 'file' as const, source, path });
+
+  it('names a plain path by its base name, extension kept, with the full path to hover', () => {
+    expect(scopingDoc({ inputs: { brief: { type: 'text', value: 'hi' }, scope: file('/home/me/docs/Scope (v2) FINAL.md') } }))
+      .toEqual({ name: 'Scope (v2) FINAL.md', path: '/home/me/docs/Scope (v2) FINAL.md' });
+  });
+
+  it('names a rerun after its original source, never its copy under inputs/', () => {
+    const rerun = { inputs: { scope: { ...file('/home/me/scope.md', '/runs/p/inputs/scope.md'), origin: '/home/me/Checkout v2.md' } } };
+    expect(scopingDoc(rerun)).toEqual({ name: 'Checkout v2.md', path: '/home/me/Checkout v2.md' });
+    expect(scopingDoc({ inputs: { scope: file('/home/me/scope.md', '/runs/p/inputs/scope.md') } })?.name).toBe('scope.md');
+  });
+
+  it('reads an upload by the name it was uploaded as', () => {
+    expect(scopingDoc({ inputs: { scope: file('upload:Plan.md') } })).toEqual({ name: 'Plan.md', path: 'upload:Plan.md' });
+  });
+
+  it('shows nothing without a file input', () => {
+    expect(scopingDoc({ inputs: { brief: { type: 'text', value: 'hi' } } })).toBeUndefined();
+    expect(scopingDoc({ inputs: {} })).toBeUndefined();
+  });
+
+  it('prefers the first required file input of the declarations', () => {
+    const run = { inputs: { notes: file('/a/notes.md'), scope: file('/a/scope.md') } };
+    expect(scopingDoc(run, [{ name: 'notes', type: 'file', required: false }, { name: 'scope', type: 'file', required: true }])?.name).toBe('scope.md');
+    expect(scopingDoc(run, [{ name: 'notes', type: 'file', required: false }, { name: 'scope', type: 'file', required: false }])?.name).toBe('notes.md');
+    expect(scopingDoc(run, [{ name: 'brief', type: 'text', required: true }])).toBeUndefined();
   });
 });

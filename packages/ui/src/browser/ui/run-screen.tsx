@@ -2,7 +2,7 @@ import { useEffect, useState } from 'preact/hooks';
 import type { ShownExtraContextItem } from '../../contract/ui-api-contract';
 import { ApiFailure } from '../api/ui-api-client';
 import {
-  axisTicks, cancelAction, displayNode, displayRun, formatDuration, formatTime, formatTokens, formatUsd, pauseAction, pauseTargetText, runName, shortSha,
+  axisTicks, cancelAction, displayNode, displayRun, formatDuration, formatTime, formatTokens, formatUsd, pauseAction, pauseTargetText, runName, scopingDoc, shortSha,
   sliceDisplay, stackDisplay, timelineRows,
 } from '../presentation/node-presentation';
 import type { TimelineRow } from '../presentation/node-presentation';
@@ -108,6 +108,7 @@ function RunHeader({ state }: { readonly state: RunViewState }) {
   const duration = run.status === 'running' ? now.value - Date.parse(run.startedAt) : run.durationMs;
   const ownExtra = run.extraContext.filter(e => e.addedBy === run.id).length;
   const named = runName(run.id);
+  const scope = scopingDoc(run);
   const review = useRunReview(run);
   return (
     <div class="rh">
@@ -194,6 +195,7 @@ function RunHeader({ state }: { readonly state: RunViewState }) {
       )}
       {pauseError !== null && <div class="strip e"><span>{pauseError}</span></div>}
       <div class="facts">
+        {scope !== undefined && <span class="scope" title={scope.path}>scope <b>{scope.name}</b></span>}
         <span>started <b>{formatTime(run.startedAt)}</b></span>
         <span>duration <b>{formatDuration(duration)}</b></span>
         <span>cost <b>{formatUsd(run.costUsd)}</b>{run.parent !== undefined && <span class="fnt"> (reused nodes count $0)</span>}</span>
