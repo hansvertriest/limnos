@@ -2,13 +2,13 @@
  * @mechanic buddy-view-store
  * @responsibility Hold one review subject's Review Buddy in the browser (a PR's or a step's): follow its stream, start it when the subject opens, send messages (the subject is the context), answer fix cards, edit and remove fixes, and expose whether the review is done.
  * @hides A reducer behind a small reactive store (Preact signals). Hides the buddy stream by subject key (snapshot, entries, reply deltas, status, fixes), asking the server to greet once per subject, building the context of a message (the finding asked about for a PR; the output, line or output comment asked about for a step), the overlay's open/collapsed state (open by default only on a screen of at least 1280 px, then as the user left it) and tab, and turning failed calls into one message the overlay shows.
- * @interface open(runId, subject key), close(); send(), stop(), finish(), decide(proposal, decision), updateFix(id, patch), removeFix(id), saveFixToProject(id) → the project file written; setOpen, setTab, compose(text), ask(finding or output context?); onStepReview(listener) hears a step's output review from its stream's `comments` frames; the `state`, `done` and `fixes` signals.
+ * @interface open(runId, subject key), close(); setMode(review mode) (the mode sent with start and every message, from the review screen); send(), stop(), finish(), decide(proposal, decision), updateFix(id, patch), removeFix(id), saveFixToProject(id) → the project file written; setOpen, setTab, compose(text), ask(finding or output context?); onStepReview(listener) hears a step's output review from its stream's `comments` frames; the `state`, `done` and `fixes` signals. Switching mode keeps the stream, the conversation and the fixes.
  * @dependsOn ui-api-client, ui-api-contract, buddy-view-state, review-subject
  * @rejected Reply text in component state: the review head (fix count, done) and the voice conversation read the same conversation.
  */
 import { computed, signal } from '@preact/signals';
 import type { ReadonlySignal } from '@preact/signals';
-import type { BuddyContext, BuddyFrame, BuddyView, FixPatch, OutputReview, ReviewFix } from '../../contract/ui-api-contract';
+import type { BuddyContext, BuddyFrame, BuddyView, FixPatch, OutputReview, ReviewFix, ReviewMode } from '../../contract/ui-api-contract';
 import type { UiApiClient } from '../api/ui-api-client';
 import { BuddyReducer, buddyContext, fixesOf, reviewDone } from './buddy-reducer';
 import type { BuddyAction } from './buddy-reducer';
@@ -39,6 +39,8 @@ export class BuddyStore {
    * doesn't pop it open again. Until they choose, it opens only on a wide screen.
    */
   private collapsed: boolean | undefined;
+  /** The review mode the user is in: a lens, not a subject, so it outlives subjects and changes nothing but what is sent. */
+  private mode: ReviewMode = 'whole';
 
   constructor(
     private readonly api: BuddyApi,
@@ -68,7 +70,16 @@ export class BuddyStore {
     this.close();
     this.current.value = this.reducer.initial(runId, subject, this.collapsed === undefined ? this.wide() : !this.collapsed);
     this.unsubscribe = this.api.streamBuddy(runId, subject, frame => this.onFrame(runId, subject, frame));
-    void this.call(runId, subject, () => this.api.startBuddy(runId, subject));
+    const mode = this.mode;
+    void this.call(runId, subject, () => this.api.startBuddy(runId, subject, mode));
+  }
+
+  /**
+   * The review mode the user is in, sent with the start and every message, so a PR's digest and diff
+   * follow it. Keeps the stream, the conversation and the fixes: the subject is the same in both modes.
+   */
+  public setMode(mode: ReviewMode): void {
+    this.mode = mode;
   }
 
   /** Hears every step output review a `comments` frame of the open step buddy carries; returns the unsubscribe. */
@@ -114,7 +125,7 @@ export class BuddyStore {
       return false;
     }
     const context = buddyContext(state);
-    const sent = await this.call(state.runId, state.subject, () => this.api.sendBuddy(state.runId, state.subject, message, context, options.voice === true));
+    const sent = await this.call(state.runId, state.subject, () => this.api.sendBuddy(state.runId, state.subject, message, context, options.voice === true, this.mode));
     if (sent) {
       this.dispatchFor(state.runId, state.subject, { type: 'sent' });
     }

@@ -19,6 +19,7 @@ describe('ui-router hash codec', () => {
       { screen: 'review', runId: 'release-2026-20261230-1412-a3f', subject: 'backend:2' },
       { screen: 'review', runId: '20261225-0812-4b8', subject: 'backend:2', view: 'classic' },
       { screen: 'review', runId: 'x', subject: '~steps/build/02-auth-api/implement', output: 'summary' },
+      { screen: 'review', runId: 'x', subject: 'backend:2', vs: 'parent' },
       { screen: 'new' },
       { screen: 'new', pipeline: 'pipelines/a.yaml' },
       { screen: 'validate', path: 'pipelines/a.yaml' },
@@ -26,6 +27,14 @@ describe('ui-router hash codec', () => {
     for (const route of routes) {
       expect(codec.parse(codec.format(route))).toEqual(route);
     }
+  });
+
+  it('reads `vs=parent` as parent mode, anything else as the whole feature, and writes the whole feature without `vs`', () => {
+    expect(codec.parse('#/run/x/review?vs=parent')).toEqual({ screen: 'review', runId: 'x', vs: 'parent' });
+    expect(codec.parse('#/run/x/review?vs=whole')).toEqual({ screen: 'review', runId: 'x' });
+    expect(codec.parse('#/run/x/review?vs=nonsense')).toEqual({ screen: 'review', runId: 'x' });
+    expect(codec.format({ screen: 'review', runId: 'x', subject: 'web' })).toBe('#/run/x/review?subject=web');
+    expect(codec.format({ screen: 'review', runId: 'x', vs: 'parent' })).toBe('#/run/x/review?vs=parent');
   });
 
   it('still reads the review link of before, `pr=`, as the subject', () => {

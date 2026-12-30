@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { checksView, noChangesReason, outputsProgress, plural, prCounts, prName, prState, reviewButtonLabel, reviewSummary, stepGroups, stepOutputName, summaryParts } from './review-presentation';
+import { baseWarning, checksView, comparisonMark, droppedRows, modeToggle, noChangesReason, outputsProgress, plural, prCounts, prName, prState, reviewButtonLabel, reviewSummary, stepGroups, stepOutputName, summaryParts } from './review-presentation';
 import { runReview, stepList, stepNode, stepOutput, summary } from '../state/review-fixtures.test-support';
 
 describe('review-presentation', () => {
@@ -95,5 +95,35 @@ describe('review-presentation', () => {
 
   it('counts the outputs viewed of those present, apart from the reviewed badge', () => {
     expect(outputsProgress(stepList())).toBe('outputs 1/4 viewed');
+  });
+
+  it('offers the mode toggle only on a rerun, naming the parent by its display name', () => {
+    expect(modeToggle({})).toBeUndefined();
+    expect(modeToggle({ parentRunId: 'checkout-v2-20261230-1412-a3f' })?.options).toEqual([
+      { mode: 'whole', label: 'Whole feature' },
+      { mode: 'parent', label: 'Changes since checkout-v2' },
+    ]);
+  });
+
+  it('marks a PR by how it compares with the parent', () => {
+    const base = { parentRunId: 'p', parentBranch: 'b', parentSha: 's' } as const;
+    expect(comparisonMark(undefined)).toBeUndefined();
+    expect(comparisonMark({ ...base, relation: 'compared', carried: 'none' })).toBeUndefined();
+    expect(comparisonMark({ ...base, relation: 'unchanged', carried: 'none' })?.text).toBe('no changes since parent');
+    expect(comparisonMark({ parentRunId: 'p', relation: 'new', carried: 'none' })?.text).toBe('new in this run');
+    expect(comparisonMark({ ...base, relation: 'compared', carried: 'some' })?.text).toBe('carries changes from earlier slices');
+    expect(comparisonMark({ ...base, relation: 'compared', carried: 'only' })?.kind).toBe('carried');
+  });
+
+  it('lists the dropped parent slices and warns when the base moved', () => {
+    expect(droppedRows({})).toEqual([]);
+    expect(droppedRows({ dropped: [{ repo: 'backend', sliceId: 'audit', title: 'Audit log', parentPr: 'backend:3', index: 3 }] })).toEqual([
+      { key: 'backend:audit', repo: 'backend', name: 'PR 3 · Audit log', mark: 'dropped in this run' },
+    ]);
+    expect(noChangesReason(summary({ files: 0, parent: { parentRunId: 'checkout-20261230-1412-a3f', relation: 'unchanged', carried: 'none' } })))
+      .toBe('This PR is the same as in checkout: the rerun changed nothing here. Switch to Whole feature to see all of it.');
+    expect(baseWarning({ parentRunId: 'p', relation: 'compared', carried: 'none' })).toBeUndefined();
+    expect(baseWarning({ parentRunId: 'checkout-20261230-1412-a3f', relation: 'compared', carried: 'none', baseMismatch: { childBaseSha: 'a', parentBaseSha: 'b' } }))
+      .toBe("base differs from checkout's: this diff may include base changes");
   });
 });

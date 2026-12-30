@@ -5,10 +5,12 @@
  * @mechanic review-store
  */
 import { parseSubjectKey, subjectKey } from '../../contract/ui-api-contract';
-import type { OutputReview, PrSummary, RunReview, StepOutputEntry, StepReviewList, StepReviewNode } from '../../contract/ui-api-contract';
+import type { OutputReview, PrSummary, ReviewMode, RunReview, StepOutputEntry, StepReviewList, StepReviewNode } from '../../contract/ui-api-contract';
 import type { ReviewShown, ReviewState } from './review-state';
 
 export type ReviewAction =
+  /** The review mode asked for; the PR list of the other mode stays until this one's is in. */
+  | { readonly type: 'mode'; readonly mode: ReviewMode }
   | { readonly type: 'list'; readonly review: RunReview }
   | { readonly type: 'list-failed'; readonly message: string; readonly missing: boolean }
   | { readonly type: 'steps'; readonly steps: StepReviewList }
@@ -22,14 +24,19 @@ export type ReviewAction =
 
 /** Folds the lists and picks into review-state (a Reducer: state in, new state out). */
 export class ReviewReducer {
-  public initial(runId: string, shown?: ReviewShown): ReviewState {
-    return { runId, list: null, listError: null, steps: null, stepsError: null, shown: shown ?? null };
+  public initial(runId: string, shown?: ReviewShown, mode: ReviewMode = 'whole'): ReviewState {
+    return { runId, mode, hasParent: false, list: null, listError: null, steps: null, stepsError: null, shown: shown ?? null };
   }
 
   public reduce(state: ReviewState, action: ReviewAction): ReviewState {
     switch (action.type) {
-      case 'list':
-        return resolved({ ...state, list: action.review, listError: null });
+      case 'mode':
+        return action.mode === state.mode ? state : { ...state, mode: action.mode, listError: null };
+      case 'list': {
+        // A run without a parent is never in parent mode (r7).
+        const hasParent = action.review.parentRunId !== undefined;
+        return resolved({ ...state, list: action.review, listError: null, hasParent, mode: hasParent ? state.mode : 'whole' });
+      }
       case 'list-failed':
         return resolved({ ...state, listError: { message: action.message, missing: action.missing } });
       case 'steps':

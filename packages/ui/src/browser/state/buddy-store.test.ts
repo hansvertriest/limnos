@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { BuddyContext, BuddyFrame, BuddyView, SavedFix } from '../../contract/ui-api-contract';
+import type { BuddyContext, BuddyFrame, BuddyView, ReviewMode, SavedFix } from '../../contract/ui-api-contract';
 import { BuddyStore } from './buddy-store';
 import type { BuddyApi } from './buddy-store';
 import { buddyView } from './review-fixtures.test-support';
@@ -7,6 +7,7 @@ import { buddyView } from './review-fixtures.test-support';
 /** A fake server: records calls, lets the test push frames and hold answers back. */
 class FakeBuddyApi implements BuddyApi {
   public readonly starts: string[] = [];
+  public readonly modes: (string | undefined)[] = [];
   public readonly sent: { text: string; context?: BuddyContext; voice?: boolean }[] = [];
   public readonly streams = new Map<string, (frame: BuddyFrame) => void>();
   public readonly unsubscribed: string[] = [];
@@ -18,8 +19,9 @@ class FakeBuddyApi implements BuddyApi {
     return () => this.unsubscribed.push(repo);
   }
 
-  public startBuddy(_runId: string, repo: string): Promise<BuddyView> {
+  public startBuddy(_runId: string, repo: string, mode?: ReviewMode): Promise<BuddyView> {
     this.starts.push(repo);
+    this.modes.push(`start:${mode ?? 'whole'}`);
     if (this.hold !== null) {
       return new Promise(resolve => {
         this.hold = resolve;
@@ -28,7 +30,8 @@ class FakeBuddyApi implements BuddyApi {
     return Promise.resolve(buddyView({ repo }));
   }
 
-  public sendBuddy(_runId: string, repo: string, text: string, context?: BuddyContext, voice = false): Promise<BuddyView> {
+  public sendBuddy(_runId: string, repo: string, text: string, context?: BuddyContext, voice = false, mode?: ReviewMode): Promise<BuddyView> {
+    this.modes.push(`send:${mode ?? 'whole'}`);
     if (this.failSend !== null) {
       return Promise.reject(new Error(this.failSend));
     }
@@ -102,6 +105,21 @@ describe('buddy-store', () => {
 
     store.open('r', 'backend');
     expect(api.starts).toEqual(['backend']);
+  });
+
+  it('sends the review mode with the start and every message, keeping the stream and the conversation when it changes', async () => {
+    const api = new FakeBuddyApi();
+    const store = new BuddyStore(api);
+    store.setMode('parent');
+    store.open('r', 'backend:2');
+    api.streams.get('backend:2')?.({ type: 'snapshot', view: buddyView({ entries: [{ kind: 'buddy', id: 'e1', at: 't', text: 'Hi' }] }) });
+    await store.send('what changed?');
+    store.setMode('whole');
+    expect(api.unsubscribed).toEqual([]);
+    expect(store.state.value).toMatchObject({ subject: 'backend:2', connected: true });
+    await store.send('and overall?');
+    expect(api.modes).toEqual(['start:parent', 'send:parent', 'send:whole']);
+    expect(api.starts).toEqual(['backend:2']);
   });
 
   it('sends what was typed with the finding asked about and clears the composer', async () => {

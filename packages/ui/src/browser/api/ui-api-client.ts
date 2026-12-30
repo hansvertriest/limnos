@@ -2,7 +2,7 @@
  * @mechanic ui-api-client
  * @responsibility Be the browser's only way to reach the server.
  * @hides A browser module. Hides URLs, fetch, JSON, multipart for extra-context files, turning 422 bodies into validation errors keyed by field, one multiplexed EventSource per tab for every stream (stream-mux.ts) with reconnect, and the offline state (server unreachable) as one signal the shell shows.
- * @interface One typed method per route (listRuns, getRun, readOutput, getSteps, getStepProvenance, getStepReview and its comment, overall and viewed writes, cancel, pause, resume, listBranches(path) → repo-branches, startRun with its `bases`, …) returning ui-api-contract shapes; streamRun(id, onFrame), streamRuns(onFrame), streamBuddy(id, subject key, onFrame) and streamViewer(id, pr, onEvent) → unsubscribe; the `online` signal.
+ * @interface One typed method per route (listRuns, getRun, readOutput, getSteps, getStepProvenance, getStepReview and its comment, overall and viewed writes, cancel, pause, resume, listBranches(path) → repo-branches, startRun with its `bases`, …) returning ui-api-contract shapes; streamRun(id, onFrame), streamRuns(onFrame), streamBuddy(id, subject key, onFrame) and streamViewer(id, pr, onEvent, mode?) → unsubscribe; getReview(id, mode?), and the review mode sent as `vs` with startBuddy and sendBuddy; the `online` signal.
  * @dependsOn ui-api-contract
  * @rejected Screens calling fetch themselves: URLs and error handling get copied into every screen and drift from the server.
  */
@@ -10,7 +10,12 @@ import { signal } from '@preact/signals';
 import type { ReadonlySignal } from '@preact/signals';
 import { StreamMux } from './stream-mux';
 import { RERUN_FILES_FIELD, RERUN_REQUEST_FIELD, routes } from '../../contract/ui-api-contract';
-import type { ApiError, BuddyContext, BuddyFrame, BuddyView, CancelBody, CancelResult, FixesMarkdown, FixPatch, LogStream, NodeContextEntry, NodeLog, NodeOutput, NodeTranscript, OutputCommentBody, OutputCommentPatch, OutputOverallBody, OutputReview, OutputViewedBody, PauseAnswer, PipelineEntry, RawFile, RepoBranches, RerunBody, RerunPreview, RunFixes, RunListFrame, RunPipeline, RunReview, RunStreamFrame, RunSummary, RunView, RundownBody, SavedFix, ShownExtraContextItem, SpeechStatus, StartedRun, StartRunBody, StepProvenance, StepReviewList, TranscriptionResult, ValidationError } from '../../contract/ui-api-contract';
+import type { ApiError, BuddyContext, BuddyFrame, BuddyView, CancelBody, CancelResult, FixesMarkdown, FixPatch, LogStream, NodeContextEntry, NodeLog, NodeOutput, NodeTranscript, OutputCommentBody, OutputCommentPatch, OutputOverallBody, OutputReview, OutputViewedBody, PauseAnswer, PipelineEntry, RawFile, RepoBranches, RerunBody, RerunPreview, ReviewMode, RunFixes, RunListFrame, RunPipeline, RunReview, RunStreamFrame, RunSummary, RunView, RundownBody, SavedFix, ShownExtraContextItem, SpeechStatus, StartedRun, StartRunBody, StepProvenance, StepReviewList, TranscriptionResult, ValidationError } from '../../contract/ui-api-contract';
+
+/** The `vs` field of a buddy body: only parent mode is written. */
+function modeBody(mode: ReviewMode | undefined): { readonly vs?: ReviewMode } {
+  return mode === 'parent' ? { vs: mode } : {};
+}
 
 /** A call the server answered with a non-2xx status, or that never reached it (`status` 0). */
 export class ApiFailure extends Error {
@@ -18,6 +23,8 @@ export class ApiFailure extends Error {
     public readonly status: number,
     message: string,
     public readonly errors: readonly ValidationError[] = [],
+    /** The server's machine-readable reason, e.g. `no-parent`. */
+    public readonly code?: string,
   ) {
     super(message);
   }
@@ -129,8 +136,8 @@ export class UiApiClient {
   }
 
   /** The PRs of a run, one per repo; asking starts the dyffle checks in the background. */
-  public getReview(runId: string): Promise<RunReview> {
-    return this.json('GET', routes.review(runId));
+  public getReview(runId: string, mode?: ReviewMode): Promise<RunReview> {
+    return this.json('GET', routes.review(runId, mode));
   }
 
   /** The run's Steps group: every listed node and its outputs, with viewed marks, comment and fix counts. */
@@ -174,13 +181,13 @@ export class UiApiClient {
   }
 
   /** Greets with a summary of the subject (a PR or a step), once; the server ignores it when the conversation has started. */
-  public startBuddy(runId: string, subject: string): Promise<BuddyView> {
-    return this.json('POST', routes.buddyStart(runId, subject));
+  public startBuddy(runId: string, subject: string, mode?: ReviewMode): Promise<BuddyView> {
+    return this.json('POST', routes.buddyStart(runId, subject), mode === 'parent' ? modeBody(mode) : undefined);
   }
 
   /** Sends a message; the reply arrives on {@link streamBuddy}. */
-  public sendBuddy(runId: string, subject: string, text: string, context?: BuddyContext, voice = false): Promise<BuddyView> {
-    return this.json('POST', routes.buddyMessages(runId, subject), { text, ...context !== undefined ? { context } : {}, ...voice ? { voice: true } : {} });
+  public sendBuddy(runId: string, subject: string, text: string, context?: BuddyContext, voice = false, mode?: ReviewMode): Promise<BuddyView> {
+    return this.json('POST', routes.buddyMessages(runId, subject), { text, ...context !== undefined ? { context } : {}, ...voice ? { voice: true } : {}, ...modeBody(mode) });
   }
 
   public stopBuddy(runId: string, subject: string): Promise<BuddyView> {
@@ -235,9 +242,9 @@ export class UiApiClient {
    * Follows what changes for a PR's dyffle page (its live events: `status`, `views`, `review`),
    * for the frame that shows it; `open` again after the stream dropped and came back.
    */
-  public streamViewer(runId: string, pr: string, onEvent: (event: string, data: unknown) => void): Unsubscribe {
+  public streamViewer(runId: string, pr: string, onEvent: (event: string, data: unknown) => void, mode?: ReviewMode): Unsubscribe {
     return this.mux.subscribe({
-      topic: () => ({ kind: 'viewer', runId, pr }),
+      topic: () => ({ kind: 'viewer', runId, pr, ...mode === 'parent' ? { mode } : {} }),
       onFrame: (event, data) => {
         onEvent(event, data);
         return false;
@@ -396,7 +403,7 @@ export class UiApiClient {
       if ('errors' in error) {
         throw new ApiFailure(response.status, error.errors.map(e => e.message).join('; '), error.errors);
       }
-      throw new ApiFailure(response.status, error.message);
+      throw new ApiFailure(response.status, error.message, [], error.code);
     }
     return parsed as T;
   }

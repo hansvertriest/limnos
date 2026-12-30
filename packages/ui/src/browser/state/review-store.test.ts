@@ -1,6 +1,7 @@
 import { effect, signal } from '@preact/signals';
 import { describe, expect, it } from 'vitest';
-import type { RunReview, RunStreamFrame, RunView, StepReviewList } from '../../contract/ui-api-contract';
+import { ApiFailure } from '../api/ui-api-client';
+import type { ReviewMode, RunReview, RunStreamFrame, RunView, StepReviewList } from '../../contract/ui-api-contract';
 import { ReviewStore } from './review-store';
 import type { PollTimer } from './review-store';
 import { runReview, stepList, stepNode, summary } from './review-fixtures.test-support';
@@ -35,9 +36,17 @@ class FakeApi {
   public streams = 0;
   private onFrame: ((frame: RunStreamFrame) => void) | undefined;
 
-  public getReview(): Promise<RunReview> {
+  public modes: (ReviewMode | undefined)[] = [];
+  /** Parent mode answers 400 `no-parent`, as the server does for a run that is no rerun. */
+  public noParent = false;
+
+  public getReview(_runId: string, mode?: ReviewMode): Promise<RunReview> {
     this.calls += 1;
-    return Promise.resolve(this.list);
+    this.modes.push(mode);
+    if (mode === 'parent' && this.noParent) {
+      return Promise.reject(new ApiFailure(400, 'no parent', [], 'no-parent'));
+    }
+    return Promise.resolve(mode === 'parent' ? { ...this.list, mode } : this.list);
   }
 
   public getSteps(): Promise<StepReviewList> {
@@ -168,5 +177,50 @@ describe('review-store', () => {
     api.send(snapshot(false));
     await settle();
     expect(api.stepCalls).toBe(2);
+  });
+
+  it('reloads the PR list in the other mode and keeps the same PR shown; a dropped parent slice is never shown', async () => {
+    const api = new FakeApi();
+    api.list = { ...runReview([summary({ id: 'backend:1', repo: 'backend' }), summary({ id: 'backend:2', repo: 'backend' })]), parentRunId: 'p' };
+    const store = new ReviewStore(api, new ManualTimer());
+    store.open('r', 'backend:2');
+    await settle();
+    expect(store.state.value?.hasParent).toBe(true);
+    expect(store.state.value?.mode).toBe('whole');
+
+    api.list = { ...api.list, dropped: [{ repo: 'backend', sliceId: 'old', parentPr: 'backend:3', index: 3 }] };
+    store.setMode('parent');
+    expect(store.state.value?.mode).toBe('parent');
+    await settle();
+    expect(api.modes).toEqual(['whole', 'parent']);
+    expect(store.state.value?.list?.mode).toBe('parent');
+    expect(store.state.value?.shown).toEqual({ kind: 'pr', pr: 'backend:2' });
+
+    store.select('backend:3');
+    expect(store.state.value?.shown).toEqual({ kind: 'pr', pr: 'backend:1' });
+
+    store.open('r', undefined, undefined, 'whole');
+    await settle();
+    expect(api.modes).toEqual(['whole', 'parent', 'whole']);
+    expect(store.state.value?.mode).toBe('whole');
+  });
+
+  it('opens a run without a parent in whole mode, even when the URL asks for parent mode', async () => {
+    const api = new FakeApi();
+    api.noParent = true;
+    const store = new ReviewStore(api, new ManualTimer());
+    store.open('r', undefined, undefined, 'parent');
+    await settle();
+    await settle();
+    expect(api.modes).toEqual(['parent', 'whole']);
+    expect(store.state.value?.mode).toBe('whole');
+    expect(store.state.value?.hasParent).toBe(false);
+    expect(store.state.value?.listError).toBeNull();
+    expect(store.state.value?.list?.prs.length).toBeGreaterThan(0);
+
+    store.setMode('parent');
+    await settle();
+    expect(store.state.value?.mode).toBe('whole');
+    expect(api.modes).toEqual(['parent', 'whole']);
   });
 });

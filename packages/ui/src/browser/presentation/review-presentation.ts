@@ -1,13 +1,14 @@
 /**
  * @mechanic review-presentation
  * @responsibility Decide how a run's review is shown: the picker's groups, names and states for PRs and step outputs, the checks wording, the summary strip and the outputs progress.
- * @hides How a PR is named in the picker (`PR 2 of 3 · title`), how a step output is named (`build › 02 auth-api › implement › summary`) with its type, viewed tick (or its size when it is too large to show) and fix count, the Steps group above the PRs (and the `Steps` optgroup of the phone's select), which checks state a PR shows and its words, summing the strip over the PRs with changes, and the outputs progress (`outputs 3/9 viewed`), kept apart from the reviewed badge.
- * @interface Pure functions over ui-api-contract review shapes: prName, prState, checksView, reviewSummary, summaryParts, reviewButtonLabel, prCounts, noChangesReason, plural, stepOutputName, stepGroups, outputsProgress.
- * @dependsOn ui-api-contract, output-presentation
+ * @hides How a PR is named in the picker (`PR 2 of 3 · title`), how a step output is named (`build › 02 auth-api › implement › summary`) with its type, viewed tick (or its size when it is too large to show) and fix count, the Steps group above the PRs (and the `Steps` optgroup of the phone's select), which checks state a PR shows and its words, summing the strip over the PRs with changes, and the outputs progress (`outputs 3/9 viewed`), kept apart from the reviewed badge; the mode toggle (shown only for a run with a parent: `Changes since <parent run>` and `Whole feature`), each PR's comparison mark in parent mode (`new in this run`, `no changes since parent`, `carries changes from earlier slices`), the dropped parent slices (`dropped in this run`, not selectable), and the base-mismatch warning line (`base differs from <parent run>'s: this diff may include base changes`).
+ * @interface Pure functions over ui-api-contract review shapes: prName, prState, checksView, reviewSummary, summaryParts, reviewButtonLabel, prCounts, noChangesReason, plural, stepOutputName, stepGroups, outputsProgress, modeToggle(run) → the two labels | none, comparisonMark(parent comparison) → mark | none, droppedRows(run review), baseWarning(parent comparison) → line | none.
+ * @dependsOn ui-api-contract, output-presentation, node-presentation
  * @rejected Deciding this inside the review components: the summary strip and the review screen word the same counts, and only pure functions are tested without a browser.
  */
 import { formatSize } from './output-presentation';
-import type { PrSummary, ReviewChecks, RunReview, StepOutputEntry, StepOutputType, StepReviewList, StepReviewNode } from '../../contract/ui-api-contract';
+import { runName } from './node-presentation';
+import type { ParentComparison, PrSummary, ReviewMode, ReviewChecks, RunReview, StepOutputEntry, StepOutputType, StepReviewList, StepReviewNode } from '../../contract/ui-api-contract';
 
 /** `1 fix`, `2 fixes`, `0 files`: a count with its noun in the right number (`many` defaults to `one` + s). */
 export function plural(count: number, one: string, many = `${one}s`): string {
@@ -160,6 +161,9 @@ export function noChangesReason(summary: PrSummary): string {
   if (summary.partial) {
     return `Nothing is committed to ${summary.repo} yet. The review fills in as steps commit.`;
   }
+  if (summary.parent?.relation === 'unchanged') {
+    return `This PR is the same as in ${runName(summary.parent.parentRunId).name}: the rerun changed nothing here. Switch to Whole feature to see all of it.`;
+  }
   return summary.commits === 0
     ? `This run changed no code in ${summary.repo}: no step committed to it (a step with git: commit: none, or one that changed nothing).`
     : `The run's ${plural(summary.commits, 'commit')} in ${summary.repo} add up to no change against ${summary.base}.`;
@@ -255,4 +259,70 @@ export function stepGroups(list: StepReviewList): readonly StepRow[] {
 /** The Steps group's header count, `outputs 3/9 viewed`: never part of the reviewed badge. */
 export function outputsProgress(list: StepReviewList): string {
   return `outputs ${list.progress.viewed}/${list.progress.present} viewed`;
+}
+
+// ---- the review mode (a rerun against its parent) ------------------------------------------
+
+/** The mode toggle's two choices, in the order shown. */
+export interface ModeToggle {
+  readonly options: readonly { readonly mode: ReviewMode; readonly label: string }[];
+}
+
+/** The toggle of a rerun's review: `Whole feature` and `Changes since <parent run>`; none for a run without a parent. */
+export function modeToggle(review: Pick<RunReview, 'parentRunId'>): ModeToggle | undefined {
+  if (review.parentRunId === undefined) {
+    return undefined;
+  }
+  return {
+    options: [
+      { mode: 'whole', label: 'Whole feature' },
+      { mode: 'parent', label: `Changes since ${runName(review.parentRunId).name}` },
+    ],
+  };
+}
+
+/** A PR's mark in parent mode: what sets it apart from a plain diff against the parent. */
+export interface ComparisonMark {
+  readonly kind: 'new' | 'unchanged' | 'carried';
+  readonly text: string;
+}
+
+/** `no changes since parent`, `new in this run` or `carries changes from earlier slices`; none for a plain compared PR or in whole mode. */
+export function comparisonMark(comparison: ParentComparison | undefined): ComparisonMark | undefined {
+  if (comparison === undefined) {
+    return undefined;
+  }
+  if (comparison.relation === 'unchanged') {
+    return { kind: 'unchanged', text: 'no changes since parent' };
+  }
+  if (comparison.relation === 'new') {
+    return { kind: 'new', text: 'new in this run' };
+  }
+  return comparison.carried === 'none' ? undefined : { kind: 'carried', text: 'carries changes from earlier slices' };
+}
+
+/** A parent slice no PR of this run matches, as the picker lists it (never selectable). */
+export interface DroppedRow {
+  readonly key: string;
+  readonly repo: string;
+  readonly name: string;
+  readonly mark: string;
+}
+
+/** The dropped parent slices in the parent's stack order, per repo: `PR 3 · title`, `dropped in this run`. */
+export function droppedRows(review: Pick<RunReview, 'dropped'>): readonly DroppedRow[] {
+  return (review.dropped ?? []).map(slice => ({
+    key: `${slice.repo}:${slice.sliceId}`,
+    repo: slice.repo,
+    name: `PR ${slice.index} · ${slice.title ?? slice.sliceId}`,
+    mark: 'dropped in this run',
+  }));
+}
+
+/** The warning line of a PR whose repo's base moved since the parent; none when the bases agree. */
+export function baseWarning(comparison: ParentComparison | undefined): string | undefined {
+  if (comparison?.baseMismatch === undefined) {
+    return undefined;
+  }
+  return `base differs from ${runName(comparison.parentRunId).name}'s: this diff may include base changes`;
 }

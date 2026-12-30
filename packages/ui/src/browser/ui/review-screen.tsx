@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'preact/hooks';
 import { parseSubjectKey } from '../../contract/ui-api-contract';
-import type { PrSummary } from '../../contract/ui-api-contract';
+import type { PrSummary, ReviewMode } from '../../contract/ui-api-contract';
 import { displayNode, displayRun, runName } from '../presentation/node-presentation';
-import { checksView, noChangesReason, outputsProgress, plural, prCounts, prName, prState, stepGroups, stepOutputName } from '../presentation/review-presentation';
+import { baseWarning, checksView, comparisonMark, droppedRows, modeToggle, noChangesReason, outputsProgress, plural, prCounts, prName, prState, stepGroups, stepOutputName } from '../presentation/review-presentation';
 import type { Route } from '../router/ui-router';
 import { api, buddy, review, router, runView, viewerBridge } from '../services';
 import { rerunGate } from '../state/fix-rerun';
@@ -17,13 +17,17 @@ import { OutputPane } from './output-pane';
 
 type View = 'diff' | 'classic';
 
-/** Where a pick in the review goes: the same screen with another subject, or a PR in another dyffle page. */
-function to(runId: string, shown: ReviewShown | undefined, view: View | undefined): Route {
+/**
+ * Where a pick in the review goes: the same screen with another subject, a PR in another dyffle page,
+ * or the review in another mode (parent mode is written as `vs=parent`, the whole feature without it).
+ */
+function to(runId: string, shown: ReviewShown | undefined, view: View | undefined, mode: ReviewMode): Route {
   return {
     screen: 'review',
     runId,
     ...shown !== undefined ? shownToUrl(shown) : {},
     ...view === 'classic' && shown?.kind !== 'step' ? { view } : {},
+    ...mode === 'parent' ? { vs: 'parent' as const } : {},
   };
 }
 
@@ -34,14 +38,15 @@ const prShown = (pr: string): ReviewShown => ({ kind: 'pr', pr });
  * per repo in stack order) and, for a PR, dyffle's own page in a sandboxed frame with the Review
  * Buddy of that PR over it.
  */
-export function ReviewScreen({ runId, subject, output, view }: {
+export function ReviewScreen({ runId, subject, output, view, vs }: {
   readonly runId: string;
   readonly subject?: string | undefined;
   readonly output?: string | undefined;
   readonly view?: View | undefined;
+  readonly vs?: 'parent' | undefined;
 }) {
   useEffect(() => {
-    review.open(runId, subject, output);
+    review.open(runId, subject, output, vs ?? 'whole');
     runView.open(runId);
     // Opened once per run; the effect below keeps the URL and the store in step.
   }, [runId]);
@@ -54,6 +59,19 @@ export function ReviewScreen({ runId, subject, output, view }: {
   useEffect(() => {
     review.select(subject, output);
   }, [subject, output]);
+  useEffect(() => {
+    review.setMode(vs ?? 'whole');
+  }, [vs]);
+  // Store → URL and buddy: the mode the review is in. A run without a parent falls back to the whole
+  // feature, and the URL drops its `vs`; the buddy gets the mode before it opens, and with every message.
+  const mode = review.state.value?.mode ?? vs ?? 'whole';
+  useEffect(() => {
+    buddy.setMode(mode);
+    const at = review.state.peek();
+    if (at !== null && mode !== (vs ?? 'whole')) {
+      router.navigate(to(runId, at.shown ?? undefined, view, mode), { replace: true });
+    }
+  }, [mode]);
   // One buddy per subject: it follows the PR or the step shown, and greets when it opens (once per
   // subject). It waits for the subject's list, so a subject the URL asked for is resolved first.
   const current = review.state.value;
@@ -229,7 +247,7 @@ function Picker({ state, view }: { readonly state: ReviewState; readonly view: V
   const { prev, next } = neighbours(state);
   const groups = list === null ? [] : prGroups(list);
   const step = (target: ReviewShown | undefined, label: string, rel: string) => target !== undefined
-    ? <a class="sec" rel={rel} href={router.href(to(state.runId, target, view))} title={shownName(state, target)}>{label}</a>
+    ? <a class="sec" rel={rel} href={router.href(to(state.runId, target, view, state.mode))} title={shownName(state, target)}>{label}</a>
     : <span class="sec" aria-disabled="true">{label}</span>;
   const rows = state.steps === null ? [] : stepGroups(state.steps);
   // The phone's select: every subject, by its place in this list.
@@ -239,25 +257,36 @@ function Picker({ state, view }: { readonly state: ReviewState; readonly view: V
   ];
   const selected = options.findIndex(option => isShown(state, option));
   const stepOptions = options.filter(option => option.kind === 'step');
+  const dropped = list === null || list.mode !== 'parent' ? [] : droppedRows(list);
+  const repos = [...groups.map(group => group.repo), ...dropped.map(row => row.repo).filter(repo => !groups.some(group => group.repo === repo))]
+    .filter((repo, i, all) => all.indexOf(repo) === i);
   return (
     <nav class="rvk" aria-label="Steps and PRs">
+      <ModeToggle state={state} view={view} />
       <div class="rvkn">
         <span class="kd">{list === null ? 'PRs' : plural(list.prs.length, 'PR')}</span>
         <span class="sp" />
         {step(prev, '‹ prev', 'prev')}
         {step(next, 'next ›', 'next')}
       </div>
-      <select aria-label="Subject" value={selected < 0 ? '' : String(selected)} onChange={e => router.navigate(to(state.runId, options[Number((e.target as HTMLSelectElement).value)], view))}>
+      <select aria-label="Subject" value={selected < 0 ? '' : String(selected)} onChange={e => router.navigate(to(state.runId, options[Number((e.target as HTMLSelectElement).value)], view, state.mode))}>
         {stepOptions.length > 0 && (
           <optgroup label="Steps">
             {stepOptions.map((option, i) => <option key={`s${i}`} value={String(i)}>{shownName(state, option)}</option>)}
           </optgroup>
         )}
-        {groups.map(group => (
-          <optgroup key={group.repo} label={group.repo}>
-            {group.prs.map(pr => <option key={pr.id} data-pr={pr.id} value={String(options.findIndex(o => o.kind === 'pr' && o.pr === pr.id))}>{pr.repo} · {prName(pr, group.prs.length)}</option>)}
-          </optgroup>
-        ))}
+        {repos.map(repo => {
+          const prs = groups.find(group => group.repo === repo)?.prs ?? [];
+          return (
+            <optgroup key={repo} label={repo}>
+              {prs.map(pr => {
+                const mark = comparisonMark(pr.parent);
+                return <option key={pr.id} data-pr={pr.id} value={String(options.findIndex(o => o.kind === 'pr' && o.pr === pr.id))}>{pr.repo} · {prName(pr, prs.length)}{mark !== undefined ? ` (${mark.text})` : ''}</option>;
+              })}
+              {dropped.filter(row => row.repo === repo).map(row => <option key={row.key} disabled value="">{row.repo} · {row.name} ({row.mark})</option>)}
+            </optgroup>
+          );
+        })}
       </select>
       <div class="rvkl">
         <StepsGroup state={state} view={view} />
@@ -276,25 +305,58 @@ function Picker({ state, view }: { readonly state: ReviewState; readonly view: V
             <div class="rvki prnone"><span class="nm">No PRs: this run has no repos to commit code to. Its step outputs are above.</span></div>
           </div>
         )}
-        {groups.map(group => (
-          <div key={group.repo}>
-            <div class="rvkg">{group.repo}</div>
-            {group.prs.map(pr => {
-              const status = prState(pr);
-              const by = madeBy(pr);
-              const on = isShown(state, prShown(pr.id));
-              return (
-                <a key={pr.id} class={`rvki${on ? ' on' : ''}`} data-pr={pr.id} href={router.href(to(state.runId, prShown(pr.id), view))} aria-current={on ? 'page' : undefined}>
-                  <span class="nm">{prName(pr, group.prs.length)}</span>
-                  <span class="mx"><span class={`ck ${status.kind}`}>{status.label}</span><span>{prCounts(pr)}</span></span>
-                  {by.length > 0 && <span class="by mono">{by.join(', ')}</span>}
-                </a>
-              );
-            })}
-          </div>
-        ))}
+        {repos.map(repo => {
+          const prs = groups.find(group => group.repo === repo)?.prs ?? [];
+          return (
+            <div key={repo}>
+              <div class="rvkg">{repo}</div>
+              {prs.map(pr => {
+                const status = prState(pr);
+                const by = madeBy(pr);
+                const on = isShown(state, prShown(pr.id));
+                const mark = comparisonMark(pr.parent);
+                return (
+                  <a key={pr.id} class={`rvki${on ? ' on' : ''}`} data-pr={pr.id} href={router.href(to(state.runId, prShown(pr.id), view, state.mode))} aria-current={on ? 'page' : undefined}>
+                    <span class="nm">{prName(pr, prs.length)}</span>
+                    <span class="mx"><span class={`ck ${status.kind}`}>{status.label}</span><span>{prCounts(pr)}</span></span>
+                    {mark !== undefined && <span class={`cmk ${mark.kind}`} data-mark={mark.kind}>{mark.text}</span>}
+                    {by.length > 0 && <span class="by mono">{by.join(', ')}</span>}
+                  </a>
+                );
+              })}
+              {dropped.filter(row => row.repo === repo).map(row => (
+                <div key={row.key} class="rvki drp" aria-disabled="true" data-dropped={row.key}>
+                  <span class="nm">{row.name}</span>
+                  <span class="cmk dropped">{row.mark}</span>
+                </div>
+              ))}
+            </div>
+          );
+        })}
       </div>
     </nav>
+  );
+}
+
+/**
+ * Whole feature or Changes since the parent: offered only on a rerun, next to the picker. It writes
+ * the URL; the store follows it and reloads the PR list in that mode, keeping the PR shown.
+ */
+function ModeToggle({ state, view }: { readonly state: ReviewState; readonly view: View | undefined }) {
+  const toggle = state.hasParent && state.list !== null ? modeToggle(state.list) : undefined;
+  if (toggle === undefined) {
+    return null;
+  }
+  // The other mode's PR list shows until this one's is in.
+  const loading = (state.list?.mode ?? 'whole') !== state.mode;
+  return (
+    <div class="rvmd">
+      <div class="segb" role="group" aria-label="Review mode" data-loading={loading ? 'true' : 'false'}>
+        {toggle.options.map(option => (
+          <a key={option.mode} class={state.mode === option.mode ? 'on' : ''} title={option.label} data-mode={option.mode} aria-pressed={state.mode === option.mode} href={router.href(to(state.runId, state.shown ?? undefined, view, option.mode))}>{option.label}</a>
+        ))}
+      </div>
+    </div>
   );
 }
 
@@ -328,7 +390,7 @@ function StepsGroup({ state, view }: { readonly state: ReviewState; readonly vie
               <a
                 key={`o:${row.path}:${row.output}`}
                 class={`oi${row.nested ? ' d2' : ''}${on ? ' on' : ''}${row.viewed ? ' vw' : ''}${row.tooLarge ? ' big' : ''}${row.exists ? '' : row.ran ? ' gone' : ' nr'}`}
-                href={router.href(to(state.runId, target, view))}
+                href={router.href(to(state.runId, target, view, state.mode))}
                 aria-current={on ? 'page' : undefined}
                 title={row.tooLarge ? `${stepOutputName(row.path, row.output)}: too large to show (${row.size ?? ''}), opens with Open raw` : row.exists ? stepOutputName(row.path, row.output) : `${stepOutputName(row.path, row.output)}: ${row.ran ? 'not written' : "the step didn't run"}`}
               >
@@ -345,9 +407,9 @@ function StepsGroup({ state, view }: { readonly state: ReviewState; readonly vie
 }
 
 /** dyffle's page in its sandbox, fed its PR's live events over the tab's one stream. */
-function ViewerFrame({ runId, pr, title, src }: { readonly runId: string; readonly pr: string; readonly title: string; readonly src: string }) {
+function ViewerFrame({ runId, pr, mode, title, src }: { readonly runId: string; readonly pr: string; readonly mode: ReviewMode; readonly title: string; readonly src: string }) {
   const frame = useRef<HTMLIFrameElement>(null);
-  useEffect(() => viewerBridge.attach(runId, pr, () => frame.current?.contentWindow ?? null), [runId, pr]);
+  useEffect(() => viewerBridge.attach(runId, pr, () => frame.current?.contentWindow ?? null, mode), [runId, pr, mode]);
   return <iframe ref={frame} class="rvf" title={title} sandbox="allow-scripts allow-forms" src={src} />;
 }
 
@@ -359,6 +421,10 @@ function PrFrame({ state, view }: { readonly state: ReviewState; readonly view: 
   }
   const total = state.list?.prs.filter(p => p.repo === pr.repo).length ?? 1;
   const checks = checksView(pr.repo, pr.checks);
+  // The paths are of the mode this list was loaded in; the frame's live events follow the same one.
+  const listMode: ReviewMode = state.list?.mode ?? 'whole';
+  const mark = comparisonMark(pr.parent);
+  const warning = baseWarning(pr.parent);
   return (
     <div class="rvm">
       <div class="rvfh">
@@ -366,21 +432,24 @@ function PrFrame({ state, view }: { readonly state: ReviewState; readonly view: 
         <span class="fnt mono">{pr.base} ← {pr.headBranch}</span>
         <span class="mx"><span class="ad">+{pr.additions}</span> <span class="de">−{pr.deletions}</span></span>
         {checks.kind !== 'ready' && <span class="fnt" title={checks.text}>{prState(pr).label}</span>}
+        {mark !== undefined && <span class={`cmk ${mark.kind}`} data-mark={mark.kind}>{mark.text}</span>}
         <span class="sp" />
         <div class="segb" role="group" aria-label="dyffle view">
-          <a class={view === 'diff' ? 'on' : ''} href={router.href(to(state.runId, prShown(pr.id), 'diff'))}>Diff view</a>
-          <a class={view === 'classic' ? 'on' : ''} href={router.href(to(state.runId, prShown(pr.id), 'classic'))}>Classic map</a>
+          <a class={view === 'diff' ? 'on' : ''} href={router.href(to(state.runId, prShown(pr.id), 'diff', state.mode))}>Diff view</a>
+          <a class={view === 'classic' ? 'on' : ''} href={router.href(to(state.runId, prShown(pr.id), 'classic', state.mode))}>Classic map</a>
         </div>
       </div>
+      {warning !== undefined && <div class="strip w bwn" role="note"><span>{warning}</span></div>}
       {pr.files === 0
-        ? <Empty title={pr.partial ? 'No code yet' : 'No code changes'}>{noChangesReason(pr)}</Empty>
+        ? <Empty title={pr.partial ? 'No code yet' : pr.parent?.relation === 'unchanged' ? 'No changes since parent' : 'No code changes'}>{noChangesReason(pr)}</Empty>
         : pr.viewer === undefined
           ? <Empty title="No dyffle view">The server has no dyffle page for this PR.</Empty>
           : (
             <ViewerFrame
-              key={`${pr.id}:${view}`}
+              key={`${pr.id}:${view}:${listMode}`}
               runId={state.runId}
               pr={pr.id}
+              mode={listMode}
               title={`dyffle ${view === 'diff' ? 'diff view' : 'map'} of ${pr.repo} · ${prName(pr, total)}`}
               src={view === 'diff' ? pr.viewer.diff : pr.viewer.classic}
             />
