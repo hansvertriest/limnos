@@ -7,7 +7,7 @@ built, and the rules its code keeps.
 ## Building and developing
 
 ```sh
-npm run build                          # engine, ui (server + browser bundle), cli
+npm run build                          # engine, ui (server + browser bundle), notch, cli
 npm run dev:browser -w @limnos/ui      # rebuild the bundle on change; reload the page
 npx limnos ui --no-open                # serve it on http://127.0.0.1:4317/
 npx limnos ui --host 0.0.0.0           # also serve it to the LAN (prints the URLs)
@@ -20,6 +20,11 @@ it can start paid runs; the CLI prints a warning saying so.
 
 The bundle is Preact with `@preact/signals`, bundled by esbuild (`packages/ui/scripts/build-browser.mjs`)
 into `static/assets/main.js` and `main.css`. Nothing is loaded from a CDN.
+
+`startUiServer({ extraStaticDirs })` serves more folders at the root, in order, after the app's own
+`static/` files and before the `index.html` fallback, behind the same localhost guard: the app's
+files win a name clash, and nothing outside a folder is reachable. The notch (`@limnos/notch`) uses
+it to serve its `notch.html` on the API's origin.
 
 ### Install as an app
 

@@ -26,13 +26,16 @@ export function contentTypeOf(file: string): string {
  * root also holds what the app needs to install: `manifest.webmanifest`, the icons under `icons/`,
  * and the offline shell's `sw.js`, served from `/` so its scope is the whole app. Everything goes
  * out with `cache-control: no-cache`, so the browser revalidates the worker and the bundle.
+ * Extra folders a caller hands in (another client's page, such as the notch) are looked in after
+ * the app's own, in order, before the `index.html` fallback: the app's files win a name clash, and
+ * nothing outside any folder is reachable.
  * @mechanic ui-server
  */
 export class StaticFiles {
-  constructor(private readonly dir: string) {}
+  constructor(private readonly dir: string, private readonly extraDirs: readonly string[] = []) {}
 
   public async serve(pathname: string, response: ServerResponse): Promise<void> {
-    const file = (await this.fileFor(pathname)) ?? join(this.dir, 'index.html');
+    const file = (await this.firstFileFor(pathname)) ?? join(this.dir, 'index.html');
     let body: Buffer;
     try {
       body = await readFile(file);
@@ -50,16 +53,27 @@ export class StaticFiles {
     response.end(body);
   }
 
-  /** The file a URL path names inside the folder, or undefined. */
-  private async fileFor(pathname: string): Promise<string | undefined> {
+  /** The file a URL path names in the app's folder, else in the first extra folder that has it. */
+  private async firstFileFor(pathname: string): Promise<string | undefined> {
+    for (const dir of [this.dir, ...this.extraDirs]) {
+      const file = await this.fileFor(dir, pathname);
+      if (file !== undefined) {
+        return file;
+      }
+    }
+    return undefined;
+  }
+
+  /** The file a URL path names inside one folder, or undefined. */
+  private async fileFor(dir: string, pathname: string): Promise<string | undefined> {
     let decoded: string;
     try {
       decoded = decodeURIComponent(pathname);
     } catch {
       return undefined;
     }
-    const file = join(this.dir, normalize(decoded));
-    const rel = relative(this.dir, file);
+    const file = join(dir, normalize(decoded));
+    const rel = relative(dir, file);
     if (rel === '' || rel.startsWith('..') || isAbsolute(rel)) {
       return undefined;
     }

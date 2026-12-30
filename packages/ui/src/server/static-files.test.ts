@@ -68,6 +68,46 @@ describe('StaticFiles', () => {
     const response = await serve(new StaticFiles(dir), '/sw.js');
     expect(response.headers['content-type']).toBe('text/html; charset=utf-8');
   });
+
+  describe('with extra folders', () => {
+    let extra: string;
+    let later: string;
+
+    beforeEach(async () => {
+      extra = await mkdtemp(join(tmpdir(), 'limnos-extra-'));
+      later = await mkdtemp(join(tmpdir(), 'limnos-later-'));
+      await writeFile(join(extra, 'notch.html'), 'the notch');
+      await writeFile(join(extra, 'index.html'), 'not the app');
+      await writeFile(join(later, 'notch.html'), 'a later notch');
+      await writeFile(join(later, 'only-later.js'), 'later');
+    });
+
+    afterEach(async () => {
+      await rm(extra, { recursive: true, force: true });
+      await rm(later, { recursive: true, force: true });
+    });
+
+    it('serves an extra folder at the root, the first one that has the file', async () => {
+      const files = new StaticFiles(dir, [extra, later]);
+      expect((await serve(files, '/notch.html')).body?.toString()).toBe('the notch');
+      expect((await serve(files, '/only-later.js')).body?.toString()).toBe('later');
+    });
+
+    it("lets the app's own files win a name clash, and keeps index.html the app's fallback", async () => {
+      const files = new StaticFiles(dir, [extra]);
+      expect((await serve(files, '/index.html')).body?.toString()).toBe('<!doctype html>');
+      expect((await serve(files, '/no/such/page')).body?.toString()).toBe('<!doctype html>');
+    });
+
+    it('reaches nothing outside an extra folder', async () => {
+      // `later` is a sibling of `extra` in the temp folder, but not one of the served folders.
+      const files = new StaticFiles(dir, [extra]);
+      const sibling = encodeURIComponent(later.split('/').at(-1) ?? '');
+      for (const escape of [`/..%2F${sibling}%2Fonly-later.js`, `/%2e%2e/%2e%2e/${sibling}/only-later.js`, '/../../etc/hosts']) {
+        expect((await serve(files, escape)).body?.toString(), escape).toBe('<!doctype html>');
+      }
+    });
+  });
 });
 
 describe('the shipped static folder', () => {

@@ -3,7 +3,7 @@
 import { execFileSync } from 'node:child_process';
 import { Agent, request as httpRequest } from 'node:http';
 import { existsSync } from 'node:fs';
-import { readdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { hostname } from 'node:os';
 import { join } from 'node:path';
 import { createEngine } from '@limnos/engine';
@@ -155,6 +155,29 @@ describe('the UI server', () => {
     const post = await call<ApiError>('POST', routes.runs(), { pipeline: 'pipelines/ui-demo.yaml' }, { origin: 'http://evil.example' });
     expect(post.status).toBe(403);
     expect(await readdir(project.root)).not.toContain('runs');
+  });
+
+  it('serves extra static folders after its own files, behind the same guard', async () => {
+    const extra = join(project.root, 'notch-static');
+    await mkdir(extra);
+    await writeFile(join(extra, 'notch.html'), '<p>the notch</p>');
+    const withNotch = await startUiServer({ config, port: 0, open: false, extraStaticDirs: [extra], buddyAgent });
+    try {
+      const notchBase = withNotch.url.replace(/\/$/, '');
+      expect(await (await fetch(`${notchBase}/notch.html`)).text()).toBe('<p>the notch</p>');
+      expect(await (await fetch(`${notchBase}/`)).text()).toContain('Limnos');
+      const status = await new Promise<number>((resolve, reject) => {
+        const request = httpRequest({ host: '127.0.0.1', port: withNotch.port, path: '/notch.html', headers: { host: 'attacker.test' } }, response => {
+          response.resume();
+          resolve(response.statusCode ?? 0);
+        });
+        request.on('error', reject);
+        request.end();
+      });
+      expect(status).toBe(403);
+    } finally {
+      await withNotch.close();
+    }
   });
 
   it('serves the speech routes behind the same guard; no services configured means no voice', async () => {

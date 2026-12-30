@@ -1,8 +1,8 @@
 /**
  * @mechanic ui-server
  * @responsibility Start and stop the local UI: build one engine, serve the browser bundle and mount the API and event stream on one localhost port.
- * @hides A composition root (Node `http`, no framework). Hides sweeping what an earlier server left (dyffle trees of dead servers, old temp checkouts, runs its killed process left `running`, through the engine's recoverOrphanedRuns) at start, building the engine from the config the CLI hands over, binding to 127.0.0.1 by default or to the opt-in `host` (e.g. 0.0.0.0 for the LAN, which also lets the guard accept the machine's LAN IPv4 addresses, hostname and `<hostname>.local`), port choice and fallback to the next free port, opening the browser, serving the prebuilt static bundle with no CDN (with the web app manifest, the icons and the offline shell's `sw.js` at the root, so the app installs), the localhost guard in front of every request (speech routes included) except dyffle's pages, which the review viewer guards with its token and the Host check, building the speech adapters from the speech settings it is given, and shutdown: close() cancels the runs this server owns through live-run-registry, waits for them to end, stops the Review Buddy's turns (its checkouts under `.limnos/review-checkouts` stay, for resume), stops the dyffle worker and removes this server's dyffle trees, then closes the streams and the server.
- * @interface startUiServer({ config, host?, port?, open?, staticDir?, pollMs?, heartbeatMs?, speech? }) → { url, port, lanUrls?, close() }. Called by the CLI's `ui` command.
+ * @hides A composition root (Node `http`, no framework). Hides sweeping what an earlier server left (dyffle trees of dead servers, old temp checkouts, runs its killed process left `running`, through the engine's recoverOrphanedRuns) at start, building the engine from the config the CLI hands over, binding to 127.0.0.1 by default or to the opt-in `host` (e.g. 0.0.0.0 for the LAN, which also lets the guard accept the machine's LAN IPv4 addresses, hostname and `<hostname>.local`), port choice and fallback to the next free port, opening the browser, serving the prebuilt static bundle with no CDN (with the web app manifest, the icons and the offline shell's `sw.js` at the root, so the app installs), then the extra static folders it is handed, in order and at the root, before the `index.html` fallback (the app's own files win a name clash, nothing outside a folder is reachable; it knows no package that hands it one), the localhost guard in front of every request (speech routes included) except dyffle's pages, which the review viewer guards with its token and the Host check, building the speech adapters from the speech settings it is given, and shutdown: close() cancels the runs this server owns through live-run-registry, waits for them to end, stops the Review Buddy's turns (its checkouts under `.limnos/review-checkouts` stay, for resume), stops the dyffle worker and removes this server's dyffle trees, then closes the streams and the server.
+ * @interface startUiServer({ config, host?, port?, open?, staticDir?, extraStaticDirs?, pollMs?, heartbeatMs?, speech? }) → { url, port, lanUrls?, close() }. Called by the CLI's `ui` command.
  * @dependsOn engine-api, ui-http-api, shown-file, run-event-stream, live-run-registry, pr-review, review-viewer, review-comments, review-buddy, step-review, step-output-review, buddy-pipeline-context, suggested-pipeline, buddy-agent, buddy-log-store, buddy-event-stream, event-mux, speech-adapters, speech-http-api, speech-settings, spoken-rundown
  * @rejected A dev server (Vite) or Express in production: a second toolchain and dependency tree for a single-user localhost tool that serves one bundle and a dozen routes.
  */
@@ -65,6 +65,11 @@ export interface UiServerOptions {
   readonly open?: boolean;
   /** The browser bundle folder; defaults to the package's `static/`. */
   readonly staticDir?: string;
+  /**
+   * More folders served at the root after the bundle's own files and before the `index.html`
+   * fallback, in order, behind the same guard: another client's page (the notch's `notch.html`).
+   */
+  readonly extraStaticDirs?: readonly string[];
   readonly pollMs?: number;
   readonly heartbeatMs?: number;
   /** How PR reviews run dyffle; defaults to a worker thread (inline when running from source). */
@@ -147,7 +152,7 @@ export async function startUiServer(options: UiServerOptions): Promise<UiServer>
   const buddyStreams = new BuddyEventStream(buddy, heartbeatMs);
   const mux = new EventMux(streams, buddyStreams, viewer, heartbeatMs);
   const speech = new SpeechHttpApi(options.transcriber ?? transcriberFor(options.speech), options.synthesizer ?? synthesizerFor(options.speech), options.rundown ?? rundownFor(options.speech));
-  const files = new StaticFiles(options.staticDir ?? fileURLToPath(new URL('../../static', import.meta.url)));
+  const files = new StaticFiles(options.staticDir ?? fileURLToPath(new URL('../../static', import.meta.url)), options.extraStaticDirs ?? []);
 
   const host = options.host ?? DEFAULT_HOST;
   const lan = !isLoopback(host);
