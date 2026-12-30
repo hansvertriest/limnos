@@ -62,6 +62,42 @@ const proposing: BuddyScript = async (_turn, sink, tools) => {
 };
 
 describe('ReviewBuddy', () => {
+  it('keeps one session per PR in both review modes, and the digest follows the mode each turn', async () => {
+    const whole = prReview();
+    const compared: PrReview = { ...whole, summary: { ...whole.summary, base: 'limnos/p/run', parent: { parentRunId: 'p', relation: 'compared', parentBranch: 'limnos/p/run', parentSha: 'f'.repeat(40), carried: 'some' } } };
+    const asked: string[] = [];
+    const agent = new FakeBuddyAgent(says('Hi.'), says('Sure.'), says('Again.'));
+    const store = new MemoryBuddyLogStore();
+    const prs = source(whole);
+    const buddy = new ReviewBuddy({
+      ...prs,
+      review: (runId, repo, mode) => {
+        asked.push(mode ?? 'whole');
+        return mode === 'parent' ? Promise.resolve(compared) : prs.review(runId, repo);
+      },
+    }, agent, store, new Checkouts(), () => new Date('2026-12-28T10:00:00Z'));
+    await buddy.start('r', 'backend', 'parent');
+    await buddy.idle('r', 'backend');
+    expect(agent.turns[0]?.prompt).toContain('Review mode: the changes since parent run p: diffed against the parent\'s limnos/p/run');
+    expect(agent.turns[0]?.prompt).toContain('Some changed lines come from earlier slices');
+    // The fix locator reads the whole feature in either mode (r5).
+    expect(asked).toEqual(expect.arrayContaining(['parent', 'whole']));
+    await buddy.send('r', 'backend', 'And overall?', undefined, false, 'whole');
+    await buddy.idle('r', 'backend');
+    const switched = agent.turns[1]?.prompt ?? '';
+    expect(switched).toContain('## They switched the review mode\nThe user now looks at the whole feature again');
+    expect(switched).toContain('## The PR: repo backend, run r');
+    expect(switched).not.toContain('Review mode: the changes since parent run');
+    // One session: the second turn resumes the first, under the same subject key.
+    expect(agent.turns[1]?.sessionId).toBe('s1');
+    await buddy.send('r', 'backend', 'Thanks', undefined, false, 'whole');
+    await buddy.idle('r', 'backend');
+    expect(agent.turns[2]?.prompt).not.toContain('## They switched the review mode');
+    const view = await buddy.view('r', 'backend');
+    expect(view?.subject).toMatchObject({ kind: 'pr', pr: 'backend' });
+    expect(view?.entries.filter(e => e.kind === 'user')).toHaveLength(2);
+  });
+
   it('is undefined for an unknown run or repo', async () => {
     const { buddy } = setup();
     expect(await buddy.view('r', 'nope')).toBeUndefined();

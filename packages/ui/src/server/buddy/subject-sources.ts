@@ -1,15 +1,15 @@
 /**
  * @mechanic subject-sources
  * @responsibility Give the Review Buddy everything that differs between a PR and a step subject behind one port, so the buddy runs both the same way.
- * @hides A Strategy with two implementations. PrSubjectSource: the PR from pr-review, its head checkout as the working folder, its dyffle comments (review-comments), its digest facts and the fix locator over the PR's node attribution. StepSubjectSource: the node from step-review, its output folder as the working folder (no code checkout), its outputs in full, its prompt, instructions and context, its readers and their PRs, its output comments (step-output-review), and a locator that ties an output fix to the node. Hides which comment store and which change listener belong to which kind, and checking a message's context (a finding or file for a PR; an output, line or output comment for a step).
- * @interface sourceFor(run, subject) → SubjectSource | undefined; SubjectSource { title, workFolder(), readRoots(), digestFacts(), commentsText(), checkContext(context), locator, onCommentsChanged(listener) → stop }.
- * @dependsOn review-subject, pr-review, review-comments, step-review, step-output-review, buddy-pipeline-context, review-fix-list
+ * @hides A Strategy with two implementations. PrSubjectSource: the PR from pr-review in the turn's review mode (its diff, attribution and digest facts against the run's base, or against the parent's matching head with its relation: new, unchanged, carried, base mismatch), its head checkout as the working folder (the same in both modes), its dyffle comments (review-comments), and the fix locator over the PR's node attribution on its head (the same in both modes). StepSubjectSource: the node from step-review, its output folder as the working folder (no code checkout), its outputs in full, its prompt, instructions and context, its readers and their PRs, its output comments (step-output-review), and a locator that ties an output fix to the node; it ignores the mode. Hides which comment store and which change listener belong to which kind, and checking a message's context (a finding or file for a PR; an output, line or output comment for a step).
+ * @interface sourceFor(run, subject, mode) → SubjectSource | undefined; SubjectSource { title, workFolder(), readRoots(), digestFacts(), commentsText(), checkContext(context), locator, onCommentsChanged(listener) → stop }. The subject key does not carry the mode.
+ * @dependsOn review-subject, pr-review, review-comments, step-review, step-output-review, buddy-pipeline-context, review-fix-list, review-mode
  * @rejected `if (subject.kind === 'step')` inside review-buddy, BuddyPrompts and the routes: every later subject kind would touch them all, and the PR path would get harder to test alone.
  */
 import { dirname } from 'node:path';
 import { stepPathCodec } from '@limnos/engine';
 import { subjectKey } from '../../contract/ui-api-contract.js';
-import type { BuddyContext, OutputReview, PipelineChange, PrReview, ReviewFix, ReviewSubject, SubjectRef, SuggestedPipeline } from '../../contract/ui-api-contract.js';
+import type { BuddyContext, OutputReview, PipelineChange, PrReview, ReviewFix, ReviewMode, ReviewSubject, SubjectRef, SuggestedPipeline } from '../../contract/ui-api-contract.js';
 import type { StepOutputReview } from '../review/step-output-review.js';
 import type { StepReview } from '../review/step-review.js';
 import { BUDDY_SYSTEM_PROMPT, BuddyPrompts, PrDigest, STEP_BUDDY_SYSTEM_PROMPT, StepDigest } from './buddy-prompts.js';
@@ -43,7 +43,8 @@ export interface BuddyComments {
 
 /** Where a PR's review data and source repo come from (the review service and the engine). */
 export interface BuddyPrSource {
-  review(runId: string, pr: string): Promise<PrReview | undefined>;
+  /** A PR's review in a mode (the whole feature by default); undefined for an unknown run or PR, or parent mode without a parent. */
+  review(runId: string, pr: string, mode?: ReviewMode): Promise<PrReview | undefined>;
   /** A PR by its id (or its key); undefined for an unknown run or PR. */
   pr(runId: string, id: string): Promise<BuddyPr | undefined>;
   /** The PR ids of a run, in its order; undefined for an unknown run. */
@@ -112,10 +113,15 @@ export interface SubjectSource {
   locator(run: RunPipeline | undefined): Promise<FixStepLocator>;
 }
 
-/** A PR: its head checkout, its dyffle comments and its review as dyffle indexed it. */
+/**
+ * A PR: its head checkout, its dyffle comments and its review as dyffle indexed it, in the turn's
+ * mode. The locator always reads the whole feature's review: attribution is on the head (r5), so
+ * a fix logged in parent mode ties to the same nodes as in whole mode.
+ */
 export class PrSubjectSource implements SubjectSource {
   public readonly systemPrompt = BUDDY_SYSTEM_PROMPT;
   private loaded: Promise<PrReview | undefined> | undefined;
+  private wholeLoaded: Promise<PrReview | undefined> | undefined;
 
   constructor(
     private readonly runId: string,
@@ -123,6 +129,7 @@ export class PrSubjectSource implements SubjectSource {
     private readonly source: BuddyPrSource,
     private readonly checkouts: CodeCheckouts,
     private readonly prompts: BuddyPrompts,
+    private readonly mode: ReviewMode = 'whole',
   ) {}
 
   public get key(): string {
@@ -154,12 +161,20 @@ export class PrSubjectSource implements SubjectSource {
   }
 
   public async locator(run: RunPipeline | undefined): Promise<FixStepLocator> {
-    return new FixLocator(await this.review(), run?.pipeline);
+    return new FixLocator(await this.whole(), run?.pipeline);
   }
 
+  /** The review in the turn's mode; the whole feature when parent mode has nothing to compare with. */
   private review(): Promise<PrReview | undefined> {
-    this.loaded ??= this.source.review(this.runId, this.pr.id);
+    this.loaded ??= this.mode === 'parent'
+      ? this.source.review(this.runId, this.pr.id, 'parent').then(review => review ?? this.whole())
+      : this.whole();
     return this.loaded;
+  }
+
+  private whole(): Promise<PrReview | undefined> {
+    this.wholeLoaded ??= this.source.review(this.runId, this.pr.id);
+    return this.wholeLoaded;
   }
 
   private async present(): Promise<PrReview> {
@@ -264,11 +279,11 @@ export class SubjectSources {
     readonly steps?: BuddyStepSource;
   }) {}
 
-  /** The subject's source; undefined when the run has no such PR or step. */
-  public async sourceFor(runId: string, subject: SubjectRef): Promise<SubjectSource | undefined> {
+  /** The subject's source in a review mode (a step ignores it); undefined when the run has no such PR or step. */
+  public async sourceFor(runId: string, subject: SubjectRef, mode: ReviewMode = 'whole'): Promise<SubjectSource | undefined> {
     if (subject.kind === 'pr') {
       const pr = await this.ports.pr.pr(runId, subject.pr);
-      return pr === undefined ? undefined : new PrSubjectSource(runId, pr, this.ports.pr, this.ports.checkouts, this.prompts);
+      return pr === undefined ? undefined : new PrSubjectSource(runId, pr, this.ports.pr, this.ports.checkouts, this.prompts, mode);
     }
     const steps = this.ports.steps;
     if (steps === undefined || await steps.steps.node(runId, subject.path) === undefined) {

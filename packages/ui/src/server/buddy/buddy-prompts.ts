@@ -1,5 +1,5 @@
 /** @mechanic review-buddy */
-import type { BuddyContext, BuddyEntry, PrReview, ReviewFinding, ReviewFix, ReviewHunk, ReviewRepoFinding, StepProvenance } from '../../contract/ui-api-contract.js';
+import type { BuddyContext, BuddyEntry, ParentComparison, PrReview, ReviewFinding, ReviewFix, ReviewHunk, ReviewMode, ReviewRepoFinding, StepProvenance } from '../../contract/ui-api-contract.js';
 import type { Pipeline, StepRun } from '@limnos/engine';
 import { where } from './fix-list.js';
 import type { RunPipeline } from './run-pipeline.js';
@@ -84,11 +84,15 @@ export class BuddyPrompts {
     readonly commentsChanged?: boolean;
     /** The run's pipeline: its digest goes in with the PR's on a session's first turn. */
     readonly run?: RunPipeline;
+    /** The user switched the review mode since the last turn: the digest goes in again in this mode. */
+    readonly modeSwitch?: ReviewMode;
   }): string {
     const lines: string[] = [];
     const comments = input.comments ?? '';
     if (input.first && input.digest !== undefined) {
       lines.push(input.digest.subject(), '');
+    } else if (input.modeSwitch !== undefined && input.digest !== undefined) {
+      lines.push('## They switched the review mode', this.modeSwitchLine(input.modeSwitch), '', input.digest.subject(), '');
     }
     if (input.first && input.run !== undefined) {
       lines.push(input.digest !== undefined ? input.digest.pipeline(input.run) : this.pipelineDigest(input.run, undefined), '');
@@ -127,12 +131,20 @@ export class BuddyPrompts {
   }
 
   /** The PR in brief: summary, steps, files with their symbols and findings. */
+  /** What the user looks at after switching the review mode. */
+  public modeSwitchLine(mode: ReviewMode): string {
+    return mode === 'parent'
+      ? 'The user now looks at the changes since the parent run: each PR is diffed against the parent run\'s matching head, so it shows only what this rerun changed. The PR as it is now:'
+      : 'The user now looks at the whole feature again: each PR is diffed against the run\'s base (or the previous slice). The PR as it is now:';
+  }
+
   public digest(review: PrReview): string {
     const s = review.summary;
     const lines = [
       `## The PR: repo ${s.repo}${s.slice !== undefined ? `, slice ${s.slice.index} "${s.slice.title ?? s.slice.id}" of a stack` : ''}, run ${review.runId}`,
       `${s.base} (${short(s.baseSha)}) → ${s.headBranch} (${short(s.headSha)}): ${s.commits} commits, ${s.files} files, +${s.additions} −${s.deletions}.${s.partial ? ' The run is still going: this is what is committed so far.' : ''}`,
       `dyffle checks: ${s.checks.status}${s.checks.message !== undefined ? ` (${s.checks.message})` : ''}.`,
+      ...s.parent !== undefined ? [this.parentLine(s.parent)] : [],
       '',
       '### Steps that made it',
       ...review.steps.map(step => `- ${step.label}${step.sliceTitle !== undefined ? ` "${step.sliceTitle}"` : ''}: ${step.commits.length} commit(s)`),
@@ -157,6 +169,22 @@ export class BuddyPrompts {
       lines.push('', '### Repo findings', ...review.findings.map(f => `- ${repoFindingText(f)}`));
     }
     return lines.join('\n');
+  }
+
+  /** Names a parent-mode digest's mode and how the PR compares with the parent. */
+  private parentLine(parent: ParentComparison): string {
+    const relation = parent.relation === 'new'
+      ? 'this slice is new in this run (no parent slice of its id), so it is diffed against its usual base'
+      : parent.relation === 'unchanged'
+        ? `no changes since the parent's ${parent.parentBranch ?? 'head'}`
+        : `diffed against the parent's ${parent.parentBranch ?? 'head'} (${short(parent.parentSha ?? '')})`;
+    const carried = parent.carried === 'only'
+      ? ' Every changed line comes from earlier slices (carried by the stack), none from this slice\'s own nodes.'
+      : parent.carried === 'some' ? ' Some changed lines come from earlier slices (carried by the stack).' : '';
+    const base = parent.baseMismatch !== undefined
+      ? ` Warning: the base differs from the parent's (${short(parent.baseMismatch.childBaseSha)} vs ${short(parent.baseMismatch.parentBaseSha)}), so the diff may include base changes.`
+      : '';
+    return `Review mode: the changes since parent run ${parent.parentRunId}: ${relation}.${carried}${base}`;
   }
 
   /**

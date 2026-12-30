@@ -1,5 +1,5 @@
 /** @mechanic review-buddy */
-import type { BuddyContext, BuddyEntry, BuddyFrame, BuddyStatus, BuddyView, FixDraft, FixPatch, OutputReview, ReviewFix } from '../../contract/ui-api-contract.js';
+import type { BuddyContext, BuddyEntry, BuddyFrame, BuddyStatus, BuddyView, FixDraft, FixPatch, OutputReview, ReviewFix, ReviewMode } from '../../contract/ui-api-contract.js';
 import type { BuddyLogStore, SavedBuddyLog } from './buddy-log-store.js';
 import { FixList, FixRejected, where } from './fix-list.js';
 import type { FixStepLocator } from './fix-list.js';
@@ -31,6 +31,8 @@ export class BuddySession {
   private commentCount = 0;
   /** A step's output review as last streamed, so a change of it (a viewed mark, an edit) streams once. */
   private streamedReview: string | undefined;
+  /** The review mode of the last turn the agent answered; a turn in another mode sends the digest again. Not saved: undefined reads as the whole feature. */
+  public sentMode: ReviewMode | undefined;
   /** The running turn's abort, while one runs. */
   public turn: AbortController | undefined;
 
