@@ -133,6 +133,7 @@ export default tseslint.config(
     // Boundary (notch rule r8): the notch page is browser code that reaches ui only through
     // `@limnos/ui/browser-kit`: no deep imports into ui, no engine, no CLI, no Node built-ins.
     files: ['packages/notch/src/**'],
+    ignores: ['packages/notch/src/node/**'],
     languageOptions: {
       globals: globals.browser,
     },
@@ -146,6 +147,21 @@ export default tseslint.config(
           { group: ['@limnos/engine', '@limnos/engine/*', '**/engine', '**/engine/**'], message: 'The notch never imports the engine: take types from `@limnos/ui/browser-kit`.' },
           { group: ['@limnos/cli', '@limnos/cli/*', '**/cli/**'], message: 'The notch never depends on the CLI.' },
           { group: ['node:*'], message: 'The notch page runs in the browser: no Node built-ins.' },
+        ],
+      }],
+    },
+  },
+
+  {
+    // Boundary (notch rules r6, r8): the notch's Node entry (notch-launcher) spawns the shell and
+    // names its static folder; it knows neither ui, the engine nor the CLI that loads it.
+    files: ['packages/notch/src/node/**'],
+    rules: {
+      'no-restricted-imports': ['error', {
+        patterns: [
+          { group: ['@limnos/ui', '@limnos/ui/*', '**/ui/src/**'], message: 'The launcher never depends on ui: the CLI hands it the server URL.' },
+          { group: ['@limnos/engine', '@limnos/engine/*', '**/engine', '**/engine/**'], message: 'The launcher never imports the engine.' },
+          { group: ['@limnos/cli', '@limnos/cli/*', '**/cli/**'], message: 'The notch never depends on the CLI.' },
         ],
       }],
     },

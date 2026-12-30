@@ -1,0 +1,9 @@
+{
+  // The notch's Node entry (notch-launcher): plain Node, built by tsc into dist/ (tsconfig.build.json).
+  "extends": "../../../../tsconfig.base.json",
+  "compilerOptions": {
+    "types": ["node"],
+    "noEmit": true
+  },
+  "include": ["./**/*.ts", "../notch-shell-protocol.ts"]
+}

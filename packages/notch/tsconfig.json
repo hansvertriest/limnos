@@ -15,5 +15,7 @@
       "@limnos/engine": ["../engine/src/index.ts"]
     }
   },
-  "include": ["src/**/*.ts"]
+  "include": ["src/**/*.ts"],
+  // The Node entry (src/node) has its own project: plain Node, emitted by tsc.
+  "exclude": ["src/node/**"]
 }

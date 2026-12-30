@@ -4,13 +4,22 @@
   "private": true,
   "type": "module",
   "description": "Limnos notch: a show-only volcano over the MacBook notch, a page served by the @limnos/ui server.",
+  "exports": {
+    ".": {
+      "types": "./dist/node/notch-launcher.d.ts",
+      "import": "./dist/node/notch-launcher.js"
+    }
+  },
   "files": [
-    "static"
+    "dist",
+    "static",
+    "macos/Package.swift",
+    "macos/Sources"
   ],
   "scripts": {
-    "build": "tsc -p tsconfig.json --noEmit && node scripts/build-page.mjs",
+    "build": "tsc -p tsconfig.json --noEmit && node scripts/build-page.mjs && tsc -p tsconfig.build.json",
     "dev:page": "node scripts/build-page.mjs --watch",
-    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p src/node/tsconfig.json --noEmit",
     "dev": "node scripts/build-page.mjs && node scripts/dev.mjs",
     "build:shell": "node scripts/build-shell.mjs"
   },

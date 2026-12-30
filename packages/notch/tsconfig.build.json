@@ -1,0 +1,11 @@
+{
+  // Emits the Node entry (src/node) and the protocol it shares with the page into dist/.
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "types": ["node"],
+    "rootDir": "src",
+    "outDir": "dist"
+  },
+  "include": ["src/node/**/*.ts", "src/notch-shell-protocol.ts"],
+  "exclude": ["src/**/*.test.ts"]
+}
