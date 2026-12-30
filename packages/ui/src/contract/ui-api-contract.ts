@@ -1,9 +1,9 @@
 /**
  * @entity ui-api-contract
- * @holds The wire contract shared by server and browser: the routes, and only the shapes that differ from engine types: run view (run + nodes in run order, each with its user-form label + refs + `owned`, and the pending pause request), pipeline entry (path, name, inputs, valid, validation errors), api error, node log, node output (its text, type and hash), node context entry, the extra context entry as shown (its text or too large), the shown-file limit and the too-large state a file over it is answered with (instead of its text), the raw file route, the start-run body (with `pauseAfter` and `bases`: the base override per git input, by repo name), the branch-list route (`GET /api/repos/branches?path=`) answered with the engine's repo-branches type re-exported, the rerun body (with `pauseAfter`), stream frames (snapshot, event with its sequence number, run-list change, end), the one multiplexed stream (its topics, their key and its frames; the buddy topic keyed by subject key), the review subject, the step review list, step provenance, the output review and its bodies, and the Review Buddy's shapes (fix with the steps it concerns, fix draft (code, output or pipeline location) and patch, the fix list as markdown, buddy context (finding, file, symbol, comment, or output and line), conversation entry, buddy view, its bodies and its stream frames, run fixes with a section per PR and per step), and speech (its status, a transcription, the speak body, the rundown body and their limits). Every other shape is the engine's exported type, imported with `import type` and re-exported.
+ * @holds The wire contract shared by server and browser: the routes, and only the shapes that differ from engine types: run view (run + nodes in run order, each with its user-form label + refs + `owned`, and the pending pause request), pipeline entry (path, name, inputs, valid, validation errors), api error, node log, node output (its text, type and hash), node context entry, the extra context entry as shown (its text or too large), the shown-file limit and the too-large state a file over it is answered with (instead of its text), the raw file route, the start-run body (with `pauseAfter` and `bases`: the base override per git input, by repo name), the branch-list route (`GET /api/repos/branches?path=`) answered with the engine's repo-branches type re-exported, the rerun body (with `pauseAfter`), stream frames (snapshot, event with its sequence number, run-list change, end), the one multiplexed stream (its topics, their key and its frames; the buddy topic keyed by subject key; a PR's dyffle-page topic keyed by PR key and review mode), the review subject, the review mode (`vs` on the review routes, the buddy's start and message bodies), the run review and PR summary with the parent comparison and the dropped parent slices, the step review list, step provenance, the output review and its bodies, and the Review Buddy's shapes (fix with the steps it concerns, fix draft (code, output or pipeline location) and patch, the fix list as markdown, buddy context (finding, file, symbol, comment, or output and line), conversation entry, buddy view, its bodies and its stream frames, run fixes with a section per PR and per step), and speech (its status, a transcription, the speak body, the rundown body and their limits). Every other shape is the engine's exported type, imported with `import type` and re-exported.
  * @invariant The only module browser code imports for types; it holds type-only imports from the engine and no runtime code from it.
  * @invariant A shape is added here only when the wire differs from the engine type.
- * @dependsOn run, step-run, refs, engine-event, validation-error, rerun-preview-result, run-request, extra-context, pipeline, review-subject, repo-branches
+ * @dependsOn run, step-run, refs, engine-event, validation-error, rerun-preview-result, run-request, extra-context, pipeline, review-subject, repo-branches, review-mode, parent-comparison
  */
 import type {
   EngineEvent,
@@ -72,8 +72,9 @@ export const routes = {
   context: (runId: string, path: string) => `${routes.node(runId, path)}/context`,
   /** A file a view shows, streamed raw as `text/plain` (for a file too large to show): open it in a new tab. */
   raw: (runId: string, path: string, file: RawFile) => `${routes.node(runId, path)}/raw/${rawSegment(file)}`,
-  review: (runId: string) => `${routes.run(runId)}/review`,
-  prReview: (runId: string, pr: string) => `${routes.review(runId)}/${encodeURIComponent(pr)}`,
+  /** `GET`: the run's PRs; `mode` `parent` diffs each against the parent run's matching head (`?vs=parent`). */
+  review: (runId: string, mode?: ReviewMode) => `${routes.run(runId)}/review${reviewModeQuery(mode)}`,
+  prReview: (runId: string, pr: string, mode?: ReviewMode) => `${routes.run(runId)}/review/${encodeURIComponent(pr)}${reviewModeQuery(mode)}`,
   steps: (runId: string) => `${routes.run(runId)}/steps`,
   step: (runId: string, path: string) => `${routes.steps(runId)}/${encodeURIComponent(path)}`,
   stepReview: (runId: string, path: string) => `${routes.step(runId, path)}/review`,
@@ -214,7 +215,7 @@ export interface PauseAnswer {
 /** Any non-2xx answer: `422` carries validation errors, every other status a message. */
 export type ApiError =
   | { readonly errors: readonly ValidationError[] }
-  | { readonly message: string };
+  | { readonly message: string; /** A machine-readable reason, e.g. `no-parent` for parent mode on a run without a parent. */ readonly code?: string };
 
 /**
  * The largest file limnos shows as text (1 MiB). A file over it is never read into a response:
@@ -320,7 +321,7 @@ export type StreamTopic =
   | { readonly kind: 'runs' }
   | { readonly kind: 'run'; readonly runId: string; readonly after?: number }
   | { readonly kind: 'buddy'; readonly runId: string; /** The subject key. */ readonly pr: string }
-  | { readonly kind: 'viewer'; readonly runId: string; readonly pr: string };
+  | { readonly kind: 'viewer'; readonly runId: string; readonly pr: string; /** Absent: the whole feature. */ readonly mode?: ReviewMode };
 
 /** The query parameter of `GET stream`, once per topic, each a JSON {@link StreamTopic}. */
 export const STREAM_TOPIC_PARAM = 't';
@@ -335,8 +336,10 @@ export function streamTopicKey(topic: StreamTopic): string {
     case 'run':
       return `run:${topic.runId}`;
     case 'buddy':
-    case 'viewer':
       return `${topic.kind}:${topic.runId}:${topic.pr}`;
+    case 'viewer':
+      // The whole feature keeps today's key; a page open in parent mode is a topic of its own.
+      return topic.mode === 'parent' ? `viewer:${topic.runId}:${topic.pr}:parent` : `viewer:${topic.runId}:${topic.pr}`;
   }
 }
 
@@ -427,6 +430,72 @@ export interface PrSummary {
   readonly counts?: ReviewCheckCounts;
   /** Where dyffle's own pages for this PR are: frame one of them (see {@link PrViewerPaths}). */
   readonly viewer?: PrViewerPaths;
+  /** In parent mode only: how this PR compares with the parent run (`base`/`baseSha` are then the parent's head). */
+  readonly parent?: ParentComparison;
+}
+
+// ---- review mode and the parent comparison ----------------------------------------------------
+
+/**
+ * @entity review-mode
+ * @holds Which baseline a run's review diffs against: `whole` (the run's base, today's view, the default) or `parent` (the parent run's matching heads). On the wire the `vs` query of the review routes (`vs=parent`), a path segment of the viewer folder, and a field of the buddy's start and message bodies; in the browser part of review-state and of the review route.
+ * @invariant `parent` is valid only for a run with a parent.
+ * @invariant The mode is a lens, not a subject: it never enters a subject key, a fix list, a comment store or the done state.
+ */
+export type ReviewMode = 'whole' | 'parent';
+
+/**
+ * The query parameter of the review routes that asks for parent mode (`vs=parent`).
+ * @entity review-mode
+ */
+export const REVIEW_MODE_PARAM = 'vs';
+
+/**
+ * A review mode as written in a query, a path segment or a body: `parent`, else the whole feature.
+ * @entity review-mode
+ */
+export function parseReviewMode(value: unknown): ReviewMode {
+  return value === 'parent' ? 'parent' : 'whole';
+}
+
+/** `?vs=parent` for parent mode, '' for the whole feature (written without `vs`). */
+function reviewModeQuery(mode: ReviewMode | undefined): string {
+  return mode === 'parent' ? `?${REVIEW_MODE_PARAM}=parent` : '';
+}
+
+/**
+ * @entity parent-comparison
+ * @holds The wire shape of a PR compared with the parent run: the parent run id, the relation (compared, new in this run, unchanged since the parent), the parent branch and head SHA it was diffed against (absent for new), whether it carries changes from earlier slices (none, some, only), and the base-mismatch warning (the child's and the parent's base SHA) when they differ; and per run review in parent mode the dropped parent slices (repo, slice id, title, the parent's PR index).
+ * @invariant Present only in parent mode, and only on a run with a parent.
+ * @invariant A dropped parent slice has no diff and no subject: it is never selectable, so no buddy or comments attach to it.
+ * @invariant `unchanged` means the diff against the parent's head is empty, not only that the SHAs are equal (a replayed slice can be identical with a new SHA).
+ * @dependsOn run, refs
+ */
+export interface ParentComparison {
+  readonly parentRunId: string;
+  /** `compared`: diffed against the parent's matching head; `new`: no parent slice of its id (today's base); `unchanged`: that diff is empty. */
+  readonly relation: 'compared' | 'new' | 'unchanged';
+  /** The parent's branch and head SHA it was diffed against; absent for `new`. */
+  readonly parentBranch?: string;
+  readonly parentSha?: string;
+  /** Whether its changed lines belong to nodes of earlier slices: none of them, some, or only those. */
+  readonly carried: 'none' | 'some' | 'only';
+  /** The repo's base differs between the child and the parent: the diff may include base changes. */
+  readonly baseMismatch?: { readonly childBaseSha: string; readonly parentBaseSha: string };
+}
+
+/**
+ * A parent slice no PR of the rerun matches: listed, never selectable.
+ * @entity parent-comparison
+ */
+export interface DroppedSlice {
+  readonly repo: string;
+  readonly sliceId: string;
+  readonly title?: string;
+  /** The parent's PR id of it (`<repo>:<n>`). */
+  readonly parentPr: string;
+  /** Its 1-based position in the parent's stack. */
+  readonly index: number;
 }
 
 /**
@@ -447,6 +516,12 @@ export interface RunReview {
   readonly runStatus: RunStatus;
   readonly partial: boolean;
   readonly prs: readonly PrSummary[];
+  /** The mode these PRs are diffed in; absent means the whole feature. */
+  readonly mode?: ReviewMode;
+  /** The run's parent, for a rerun (whatever the mode), so the mode toggle can be offered. */
+  readonly parentRunId?: string;
+  /** In parent mode: the parent's slices no PR of this run matches. */
+  readonly dropped?: readonly DroppedSlice[];
 }
 
 /** A diff line: `o` is its line number on the base side, `n` on the head side. */
@@ -582,6 +657,7 @@ export interface PrReview {
  * @invariant A PR subject's key, folder and stream topic key are exactly today's, so existing reviews load unchanged.
  * @invariant A step key never equals a PR key: a PR key starts with a repo name, which is kebab-case and never starts with `~`.
  * @invariant Only review-subject parses or formats subject keys (r29).
+ * @invariant A PR's subject key is the same in both review modes: its conversation, fix list, comments and done state are shared (r3).
  * @dependsOn step-path
  */
 export type SubjectRef =
@@ -1076,11 +1152,15 @@ export interface BuddyMessageBody {
   readonly context?: BuddyContext;
   /** The user said it: the entry is marked as spoken. */
   readonly voice?: boolean;
+  /** The review mode the user is in (a PR's diff and digest follow it); absent: the whole feature. */
+  readonly vs?: ReviewMode;
 }
 
 /** `POST …/buddy/start`: greets with a summary of the PR, once. */
 export interface BuddyStartBody {
   readonly context?: BuddyContext;
+  /** The review mode the user is in; absent: the whole feature. */
+  readonly vs?: ReviewMode;
 }
 
 /** `POST …/buddy/proposals/:id`: the user's answer to a fix card. */

@@ -93,7 +93,7 @@ const at = (pr: string, name = ''): string => `http://127.0.0.1:${port}${viewer.
 
 describe('the review viewer', () => {
   it('names the pages of a PR under its token', () => {
-    expect(viewer.paths(runId, 'a:2')).toEqual({ diff: `/review-viewer/t0ken/${runId}/a%3A2/diff`, classic: `/review-viewer/t0ken/${runId}/a%3A2/` });
+    expect(viewer.paths(runId, 'a:2')).toEqual({ diff: `/review-viewer/t0ken/${runId}/whole/a%3A2/diff`, classic: `/review-viewer/t0ken/${runId}/whole/a%3A2/` });
   });
 
   it('serves dyffle\'s pages in a sandbox that may only reach the PR\'s folder', async () => {
@@ -104,7 +104,7 @@ describe('the review viewer', () => {
     expect(html).not.toContain('fonts.googleapis');
     const csp = diff.headers.get('content-security-policy') ?? '';
     expect(csp).toContain('sandbox allow-scripts allow-forms');
-    expect(csp).toContain(`connect-src http://127.0.0.1:${port}/review-viewer/t0ken/${runId}/a%3A2/;`);
+    expect(csp).toContain(`connect-src http://127.0.0.1:${port}/review-viewer/t0ken/${runId}/whole/a%3A2/;`);
     expect(csp).toContain(`frame-ancestors http://127.0.0.1:${port}`);
     expect(diff.headers.get('access-control-allow-origin')).toBe('null');
     const classic = await (await fetch(at('a:2'))).text();
@@ -174,9 +174,9 @@ describe('the review viewer', () => {
   });
 
   it('answers 404 without the token, for a foreign Host and for an unknown PR', async () => {
-    expect((await fetch(`http://127.0.0.1:${port}/review-viewer/nope/${runId}/a%3A2/diff`)).status).toBe(404);
+    expect((await fetch(`http://127.0.0.1:${port}/review-viewer/nope/${runId}/whole/a%3A2/diff`)).status).toBe(404);
     expect((await fetch(at('b', 'diff'))).status).toBe(404);
-    expect((await fetch(`http://127.0.0.1:${port}/review-viewer/t0ken/no-run/a/diff`)).status).toBe(404);
+    expect((await fetch(`http://127.0.0.1:${port}/review-viewer/t0ken/no-run/whole/a/diff`)).status).toBe(404);
     const status = await new Promise<number>((resolve, reject) => {
       const request = httpRequest({ host: '127.0.0.1', port, path: viewer.paths(runId, 'a:2').diff, headers: { host: 'evil.example' } }, response => {
         response.resume();

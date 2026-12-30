@@ -582,10 +582,10 @@ describe('the UI server', () => {
     expect(list.body.prs[0]).toMatchObject({ repo: 'a', base: 'main', commits: 0, files: 0, steps: [], checks: { status: 'unsupported' } });
     // dyffle's pages for it, outside /api: the sandboxed page's `Origin: null` passes, a foreign Host does not.
     const viewer = list.body.prs[0]?.viewer;
-    expect(viewer?.diff).toMatch(new RegExp(`^/review-viewer/[0-9a-f]{48}/${runId}/a/diff$`));
+    expect(viewer?.diff).toMatch(new RegExp(`^/review-viewer/[0-9a-f]{48}/${runId}/whole/a/diff$`));
     expect(await raw(viewer?.diff ?? '', { host: `127.0.0.1:${server.port}`, origin: 'null' })).toBe(200);
     expect(await raw(viewer?.diff ?? '', { host: `evil.example:${server.port}` })).toBe(404);
-    expect(await raw(`/review-viewer/${'0'.repeat(48)}/${runId}/a/diff`, { host: `127.0.0.1:${server.port}` })).toBe(404);
+    expect(await raw(`/review-viewer/${'0'.repeat(48)}/${runId}/whole/a/diff`, { host: `127.0.0.1:${server.port}` })).toBe(404);
     const pr = await call<PrReview>('GET', routes.prReview(runId, 'a'));
     expect(pr.status).toBe(200);
     expect(pr.body.summary.viewer).toEqual(viewer);
@@ -593,6 +593,14 @@ describe('the UI server', () => {
     expect((await call<ApiError>('GET', routes.prReview(runId, 'nope'))).status).toBe(404);
     expect((await call<ApiError>('GET', routes.review('no-such-run'))).status).toBe(404);
     expect((await call<ApiError>('POST', routes.review(runId))).status).toBe(405);
+    // Parent mode on a run without a parent: 400 `no-parent`, for the list and for one PR (r7).
+    const noParent = await call<ApiError>('GET', routes.review(runId, 'parent'));
+    expect(noParent).toMatchObject({ status: 400, body: { code: 'no-parent' } });
+    expect(routes.review(runId, 'parent')).toMatch(/\/review\?vs=parent$/);
+    expect((await call<ApiError>('GET', routes.prReview(runId, 'a', 'parent'))).body).toMatchObject({ code: 'no-parent' });
+    expect(list.body.parentRunId).toBeUndefined();
+    // The viewer's mode is a path segment; an unknown one is no viewer page.
+    expect(await raw((viewer?.diff ?? '').replace('/whole/', '/sideways/'), { host: `127.0.0.1:${server.port}` })).toBe(404);
   });
 
   it('runs the Review Buddy of a PR: greeting and replies on the stream, fix cards, fix edits, stored under .limnos/reviews', async () => {

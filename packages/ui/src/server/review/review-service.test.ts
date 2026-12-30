@@ -366,3 +366,118 @@ describe('a repo dyffle does not support', () => {
     expect(list?.prs[0]).toMatchObject({ commits: 0, files: 0, steps: [] });
   });
 });
+
+describe('a rerun reviewed against its parent', () => {
+  const STACK3 = `name: stack-three
+inputs:
+  a: { type: git, base: main }
+steps:
+  - id: slice
+    kind: agent
+    prompt: Slice the work.
+    git: { commit: none }
+    outputs:
+      - { name: slices, file: slices.json, type: slices }
+  - id: build
+    foreach:
+      slices: { step: slice, output: slices }
+    steps:
+      - id: implement
+        kind: command
+        run: implement {{slice.id}}
+`;
+  const SLICES = JSON.stringify({ slices: [{ id: 'model', title: 'Data model', description: 'd' }, { id: 'api', title: 'API', description: 'd' }, { id: 'ui', title: 'UI', description: 'd' }] });
+  let scripts: Record<string, RepoEdits>;
+
+  beforeEach(async () => {
+    await seedRepo(project, { 'app.txt': 'one\n' });
+    scripts = {
+      'implement model': { a: { 'model.txt': 'm\n' } },
+      'implement api': { a: { 'api.txt': 'a\n' } },
+      'implement ui': { a: { 'ui.txt': 'u\n' } },
+    };
+    // The executor reads `scripts` at each step, so a test changes what a patched node does.
+    await setUp(new ScriptedExecutor(scripts, [], { 'Slice the work.': { 'slices.json': SLICES } }));
+    await writeFile(join(project.root, 'pipelines/stack-three.yaml'), STACK3);
+  });
+
+  async function parentRun(): Promise<string> {
+    const started = await engine.startRun({ pipeline: 'pipelines/stack-three.yaml', repos: { a: 'a' } });
+    if (!started.ok) {
+      throw new Error(JSON.stringify(started.errors));
+    }
+    const run = await started.handle.done;
+    expect(run.status).toBe('succeeded');
+    return run.id;
+  }
+
+  async function patch(parent: string, index: number): Promise<string> {
+    const started = await engine.rerun({ parent, from: { step: 'build', slice: { index } }, mode: 'patch', extraContext: { texts: [{ text: 'change it' }] } });
+    if (!started.ok) {
+      throw new Error(JSON.stringify(started.errors));
+    }
+    const run = await started.handle.done;
+    expect(run.status).toBe('succeeded');
+    return run.id;
+  }
+
+  it('patching slice 1 shows its change in PR 1, and PRs 2 and 3 carry it from the earlier slice', async () => {
+    const parent = await parentRun();
+    scripts['implement model'] = { a: { 'model.txt': 'm2\n' } };
+    const child = await patch(parent, 1);
+
+    const list = await reviews.list(child, 'parent');
+    expect(list).toMatchObject({ mode: 'parent', parentRunId: parent, dropped: [] });
+    expect(list?.prs.map(pr => [pr.id, pr.files, pr.parent?.relation, pr.parent?.carried, pr.base])).toEqual([
+      ['a:1', 1, 'compared', 'none', `limnos/${parent}/01-model`],
+      ['a:2', 1, 'compared', 'only', `limnos/${parent}/02-api`],
+      ['a:3', 1, 'compared', 'only', `limnos/${parent}/03-ui`],
+    ]);
+    expect(list?.prs[0]?.parent).toMatchObject({ parentRunId: parent, parentBranch: `limnos/${parent}/01-model` });
+    expect(list?.prs[0]?.parent?.baseMismatch).toBeUndefined();
+    // The carried lines point at the earlier slice's node, on the head.
+    const third = await reviews.review(child, 'a:3', 'parent');
+    expect(third?.files.map(file => [file.path, file.steps])).toEqual([['model.txt', ['build/01-model/implement']]]);
+    // The whole feature is today's view, without a comparison.
+    const whole = await reviews.list(child);
+    expect(whole?.mode).toBeUndefined();
+    expect(whole?.parentRunId).toBe(parent);
+    expect(whole?.prs.map(pr => [pr.id, pr.files, pr.parent])).toEqual([['a:1', 1, undefined], ['a:2', 1, undefined], ['a:3', 1, undefined]]);
+  });
+
+  it('patching the last slice shows no changes since the parent on PRs 1 and 2', async () => {
+    const parent = await parentRun();
+    scripts['implement ui'] = { a: { 'ui.txt': 'u2\n' } };
+    const child = await patch(parent, 3);
+    const list = await reviews.list(child, 'parent');
+    expect(list?.prs.map(pr => [pr.id, pr.files, pr.parent?.relation])).toEqual([
+      ['a:1', 0, 'unchanged'],
+      ['a:2', 0, 'unchanged'],
+      ['a:3', 1, 'compared'],
+    ]);
+  });
+
+  it('keeps separate review and viewer-index cache entries per mode, under the same PR key', async () => {
+    const parent = await parentRun();
+    scripts['implement model'] = { a: { 'model.txt': 'm2\n' } };
+    const child = await patch(parent, 1);
+    const whole = await reviews.review(child, 'a:2');
+    const compared = await reviews.review(child, 'a:2', 'parent');
+    expect(compared).not.toBe(whole);
+    expect(whole?.files.map(file => file.path)).toEqual(['api.txt']);
+    expect(compared?.files.map(file => file.path)).toEqual(['model.txt']);
+    expect(await reviews.review(child, 'a:2', 'parent')).toBe(compared);
+    const wholeIndex = await reviews.viewerIndex(child, 'a:2');
+    const parentIndex = await reviews.viewerIndex(child, 'a:2', 'parent');
+    expect(wholeIndex?.version).not.toBe(parentIndex?.version);
+    expect(wholeIndex?.json).not.toBe(parentIndex?.json);
+    expect((await reviews.pr(child, 'a:2', 'parent'))?.key).toBe((await reviews.pr(child, 'a:2'))?.key);
+  });
+
+  it('answers no parent mode for a run without a parent', async () => {
+    const parent = await parentRun();
+    expect(await reviews.list(parent, 'parent')).toBeUndefined();
+    expect(await reviews.review(parent, 'a:1', 'parent')).toBeUndefined();
+    expect((await reviews.list(parent))?.parentRunId).toBeUndefined();
+  });
+});

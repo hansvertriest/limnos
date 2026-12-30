@@ -1,8 +1,8 @@
 /**
  * @mechanic review-viewer
  * @responsibility Serve dyffle's own pages for one PR (the diff view and the classic map) in a sandboxed frame, with what they read of a live dyffle server: the PR's index, its files' text, its review and a stream of changes.
- * @hides The `/review-viewer/<token>/<run-id>/<pr-id>/` folder (outside `/api`, because the sandboxed page has no origin and the API's guard refuses that): the secret token in the path and the Host check against DNS rebinding, the page's sandbox CSP whose `connect-src` is that folder only, reading the pages from the installed dyffle without their web fonts, dyffle's live-server endpoints (`indexes.json`, `index.json`, `views.json`, `source.json`, `review.json`, `events`) for a PR as one dyffle under the key `live` (its comments stored under the PR's stable key), CORS for the page's opaque origin, gzip for the index, and following the PR (a new head or the checks becoming ready) by polling, so an open page reloads itself.
- * @interface handle(request, response, url) → whether it was a viewer route; paths(run, pr) → the diff view's and the classic map's paths, for the browser to frame; closeAll().
+ * @hides The `/review-viewer/<token>/<run-id>/<mode>/<pr-id>/` folder (outside `/api`, because the sandboxed page has no origin and the API's guard refuses that; the mode is a path segment, `whole` or `parent`, because dyffle's page fetches its data by relative URLs and a query would be lost): the secret token in the path and the Host check against DNS rebinding, the page's sandbox CSP whose `connect-src` is that folder only, reading the pages from the installed dyffle without their web fonts, dyffle's live-server endpoints (`indexes.json`, `index.json`, `views.json`, `source.json`, `review.json`, `events`) for a PR in that mode as one dyffle under the key `live` (its comments stored under the PR's stable key, the same in both modes), CORS for the page's opaque origin, gzip for the index, and following the PR in its mode (a new head or the checks becoming ready) by polling, so an open page reloads itself.
+ * @interface handle(request, response, url) → whether it was a viewer route; paths(run, pr, mode) → the diff view's and the classic map's paths in that mode, for the browser to frame; closeAll().
  * @dependsOn pr-review, review-comments
  * @rejected dyffle's LiveSession (`dyffle watch`) per PR: it watches a working tree and rebuilds on every save; a PR is two fixed commits, which the review service already indexes and caches. A page of limnos's own that re-implements the diff view: dyffle's page is the review UI, and gets dyffle's updates for free.
  */
@@ -12,6 +12,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { gzipSync } from 'node:zlib';
+import type { ReviewMode } from '../../contract/ui-api-contract.js';
 import type { ReviewService, ViewerIndex } from '../review/review-service.js';
 import { PR_REVIEW_KEY } from './review-comments.js';
 import type { ReviewComments } from './review-comments.js';
@@ -95,8 +96,8 @@ export class ReviewViewer {
   }
 
   /** The paths the browser frames for a PR: the diff view (the default) and the classic map. */
-  public paths(runId: string, pr: string): { readonly diff: string; readonly classic: string } {
-    const folder = `${VIEWER_PREFIX}/${this.token}/${encodeURIComponent(runId)}/${encodeURIComponent(pr)}/`;
+  public paths(runId: string, pr: string, mode: ReviewMode = 'whole'): { readonly diff: string; readonly classic: string } {
+    const folder = `${VIEWER_PREFIX}/${this.token}/${encodeURIComponent(runId)}/${mode}/${encodeURIComponent(pr)}/`;
     return { diff: `${folder}diff`, classic: folder };
   }
 
@@ -110,8 +111,8 @@ export class ReviewViewer {
     if (url.pathname !== VIEWER_PREFIX && !url.pathname.startsWith(`${VIEWER_PREFIX}/`)) {
       return false;
     }
-    const [token = '', rawRun, rawPr, ...rest] = url.pathname.slice(VIEWER_PREFIX.length + 1).split('/');
-    if (!this.validToken(token) || !this.knowsHost(request.headers.host) || rawRun === undefined || rawPr === undefined) {
+    const [token = '', rawRun, rawMode, rawPr, ...rest] = url.pathname.slice(VIEWER_PREFIX.length + 1).split('/');
+    if (!this.validToken(token) || !this.knowsHost(request.headers.host) || rawRun === undefined || rawPr === undefined || (rawMode !== 'whole' && rawMode !== 'parent')) {
       send(response, 404, 'text/plain; charset=utf-8', 'Not found');
       return true;
     }
@@ -138,20 +139,20 @@ export class ReviewViewer {
       response.end();
       return true;
     }
-    await this.route(request, response, url, runId, pr, name);
+    await this.route(request, response, url, runId, rawMode, pr, name);
     return true;
   }
 
-  private async route(request: IncomingMessage, response: ServerResponse, url: URL, runId: string, pr: string, name: string): Promise<void> {
+  private async route(request: IncomingMessage, response: ServerResponse, url: URL, runId: string, mode: ReviewMode, pr: string, name: string): Promise<void> {
     const method = request.method ?? 'GET';
-    // The comments are kept under the PR's stable key, so they stay with it when its id changes.
-    const key = (await this.reviews.pr(runId, pr))?.key;
+    // The comments are kept under the PR's stable key, so they stay with it when its id changes, in both modes.
+    const key = (await this.reviews.pr(runId, pr, mode))?.key;
     if (key === undefined) {
       send(response, 404, 'text/plain; charset=utf-8', `No PR ${pr} in run ${runId}`);
       return;
     }
     if (method === 'PUT' && name === 'review.json') {
-      await this.saveReview(request, response, url, runId, pr, key);
+      await this.saveReview(request, response, url, runId, mode, pr, key);
       return;
     }
     if (method !== 'GET') {
@@ -159,10 +160,10 @@ export class ReviewViewer {
       return;
     }
     if (name === 'events') {
-      await this.events(request, response, runId, pr, key);
+      await this.events(request, response, runId, mode, pr, key);
       return;
     }
-    const index = await this.reviews.viewerIndex(runId, pr);
+    const index = await this.reviews.viewerIndex(runId, pr, mode);
     if (index === undefined) {
       send(response, 404, 'text/plain; charset=utf-8', `No PR ${pr} in run ${runId}`);
       return;
@@ -187,7 +188,7 @@ export class ReviewViewer {
         return;
       case 'source.json': {
         const path = url.searchParams.get('path') ?? '';
-        const text = url.searchParams.get('key') === PR_REVIEW_KEY && path !== '' ? await this.reviews.source(runId, pr, path) : undefined;
+        const text = url.searchParams.get('key') === PR_REVIEW_KEY && path !== '' ? await this.reviews.source(runId, pr, path, mode) : undefined;
         if (text === undefined) {
           send(response, 404, 'text/plain; charset=utf-8', 'Not in this PR');
           return;
@@ -214,13 +215,13 @@ export class ReviewViewer {
     send(response, 200, 'text/html; charset=utf-8', this.html(which));
   }
 
-  private async saveReview(request: IncomingMessage, response: ServerResponse, url: URL, runId: string, pr: string, key: string): Promise<void> {
+  private async saveReview(request: IncomingMessage, response: ServerResponse, url: URL, runId: string, mode: ReviewMode, pr: string, key: string): Promise<void> {
     if (url.searchParams.get('key') !== PR_REVIEW_KEY) {
       send(response, 404, 'text/plain; charset=utf-8', 'Not found');
       return;
     }
     const body = await readText(request, MAX_REVIEW_BYTES);
-    const index = body === undefined ? undefined : await this.reviews.viewerIndex(runId, pr);
+    const index = body === undefined ? undefined : await this.reviews.viewerIndex(runId, pr, mode);
     if (body === undefined || index === undefined) {
       send(response, body === undefined ? 413 : 404, 'text/plain; charset=utf-8', body === undefined ? 'Too large' : 'Not found');
       return;
@@ -239,7 +240,7 @@ export class ReviewViewer {
    * dyffle's live stream for one PR, for a page opened outside limnos's frame (the framed page
    * gets the same through the parent's one stream, see {@link follow}).
    */
-  private async events(request: IncomingMessage, response: ServerResponse, runId: string, pr: string, key: string): Promise<void> {
+  private async events(request: IncomingMessage, response: ServerResponse, runId: string, mode: ReviewMode, pr: string, key: string): Promise<void> {
     const cleanups: (() => void)[] = [];
     const sink: ViewerSink = {
       send: (event, data) => {
@@ -249,7 +250,7 @@ export class ReviewViewer {
         cleanups.push(cleanup);
       },
     };
-    const followed = await this.followKey(runId, pr, key, sink, () => {
+    const followed = await this.followKey(runId, mode, pr, key, sink, () => {
       response.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', connection: 'keep-alive' });
       response.write(': limnos\n\n');
     });
@@ -275,13 +276,13 @@ export class ReviewViewer {
    * page should reload (a new head, the checks ready), `review` when a page saved; until the sink
    * closes. False when the run has no such PR.
    */
-  public async follow(runId: string, pr: string, sink: ViewerSink): Promise<boolean> {
-    const key = (await this.reviews.pr(runId, pr))?.key;
-    return key !== undefined && this.followKey(runId, pr, key, sink, () => undefined);
+  public async follow(runId: string, pr: string, sink: ViewerSink, mode: ReviewMode = 'whole'): Promise<boolean> {
+    const key = (await this.reviews.pr(runId, pr, mode))?.key;
+    return key !== undefined && this.followKey(runId, mode, pr, key, sink, () => undefined);
   }
 
-  private async followKey(runId: string, pr: string, key: string, sink: ViewerSink, opened: () => void): Promise<boolean> {
-    const first = await this.reviews.viewerIndex(runId, pr);
+  private async followKey(runId: string, mode: ReviewMode, pr: string, key: string, sink: ViewerSink, opened: () => void): Promise<boolean> {
+    const first = await this.reviews.viewerIndex(runId, pr, mode);
     if (first === undefined) {
       return false;
     }
@@ -295,7 +296,7 @@ export class ReviewViewer {
         return;
       }
       polling = true;
-      void this.reviews.viewerIndex(runId, pr).then(now => {
+      void this.reviews.viewerIndex(runId, pr, mode).then(now => {
         if (now === undefined) {
           return;
         }
