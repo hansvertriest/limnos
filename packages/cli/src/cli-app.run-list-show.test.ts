@@ -4,6 +4,7 @@ import { copyFile, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createEngine } from '@limnos/engine';
+import type { Engine, RunRequest } from '@limnos/engine';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { CliApp } from './cli-app.js';
@@ -167,6 +168,59 @@ describe('limnos run, list and show', () => {
     expect((await cli('show', 'x', '--transcript')).code).toBe(EXIT_USAGE);
     expect((await cli('list', '--limit', '0')).code).toBe(EXIT_USAGE);
     expect((await cli('list')).out).toContain('command-demo');
+  });
+});
+
+describe('limnos run --base', () => {
+  /** The CLI on a real engine, recording each run request it is handed. */
+  async function spiedCli(requests: RunRequest[], ...argv: string[]): Promise<{ code: number; out: string }> {
+    let out = '';
+    const app = new CliApp([new RunCommand(), new RerunCommand()], {
+      cwd: root,
+      out: t => (out += `${t}\n`),
+      err: t => (out += `${t}\n`),
+      createEngine: config => {
+        const engine = createEngine(config);
+        return Object.assign(Object.create(engine) as Engine, {
+          startRun: (request: RunRequest) => {
+            requests.push(request);
+            return engine.startRun(request);
+          },
+        });
+      },
+    });
+    return { code: await app.main(argv), out };
+  }
+
+  it('passes each --base to the engine as written and starts each repo from it', async () => {
+    git(join(root, 'a'), 'checkout', '--quiet', '-b', 'feature-x');
+    git(join(root, 'a'), 'commit', '--quiet', '--allow-empty', '-m', 'feature');
+    git(join(root, 'a'), 'checkout', '--quiet', 'main');
+    const requests: RunRequest[] = [];
+    const run = await spiedCli(requests, 'run', 'pipelines/command-demo.yaml', '--repo', 'a=a', '--repo', 'b=b', '--base', 'a=feature-x', '--base', 'b=main', '--quiet');
+    expect(run.code).toBe(EXIT_OK);
+    expect(requests[0]?.bases).toEqual({ a: 'feature-x', b: 'main' });
+    const id = /run (\S+) succeeded/.exec(run.out)?.[1] ?? '';
+    const record = JSON.parse(await readFile(join(root, 'runs', id, 'run.json'), 'utf8')) as { repos: Record<string, { base: string; baseSha: string }> };
+    expect(record.repos['a']).toMatchObject({ base: 'feature-x', baseSha: git(join(root, 'a'), 'rev-parse', 'feature-x') });
+  });
+
+  it('splits at the first `=`, refuses a repo named twice, and has no --base on rerun', async () => {
+    const requests: RunRequest[] = [];
+    const odd = await spiedCli(requests, 'run', 'pipelines/command-demo.yaml', '--repo', 'a=a', '--repo', 'b=b', '--base', 'a=x=y');
+    expect(requests[0]?.bases).toEqual({ a: 'x=y' });
+    expect(odd.code).toBe(EXIT_FAILED);
+    expect(odd.out).toContain('bases.a  unknown-ref');
+    expect(odd.out).toContain('x=y');
+
+    const twice = await spiedCli(requests, 'run', 'pipelines/command-demo.yaml', '--repo', 'a=a', '--repo', 'b=b', '--base', 'a=main', '--base', 'a=dev');
+    expect(twice.code).toBe(EXIT_USAGE);
+    expect(twice.out).toContain('--base names `a` twice');
+    expect(requests).toHaveLength(1);
+
+    const rerun = await spiedCli(requests, 'rerun', 'some-run', '--from', 'write-a', '--base', 'a=main');
+    expect(rerun.code).toBe(EXIT_USAGE);
+    expect(rerun.out).toContain('--base');
   });
 });
 

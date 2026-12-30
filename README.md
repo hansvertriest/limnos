@@ -21,6 +21,11 @@ npx limnos run pipelines/feature-from-scope.yaml \
   --input scope=path/to/scoping-doc.md \
   --repo frontend=../web --repo backend=../api
 
+# start a repo from another base than the pipeline's: any ref git resolves
+npx limnos run pipelines/feature-from-scope.yaml \
+  --input scope=path/to/scoping-doc.md \
+  --repo frontend=../web --base frontend=origin/feature-x
+
 npx limnos list                                   # runs, newest first
 npx limnos show <run-id>                          # a run and its steps
 npx limnos show <run-id> --step build:02/implement --transcript
@@ -74,7 +79,7 @@ Commands (`npx limnos --help`):
 
 ```
 validate <pipeline> [--json]
-run <pipeline> [--input k=v]... [--repo name=path]... [--to <step>] [--pause-after <step>[:<slice>]] [--quiet|--verbose]
+run <pipeline> [--input k=v]... [--repo name=path]... [--base repo=ref]... [--to <step>] [--pause-after <step>[:<slice>]] [--quiet|--verbose]
 rerun <run-id> --from <step>[:<slice>] [--snapshot | --pipeline <path> | --pipeline-dir <dir>] [--input k=v]... [--context-text <text>]... [--context-file <path>]... [--to <step>] [--pause-after <step>[:<slice>]] [--patch] [--dry-run [--json]] [--quiet|--verbose]
 pause <run-id> [--cancel]
 resume <run-id> [--quiet|--verbose]

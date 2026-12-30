@@ -58,7 +58,7 @@ export interface Command {
 }
 
 /** Parses repeated `name=value` options (`--input`, `--repo`) into a record, or returns the bad one. */
-export function parsePairs(values: unknown, option: string): { ok: true; pairs: Record<string, string> } | { ok: false; error: string } {
+export function parsePairs(values: unknown, option: string, { unique = false }: { readonly unique?: boolean } = {}): { ok: true; pairs: Record<string, string> } | { ok: false; error: string } {
   const pairs: Record<string, string> = {};
   const list = Array.isArray(values) ? values : values === undefined ? [] : [values];
   for (const value of list) {
@@ -67,7 +67,11 @@ export function parsePairs(values: unknown, option: string): { ok: true; pairs: 
     if (at < 1) {
       return { ok: false, error: `--${option} takes name=value, got \`${text}\`` };
     }
-    pairs[text.slice(0, at)] = text.slice(at + 1);
+    const name = text.slice(0, at);
+    if (unique && Object.hasOwn(pairs, name)) {
+      return { ok: false, error: `--${option} names \`${name}\` twice` };
+    }
+    pairs[name] = text.slice(at + 1);
   }
   return { ok: true, pairs };
 }
