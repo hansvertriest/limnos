@@ -137,6 +137,30 @@ describe('rerun from a point', () => {
     expect((await engine.listRuns()).find(summary => summary.id === run.id)).toMatchObject({ parent: parent.id });
   });
 
+  it('keeps the parent\'s chosen base and its SHA, even after that branch moved or is gone', async () => {
+    git(a, 'checkout', '--quiet', '-b', 'feature-x');
+    git(a, 'commit', '--quiet', '--allow-empty', '-m', 'feature');
+    git(a, 'checkout', '--quiet', 'main');
+    const started = git(a, 'rev-parse', 'feature-x');
+    const { run: parent } = await finish(await engine.startRun({ pipeline: 'pipelines/stack-demo.yaml', repos: { a, b }, bases: { a: 'feature-x' } }));
+    expect(parent.status).toBe('succeeded');
+    expect(parent.repos['a']).toMatchObject({ base: 'feature-x', baseSha: started });
+    expect(git(a, 'merge-base', started, `limnos/${parent.id}/run`)).toBe(started);
+
+    git(a, 'branch', '-f', 'feature-x', 'main');
+    const moved = await rerun(parent.id, { step: 'build', slice: { index: 2 } });
+    expect(moved.run.repos['a']).toMatchObject({ base: 'feature-x', baseSha: started });
+    expect(moved.run.repos['b']).toMatchObject({ base: 'main', baseSha: parent.repos['b']?.baseSha });
+
+    // Neither the chosen base nor the pipeline's own base is looked up again.
+    git(a, 'branch', '-D', 'feature-x');
+    git(a, 'branch', '-m', 'main', 'trunk');
+    const gone = await rerun(parent.id, { step: 'report' });
+    expect(gone.run).toMatchObject({ status: 'succeeded' });
+    expect(gone.run.repos['a']).toMatchObject({ base: 'feature-x', baseSha: started });
+    expect(sha(a, gone.run.id, 'run')).toBe(sha(a, parent.id, 'run'));
+  });
+
   it('--from the first step after the stack reuses the whole stack and runs on the top of each stack', async () => {
     const parent = await parentRun();
     const { run } = await rerun(parent.id, { step: 'report' });

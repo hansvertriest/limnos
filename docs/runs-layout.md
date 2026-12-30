@@ -216,8 +216,8 @@ A repo binding (`repos.<name>`):
 |---|---|
 | `name` | The repo name (the pipeline's `type: git` input) |
 | `path` | Absolute path of the source repo |
-| `base` | The base branch |
-| `baseSha` | The commit the run started from |
+| `base` | The ref the run started from, as given: the run's base override for this repo (`limnos run --base`, the New run form), else the pipeline's `base`. Any ref git resolves (a branch, `origin/x`, a tag, a SHA), recorded as typed and never resolved again |
+| `baseSha` | The commit the run started from: what `base` resolved to when the run was created. Reruns, PRs and dyffle work from this SHA; a rerun keeps its parent's `base` and `baseSha` |
 | `worktree` | Absolute path of `workspace/<name>/` |
 | `branch` | The run branch, `limnos/<run-id>/run` |
 

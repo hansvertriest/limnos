@@ -27,6 +27,30 @@ describe('GitCli', () => {
     expect(await client.resolveCommit('nope')).toBeUndefined();
   });
 
+  it('lists local and remote-tracking branches, newest commit first, without symbolic refs', async () => {
+    const remote = await root.repo('remote');
+    git(remote, 'checkout', '--quiet', '-b', 'feature-x');
+    git(remote, 'commit', '--quiet', '--allow-empty', '-m', 'feature');
+    git(repo, 'remote', 'add', 'origin', remote);
+    git(repo, 'fetch', '--quiet', 'origin');
+    git(repo, 'remote', 'set-head', 'origin', 'main');
+    git(repo, 'branch', 'older', 'main');
+    git(repo, 'checkout', '--quiet', '-b', 'newer');
+    process.env['GIT_COMMITTER_DATE'] = '2031-01-01T00:00:00';
+    try {
+      git(repo, 'commit', '--quiet', '--allow-empty', '-m', 'newer');
+    } finally {
+      delete process.env['GIT_COMMITTER_DATE'];
+    }
+    git(repo, 'checkout', '--quiet', 'main');
+    const branches = await new GitCli(repo).listBranches();
+    expect(branches.local[0]).toBe('newer');
+    expect([...branches.local].sort()).toEqual(['main', 'newer', 'older']);
+    expect(branches.remote).toEqual(expect.arrayContaining(['origin/main', 'origin/feature-x']));
+    expect(branches.remote).not.toContain('origin/HEAD');
+    expect(branches.remote).toHaveLength(2);
+  });
+
   it('gives a repo and its linked worktree the same common dir', async () => {
     const worktree = join(root.dir, 'linked');
     git(repo, 'worktree', 'add', '-b', 'linked', worktree);

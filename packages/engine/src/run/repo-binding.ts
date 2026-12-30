@@ -1,6 +1,6 @@
 /**
  * @entity repo-binding
- * @holds One repo of a run: name, the source repo's path, base branch, base commit SHA, its worktree path in the run workspace, its run branch (`limnos/<run-id>/run`).
+ * @holds One repo of a run: name, the source repo's path, base (the ref the run started from as given: the run's override, else the pipeline's `base`), base commit SHA, its worktree path in the run workspace, its run branch (`limnos/<run-id>/run`).
  * @invariant Fixed when the run starts; a rerun copies its parent's bindings (same names, same paths).
  * @invariant The source checkout is never modified; all work happens in the worktree.
  */
@@ -8,7 +8,7 @@ export interface RepoBinding {
   readonly name: string;
   /** Absolute path of the source repo. */
   readonly path: string;
-  /** The branch the run starts from. */
+  /** The ref the run started from, as given (the run's override, else the pipeline's `base`); never resolved again: `baseSha` is the commit. */
   readonly base: string;
   readonly baseSha: string;
   /** Absolute path of the repo's worktree in the run workspace. */

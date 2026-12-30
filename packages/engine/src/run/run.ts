@@ -4,6 +4,7 @@
  * @invariant formatVersion is written on every run; readers refuse a format they don't know.
  * @invariant A parent run is never changed by its reruns.
  * @invariant Status is written after every state change, so a crashed run is still readable.
+ * @invariant No layout change for base overrides: run.json already records each repo binding's base and base SHA; formatVersion stays 4.
  * @dependsOn repo-binding, step-path, step-run, extra-context, pause-request
  */
 import type { ExtraContextEntry } from './extra-context.js';

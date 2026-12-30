@@ -27,7 +27,7 @@ it: an absolute path or one with a `..` segment fails validation (`file-outside-
 |---|---|---|
 | `file` | `description`, `required` (default false), `default` | A path relative to the project root; the file must exist and is copied into the run |
 | `text` | `description`, `required`, `default` | A string |
-| `git` | `description`, `base` (required), `default`, `context` | A repo. The input's name is the repo name everywhere (context, templates, `cwd`, refs, events, CLI); `base` is the branch the run starts from; `default` is the repo path when the run gives none; `context` is the repo's context: an ordered list of files in the project (not the repo) with its conventions for agents (below). Each is a literal path relative to the project root: no globs, no `..`, no file twice. Only a git input takes `context` |
+| `git` | `description`, `base` (required), `default`, `context` | A repo. The input's name is the repo name everywhere (context, templates, `cwd`, refs, events, CLI); `base` is the branch the run starts from by default: a new run can override it per repo (`limnos run --base <repo>=<ref>`, or the base field of the UI's New run form) with any ref git resolves, and a rerun keeps its parent's base; `default` is the repo path when the run gives none; `context` is the repo's context: an ordered list of files in the project (not the repo) with its conventions for agents (below). Each is a literal path relative to the project root: no globs, no `..`, no file twice. Only a git input takes `context` |
 
 Values come from `--input name=value` and `--repo name=path`.
 

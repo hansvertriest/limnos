@@ -2,7 +2,7 @@
  * @mechanic git-client
  * @responsibility Run git operations on one repository.
  * @hides An Adapter over the git CLI (child_process). Hides commands, output parsing and git errors.
- * @interface topLevel, commonDir, resolveCommit, addWorktree (on a new branch, or detached), createBranch, checkout, changedFiles, commitAll(message) → sha, branchSha, headSha, currentBranch, isAncestor, removeWorktree, pruneWorktrees, deleteBranch, commitsBetween, cherryPick(sha) → new sha or the conflicted paths, abortCherryPick, applyRange (three-way, uncommitted) → the conflicted paths, worktreeStates, unresolvedPaths(candidates, states left by the conflict), stage, resetHard, fastForward.
+ * @interface topLevel, commonDir, resolveCommit, addWorktree (on a new branch, or detached), createBranch, checkout, changedFiles, commitAll(message) → sha, branchSha, headSha, currentBranch, isAncestor, removeWorktree, pruneWorktrees, deleteBranch, commitsBetween, cherryPick(sha) → new sha or the conflicted paths, abortCherryPick, applyRange (three-way, uncommitted) → the conflicted paths, worktreeStates, unresolvedPaths(candidates, states left by the conflict), stage, resetHard, fastForward, listBranches() → local branch names and remote-tracking branch names (as `origin/feature-x`, symbolic refs such as `origin/HEAD` left out), each list newest commit first.
  * @rejected A JS git library: weaker worktree support than the real CLI. Also rejected: shelling out to git wherever needed, which leaves git output parsing in five places.
  */
 import { execFile } from 'node:child_process';
@@ -72,6 +72,17 @@ export interface GitClient {
   resetHard(sha: string): Promise<void>;
   /** Moves HEAD (and its branch) forward to `sha`; fails unless it is a fast-forward. */
   fastForward(sha: string): Promise<void>;
+  /**
+   * The local branch names and the remote-tracking branch names (`origin/feature-x`), each list
+   * newest commit first; symbolic refs such as `origin/HEAD` are left out.
+   */
+  listBranches(): Promise<BranchList>;
+}
+
+/** A repository's branches: local names and remote-tracking names, each newest commit first. */
+export interface BranchList {
+  readonly local: readonly string[];
+  readonly remote: readonly string[];
 }
 
 /** What a cherry-pick did: the new commit, or the paths that conflicted. */
@@ -299,6 +310,24 @@ export class GitCli implements GitClient {
 
   public async isAncestor(ancestor: string, descendant: string): Promise<boolean> {
     return await this.tryGit(['merge-base', '--is-ancestor', ancestor, descendant]) !== undefined;
+  }
+
+  public async listBranches(): Promise<BranchList> {
+    const out = await this.git(['for-each-ref', '--sort=-committerdate', '--format=%(refname)%00%(symref)', 'refs/heads', 'refs/remotes']);
+    const local: string[] = [];
+    const remote: string[] = [];
+    for (const line of out.split('\n')) {
+      const [ref = '', symref = ''] = line.split('\0');
+      if (ref === '' || symref !== '') {
+        continue;
+      }
+      if (ref.startsWith('refs/heads/')) {
+        local.push(ref.slice('refs/heads/'.length));
+      } else if (ref.startsWith('refs/remotes/')) {
+        remote.push(ref.slice('refs/remotes/'.length));
+      }
+    }
+    return { local, remote };
   }
 
   private git(args: readonly string[]): Promise<string> {

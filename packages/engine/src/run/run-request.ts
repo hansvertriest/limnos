@@ -1,7 +1,8 @@
 /**
  * @entity run-request
- * @holds What a client asks for. New run: pipeline (or its path), input values, repo paths by name, optional `to` step, optional `pauseAfter` (user form `step[:slice]`). Rerun: parent run id, `from` (a step-path), `snapshot` flag, optional pipeline path or pipeline folder (laid out like a snapshot), input overrides for steps from the point on, optional `to`, optional `pauseAfter`, `mode` (reforge, the default, or patch), and new extra context: `texts: [{ text, target? }]` and `files: [{ path, target? }]`, the target in user form (`build`, `build:01`, `build:auth-api/implement`).
- * @invariant A rerun carries no repo paths: it always uses the parent's repos.
+ * @holds What a client asks for. New run: pipeline (or its path), input values, repo paths by name, optional base overrides by repo name (`bases`: any ref git resolves), optional `to` step, optional `pauseAfter` (user form `step[:slice]`). Rerun: parent run id, `from` (a step-path), `snapshot` flag, optional pipeline path or pipeline folder (laid out like a snapshot), input overrides for steps from the point on, optional `to`, optional `pauseAfter`, `mode` (reforge, the default, or patch), and new extra context: `texts: [{ text, target? }]` and `files: [{ path, target? }]`, the target in user form (`build`, `build:01`, `build:auth-api/implement`).
+ * @invariant A rerun carries no repo paths and no bases: it always uses the parent's repos with their recorded base and base SHA.
+ * @invariant A base override names a git input of the pipeline; without one the pipeline's `base` applies.
  * @dependsOn pipeline, step-path
  */
 import type { Pipeline } from '../pipeline/pipeline.js';
@@ -16,6 +17,11 @@ export interface RunRequest {
   readonly inputs?: Readonly<Record<string, string>>;
   /** Source repo paths by repo name, relative to the project root. */
   readonly repos?: Readonly<Record<string, string>>;
+  /**
+   * Base overrides by repo name: any ref git resolves (a local branch, `origin/x`, a tag or a SHA),
+   * recorded as given. An empty one counts as none; without one the pipeline's `base` applies.
+   */
+  readonly bases?: Readonly<Record<string, string>>;
   /** Stop the run after this top-level step. */
   readonly to?: string;
   /** Pause once this node has finished: a top-level step, a whole stack or a slice (`build:03`, `build:auth-api`); before `to`. */
@@ -24,7 +30,7 @@ export interface RunRequest {
 
 /**
  * A request for a rerun: a new run that reuses its parent up to `from` and runs again from there.
- * It carries no repo paths: it always uses the parent's repos.
+ * It carries no repo paths and no bases: it always uses the parent's repos with their recorded base and SHA.
  * @entity run-request
  */
 export interface RerunRequest {

@@ -1,4 +1,4 @@
-import { writeFile } from 'node:fs/promises';
+import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { NodeFileSystem } from '../config/engine-config.js';
@@ -75,5 +75,74 @@ describe('InputBinder', () => {
     git(join(root.dir, 'a'), 'worktree', 'add', '-b', 'other', join(root.dir, 'a-wt'));
     const result = await binder.bind(pipeline, { inputs: { scope: 'doc.md' }, repos: { a: 'a', b: 'a-wt' } });
     expect(result.ok ? [] : result.errors.map(e => [e.code, e.path])).toEqual([['invalid-value', 'repos.b']]);
+  });
+
+  describe('base overrides', () => {
+    const repoA = () => join(root.dir, 'a');
+
+    it('applies the pipeline base without an override, and with an empty one', async () => {
+      for (const bases of [undefined, { a: '' }, { a: '   ' }]) {
+        const result = await binder.bind(pipeline, { inputs: { scope: 'doc.md' }, repos: { a: 'a' }, ...bases !== undefined ? { bases } : {} });
+        expect(result.ok ? result.value.repos[0] : undefined).toMatchObject({ name: 'a', base: 'main', baseSha: git(repoA(), 'rev-parse', 'main') });
+      }
+    });
+
+    it('starts from a local branch, a remote-tracking branch or a SHA, recorded as given', async () => {
+      git(repoA(), 'checkout', '--quiet', '-b', 'feature-x');
+      git(repoA(), 'commit', '--quiet', '--allow-empty', '-m', 'feature');
+      git(repoA(), 'checkout', '--quiet', 'main');
+      const remote = await root.repo('remote');
+      git(remote, 'commit', '--quiet', '--allow-empty', '-m', 'on the remote');
+      git(repoA(), 'remote', 'add', 'origin', remote);
+      git(repoA(), 'fetch', '--quiet', 'origin');
+      const sha = git(repoA(), 'rev-parse', 'feature-x~1');
+      const cases: [string, string][] = [
+        ['feature-x', git(repoA(), 'rev-parse', 'feature-x')],
+        ['origin/main', git(repoA(), 'rev-parse', 'origin/main')],
+        [sha.slice(0, 10), sha],
+      ];
+      for (const [ref, expected] of cases) {
+        const result = await binder.bind(pipeline, { inputs: { scope: 'doc.md' }, repos: { a: 'a' }, bases: { a: ` ${ref} ` } });
+        expect(result.ok ? result.value.repos[0] : result.errors).toMatchObject({ base: ref, baseSha: expected });
+      }
+    });
+
+    it('rejects an unknown ref on bases.<name>, naming the ref and the repo', async () => {
+      const result = await binder.bind(pipeline, { inputs: { scope: 'doc.md' }, repos: { a: 'a' }, bases: { a: 'no-such-branch' } });
+      expect(result.ok).toBe(false);
+      const errors = result.ok ? [] : result.errors;
+      expect(errors.map(e => [e.code, e.path])).toEqual([['unknown-ref', 'bases.a']]);
+      expect(errors[0]?.message).toContain('no-such-branch');
+      expect(errors[0]?.message).toContain('`a`');
+    });
+
+    it('rejects an override for a name that is not a git input', async () => {
+      const result = await binder.bind(pipeline, { inputs: { scope: 'doc.md' }, repos: { a: 'a' }, bases: { note: 'main', zed: 'main' } });
+      expect(result.ok ? [] : result.errors.map(e => [e.code, e.path])).toEqual([['unknown-repo', 'bases.note'], ['unknown-repo', 'bases.zed']]);
+    });
+  });
+
+  describe('branches', () => {
+    it('lists the branches of a repo with its current branch, and gives the top level for a subfolder', async () => {
+      git(join(root.dir, 'a'), 'branch', 'feature-x');
+      for (const path of ['a', join(root.dir, 'a')]) {
+        const result = await binder.branches(path);
+        expect(result.ok ? result.value : result.errors).toMatchObject({ path: join(root.dir, 'a'), current: 'main', remote: [] });
+        expect(result.ok ? [...result.value.local].sort() : []).toEqual(['feature-x', 'main']);
+      }
+      const sub = join(root.dir, 'a', 'nested');
+      git(join(root.dir, 'a'), 'checkout', '--quiet', '--detach');
+      await mkdir(sub);
+      const nested = await binder.branches(sub);
+      expect(nested.ok ? nested.value.path : undefined).toBe(join(root.dir, 'a'));
+      expect(nested.ok ? nested.value.current : 'x').toBeUndefined();
+    });
+
+    it('answers not-a-repo on path for a folder outside a repo, or a missing one', async () => {
+      for (const path of ['.', 'missing']) {
+        const result = await binder.branches(path);
+        expect(result.ok ? [] : result.errors.map(e => [e.code, e.path])).toEqual([['not-a-repo', 'path']]);
+      }
+    });
   });
 });

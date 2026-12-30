@@ -219,6 +219,19 @@ describe('a command-only run over two repos', () => {
     expect(existsSync(join(root.dir, 'project/runs'))).toBe(false);
   });
 
+  it('checks base overrides before creating anything, and lists the branches a repo offers', async () => {
+    const result = await engine.startRun({ pipeline: 'pipelines/command-demo.yaml', inputs: { brief: 'brief.md' }, repos: { a, b }, bases: { a: 'nope', brief: 'main' } });
+    expect(result.ok ? [] : result.errors.map(e => [e.code, e.path])).toEqual([['unknown-repo', 'bases.brief'], ['unknown-ref', 'bases.a']]);
+    expect(existsSync(join(root.dir, 'project/runs'))).toBe(false);
+
+    git(a, 'branch', 'feature-x');
+    const listed = await engine.listBranches('../a');
+    expect(listed.ok ? listed.branches : listed.errors).toMatchObject({ path: a, current: 'main', remote: [] });
+    expect(listed.ok ? [...listed.branches.local].sort() : []).toEqual(['feature-x', 'main']);
+    const notRepo = await engine.listBranches('.');
+    expect(notRepo.ok ? [] : notRepo.errors.map(e => [e.code, e.path])).toEqual([['not-a-repo', 'path']]);
+  });
+
   it('returns a setup failure and leaves no half-made run folder when the snapshot fails', async () => {
     const loaded = await engine.loadPipeline('pipelines/command-demo.yaml');
     if (!loaded.ok) {
