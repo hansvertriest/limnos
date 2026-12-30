@@ -1,0 +1,19 @@
+{
+  // The notch page: browser code, bundled by esbuild (scripts/build-page.mjs), never emitted by tsc.
+  // It reaches @limnos/ui only through `@limnos/ui/browser-kit`, compiled from ui's source.
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "lib": ["ES2023", "DOM", "DOM.Iterable"],
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "noEmit": true,
+    "declaration": false,
+    // The kit's contract takes engine types with `import type`, and the engine's source refers to
+    // Node types; lint keeps the notch's own code off `node:*` and the engine.
+    "types": ["node"],
+    "paths": {
+      "@limnos/engine": ["../engine/src/index.ts"]
+    }
+  },
+  "include": ["src/**/*.ts"]
+}

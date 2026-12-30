@@ -1,0 +1,18 @@
+{
+  "name": "@limnos/notch",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Limnos notch: a show-only volcano over the MacBook notch, a page served by the @limnos/ui server.",
+  "files": [
+    "static"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json --noEmit",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "@limnos/ui": "0.0.0",
+    "@preact/signals": "^2.12.0"
+  }
+}

@@ -8,11 +8,17 @@
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
+    },
+    "./browser-kit": {
+      "types": "./src/browser/kit/browser-kit.ts",
+      "import": "./src/browser/kit/browser-kit.ts"
     }
   },
   "files": [
     "dist",
-    "static"
+    "static",
+    "src/browser",
+    "src/contract"
   ],
   "scripts": {
     "build": "tsc -p tsconfig.build.json && npm run build:browser",

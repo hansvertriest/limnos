@@ -7,7 +7,7 @@ import tseslint from 'typescript-eslint';
 
 export default tseslint.config(
   {
-    ignores: ['**/node_modules/**', '**/dist/**', 'packages/ui/static/assets/**', 'runs/**', '.dyffle/**', '**/coverage/**'],
+    ignores: ['**/node_modules/**', '**/dist/**', 'packages/ui/static/assets/**', 'packages/notch/static/notch/**', 'runs/**', '.dyffle/**', '**/coverage/**'],
   },
 
   js.configs.recommended,
@@ -90,6 +90,7 @@ export default tseslint.config(
           { group: ['**/engine', '**/engine/**', '!@limnos/engine'], message: 'Import the engine through `@limnos/engine` only.' },
           { group: ['@limnos/engine/*'], message: 'Import the engine through `@limnos/engine` only, not its subpaths.' },
           { group: ['@limnos/cli', '@limnos/cli/*', '**/cli/**'], message: 'Clients never depend on each other.' },
+          { group: ['@limnos/notch', '@limnos/notch/*', '**/notch/**'], message: 'ui never depends on the notch (rule r8).' },
         ],
       }],
     },
@@ -122,6 +123,29 @@ export default tseslint.config(
           { group: ['@limnos/engine', '@limnos/engine/*', '**/engine', '**/engine/**'], message: 'Browser code never imports the engine: take types from `contract/ui-api-contract`.' },
           { group: ['**/server', '**/server/**', '@limnos/cli', '@limnos/cli/*'], message: 'Browser code reaches the server only over HTTP, through ui-api-client.' },
           { group: ['node:*'], message: 'Browser code runs in the browser: no Node built-ins.' },
+          { group: ['@limnos/notch', '@limnos/notch/*', '**/notch/**'], message: 'ui never depends on the notch (rule r8).' },
+        ],
+      }],
+    },
+  },
+
+  {
+    // Boundary (notch rule r8): the notch page is browser code that reaches ui only through
+    // `@limnos/ui/browser-kit`: no deep imports into ui, no engine, no CLI, no Node built-ins.
+    files: ['packages/notch/src/**'],
+    languageOptions: {
+      globals: globals.browser,
+    },
+    rules: {
+      'no-restricted-imports': ['error', {
+        paths: [
+          { name: '@limnos/ui', message: 'The notch reaches ui only through `@limnos/ui/browser-kit`.' },
+        ],
+        patterns: [
+          { group: ['@limnos/ui/*', '!@limnos/ui/browser-kit', '**/ui/src/**', '**/ui/static/**'], message: 'The notch reaches ui only through `@limnos/ui/browser-kit`.' },
+          { group: ['@limnos/engine', '@limnos/engine/*', '**/engine', '**/engine/**'], message: 'The notch never imports the engine: take types from `@limnos/ui/browser-kit`.' },
+          { group: ['@limnos/cli', '@limnos/cli/*', '**/cli/**'], message: 'The notch never depends on the CLI.' },
+          { group: ['node:*'], message: 'The notch page runs in the browser: no Node built-ins.' },
         ],
       }],
     },
