@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from 'preact/hooks';
 import type { OutputLineComment } from '../../contract/ui-api-contract';
 import { formatUsd } from '../presentation/node-presentation';
 import { inlineSpans, outputFacts, provenanceSections } from '../presentation/output-presentation';
-import type { JsonNode, MarkdownRow, OutputPlan, ProvenanceSection, SliceCard } from '../presentation/output-presentation';
+import type { InlineSpan, JsonNode, MarkdownRow, OutputPlan, ProvenanceSection, SliceCard } from '../presentation/output-presentation';
 import { plural, prName, stepOutputName } from '../presentation/review-presentation';
 import { outputView, router } from '../services';
 import { selectedOutput, shownToUrl, stepNodes } from '../state/review-reducer';
@@ -311,16 +311,20 @@ function OverallComment({ view }: { readonly view: OutputViewState }) {
 }
 
 function Inline({ text }: { readonly text: string }) {
+  return <Spans spans={inlineSpans(text)} />;
+}
+
+function Spans({ spans }: { readonly spans: readonly InlineSpan[] }) {
   return (
     <>
-      {inlineSpans(text).map((span, i) => {
+      {spans.map((span, i) => {
         switch (span.kind) {
           case 'code':
             return <code key={i}>{span.text}</code>;
           case 'b':
-            return <b key={i}>{span.text}</b>;
+            return <b key={i}>{span.children !== undefined ? <Spans spans={span.children} /> : span.text}</b>;
           case 'i':
-            return <i key={i}>{span.text}</i>;
+            return <i key={i}>{span.children !== undefined ? <Spans spans={span.children} /> : span.text}</i>;
           case 'text':
             return span.text;
         }
@@ -351,7 +355,7 @@ function MarkdownView({ plan, view }: { readonly plan: Extract<OutputPlan, { kin
 function MarkdownRowView({ row }: { readonly row: MarkdownRow }) {
   switch (row.kind) {
     case 'li':
-      return <span class="li" style={{ paddingLeft: `${(row.depth ?? 0) * 16}px` }}><span class="bu">{row.ordered === true ? '·' : '•'}</span><Inline text={row.text} /></span>;
+      return <span class="li" style={{ paddingLeft: `${(row.depth ?? 0) * 16}px` }}><span class="bu">{row.ordered === true ? '·' : '•'}</span><span class="lt"><Inline text={row.text} /></span></span>;
     case 'code':
       return <code class="cd">{row.text === '' ? ' ' : row.text}</code>;
     case 'rule':

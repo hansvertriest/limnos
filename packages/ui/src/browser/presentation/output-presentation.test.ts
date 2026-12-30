@@ -69,6 +69,35 @@ describe('inlineSpans', () => {
     ]);
     expect(inlineSpans('x_y_ and _y_z')).toEqual([{ kind: 'text', text: 'x_y_ and _y_z' }]);
   });
+
+  it('reads code inside bold and italics, and emphasis inside each other', () => {
+    expect(inlineSpans('**The two `FactoryNameResolver` renames:** done')).toEqual([
+      { kind: 'b', text: 'The two FactoryNameResolver renames:', children: [
+        { kind: 'text', text: 'The two ' }, { kind: 'code', text: 'FactoryNameResolver' }, { kind: 'text', text: ' renames:' },
+      ] },
+      { kind: 'text', text: ' done' },
+    ]);
+    expect(inlineSpans('**`export-granularity`**')).toEqual([
+      { kind: 'b', text: 'export-granularity', children: [{ kind: 'code', text: 'export-granularity' }] },
+    ]);
+    expect(inlineSpans('*see `a*b` and __`x_y`__*')).toEqual([
+      { kind: 'i', text: 'see a*b and x_y', children: [
+        { kind: 'text', text: 'see ' }, { kind: 'code', text: 'a*b' }, { kind: 'text', text: ' and ' },
+        { kind: 'b', text: 'x_y', children: [{ kind: 'code', text: 'x_y' }] },
+      ] },
+    ]);
+    expect(inlineSpans('**bold *it* end** and *it **bold** end*')).toEqual([
+      { kind: 'b', text: 'bold it end', children: [{ kind: 'text', text: 'bold ' }, { kind: 'i', text: 'it' }, { kind: 'text', text: ' end' }] },
+      { kind: 'text', text: ' and ' },
+      { kind: 'i', text: 'it bold end', children: [{ kind: 'text', text: 'it ' }, { kind: 'b', text: 'bold' }, { kind: 'text', text: ' end' }] },
+    ]);
+  });
+
+  it('keeps backticks inside code as code, not emphasis', () => {
+    expect(inlineSpans('`**not bold**` and 2 * 3 * 4')).toEqual([
+      { kind: 'code', text: '**not bold**' }, { kind: 'text', text: ' and 2 * 3 * 4' },
+    ]);
+  });
 });
 
 describe('outputPlan: slices, json and text', () => {

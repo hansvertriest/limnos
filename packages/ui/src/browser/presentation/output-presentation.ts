@@ -36,10 +36,15 @@ export interface ContentsEntry {
   readonly line: number;
 }
 
-/** Inline markdown as spans: plain text, `code`, **bold** or *italics*. */
+/**
+ * Inline markdown as spans: plain text, `code`, **bold** or *italics*. `text` is always the span's
+ * plain text; bold and italics that hold markup of their own (code, or the other emphasis) also
+ * carry it as `children`.
+ */
 export interface InlineSpan {
   readonly kind: 'text' | 'code' | 'b' | 'i';
   readonly text: string;
+  readonly children?: readonly InlineSpan[];
 }
 
 /** A slice of a slice list, as a card shows it. */
@@ -236,15 +241,27 @@ function startsBlock(line: string): boolean {
   return TABLE_ROW.test(line) || HEADING.test(line) || FENCE.test(line) || LIST_ITEM.test(line) || QUOTE.test(line) || RULE.test(line);
 }
 
+// Inline tokens. Emphasis content tries a code span first, so a `*` or `_` inside code doesn't end it.
+const CODE = '`[^`]+`';
+const STAR_I = `\\*(?![*\\s])(?:${CODE}|[^*])+\\*`;
+const STAR_B = `\\*\\*(?:${CODE}|${STAR_I}|[^*])+\\*\\*`;
+const INLINE = new RegExp([
+  CODE,
+  STAR_B,
+  `(?<![\\p{L}\\p{N}])__(?:${CODE}|[^_])+__(?![\\p{L}\\p{N}])`,
+  `\\*(?![*\\s])(?:${CODE}|${STAR_B}|[^*])+\\*`,
+  `(?<![\\p{L}\\p{N}_])_(?![_\\s])(?:${CODE}|[^_])+_(?![\\p{L}\\p{N}_])`,
+].join('|'), 'gu');
+
 /**
  * Inline markdown as spans: `code`, **bold**, *italics* (or _italics_); no HTML passes through.
  * Underscores emphasise only with no letter or digit on either side, so `my_file_name.ts` stays as written.
+ * Emphasis may hold code spans (even ones with `*` or `_` in them) and the other emphasis; code holds none.
  */
 export function inlineSpans(text: string): readonly InlineSpan[] {
   const spans: InlineSpan[] = [];
-  const pattern = /(`[^`]+`|\*\*[^*]+\*\*|(?<![\p{L}\p{N}])__[^_]+__(?![\p{L}\p{N}])|\*[^*\s][^*]*\*|(?<![\p{L}\p{N}_])_[^_\s][^_]*_(?![\p{L}\p{N}_]))/gu;
   let last = 0;
-  for (const match of text.matchAll(pattern)) {
+  for (const match of text.matchAll(INLINE)) {
     const token = match[0];
     if (match.index > last) {
       spans.push({ kind: 'text', text: text.slice(last, match.index) });
@@ -252,9 +269,9 @@ export function inlineSpans(text: string): readonly InlineSpan[] {
     if (token.startsWith('`')) {
       spans.push({ kind: 'code', text: token.slice(1, -1) });
     } else if (token.startsWith('**') || token.startsWith('__')) {
-      spans.push({ kind: 'b', text: token.slice(2, -2) });
+      spans.push(emphasis('b', token.slice(2, -2)));
     } else {
-      spans.push({ kind: 'i', text: token.slice(1, -1) });
+      spans.push(emphasis('i', token.slice(1, -1)));
     }
     last = match.index + token.length;
   }
@@ -262,6 +279,16 @@ export function inlineSpans(text: string): readonly InlineSpan[] {
     spans.push({ kind: 'text', text: text.slice(last) });
   }
   return spans;
+}
+
+/** A bold or italic span; its inner markup, if any, as children. */
+function emphasis(kind: 'b' | 'i', inner: string): InlineSpan {
+  const children = inlineSpans(inner);
+  const only = children[0];
+  if (children.length === 1 && only?.kind === 'text') {
+    return { kind, text: inner };
+  }
+  return { kind, text: children.map(span => span.text).join(''), children };
 }
 
 // ---- slices and json --------------------------------------------------------------------------

@@ -107,7 +107,31 @@ steps:
     cwd: output
     git: { commit: none }
     run: |
-      printf '# Report\\n\\nAll slices built.\\n' > report.md
+      # A list-heavy summary, for the md viewer: bold labels with code, code inside bold, nesting, long paths.
+      cat > report.md <<'MD'
+      # Report
+
+      All slices built.
+
+      ## Changes
+
+      - **Logic removed:** the list of dashboards, the \`EXPORT_DASHBOARD_NOT_AVAILABLE\` error, the \`DashboardsModule\` import and the \`DashboardExportService\` provider
+      - **The two \`FactoryNameResolver\` renames:** both callers now pass the resolved name
+        - nested: \`resolveFactoryName()\` in the service
+        - nested: the controller keeps *its own \`name\` guard*
+      - **\`export-granularity\`**
+      - Specs: \`packages/engine/src/run/very/deep/folder/structure/that/keeps/going/export-granularity.service.spec.ts\`
+
+      > A quote with \`code\` in it.
+
+      | File | Change |
+      | --- | --- |
+      | \`a.ts\` | **renamed** |
+
+      \`\`\`ts
+      const x = 1;
+      \`\`\`
+      MD
       # A long log, so the run screen is taller than the viewport and has to scroll.
       seq 1 80 | sed 's/^/report line /'
     outputs:
@@ -710,6 +734,10 @@ function stepScreens(runId, pausedId, largeId) {
       await stepReady(page, 'scope');
       await stepComment(page);
     } },
+    { name: 'step-md-lists', hash: stepReview(runId, 'report', 'report'), act: async page => {
+      await stepReady(page, 'report');
+      await mdListsRead(page);
+    } },
     { name: 'step-viewed', hash: scope, act: async page => {
       await stepReady(page, 'scope');
       const count = page.locator('.rvk .stg .cnt');
@@ -787,6 +815,30 @@ function stepScreens(runId, pausedId, largeId) {
 }
 
 /** A step's output is shown: the picker marks it, the output pane has loaded, and the buddy is there. */
+/**
+ * The md viewer reads a list-heavy summary as text: each list item is its bullet and one flowing
+ * content element, code inside bold is parsed, and inline code stays inline.
+ */
+async function mdListsRead(page) {
+  /* eslint-disable no-undef -- runs in the browser */
+  const facts = await page.evaluate(() => ({
+    items: [...document.querySelectorAll('.ovmd .li')].map(li => li.childElementCount),
+    boldCode: document.querySelectorAll('.ovmd .li b code').length,
+    backticks: [...document.querySelectorAll('.ovmd .ovc')].filter(c => !c.classList.contains('k-code') && c.textContent.includes('`')).length,
+    blockCode: [...document.querySelectorAll('.ovmd .ovc:not(.k-code) code')].filter(c => getComputedStyle(c).display !== 'inline').length,
+  }));
+  /* eslint-enable no-undef */
+  if (facts.items.length < 6 || facts.items.some(n => n !== 2)) {
+    throw new Error(`the md list items don't read as a bullet and one text (${JSON.stringify(facts.items)})`);
+  }
+  if (facts.boldCode < 2 || facts.backticks > 0) {
+    throw new Error(`code inside bold isn't parsed (${facts.boldCode} code spans in bold, ${facts.backticks} lines with backticks)`);
+  }
+  if (facts.blockCode > 0) {
+    throw new Error(`${facts.blockCode} inline code spans aren't inline`);
+  }
+}
+
 async function stepReady(page, path) {
   await page.waitForSelector(`.rvm.ovw[data-step="${path}"]`, { timeout: WAIT });
   await page.waitForFunction(() => document.querySelector('.ovw .ovb') !== null && document.querySelector('.ovw .ovb .sk') === null, undefined, { timeout: WAIT }); // eslint-disable-line no-undef -- runs in the browser
