@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Limnos notch</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <style>
+    html, body { margin: 0; padding: 0; background: transparent; overflow: hidden; }
+    /* The notch is centred in the window the shell sizes once, top aligned. */
+    #notch { display: flex; justify-content: center; align-items: flex-start; width: 100vw; height: 100vh; pointer-events: none; user-select: none; }
+    #notch canvas { display: block; image-rendering: pixelated; }
+  </style>
+  <script type="module" src="/notch/notch.js"></script>
+</head>
+<body>
+  <div id="notch"></div>
+</body>
+</html>
