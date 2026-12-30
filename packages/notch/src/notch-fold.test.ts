@@ -28,6 +28,12 @@ describe('notch-fold', () => {
     expect(fold.project(offline, NOW)).toMatchObject({ online: false, activity: 'cold' });
   });
 
+  it('banks the fire to smoulder when every run in it is paused', () => {
+    const state = fold.project(apply(list([summary('a', { status: 'paused' }), summary('b', { status: 'paused' })])), NOW);
+    expect(state.activity).toBe('smoulder');
+    expect(state.runs.map(r => [r.id, r.status])).toEqual([['a', 'paused'], ['b', 'paused']]);
+  });
+
   it('shows 3 runs in the fire, newest first, and counts the rest as +n', () => {
     const runs = ['a', 'b', 'c', 'd', 'e'].map((id, i) => summary(id, { startedAt: iso(NOW - (10 - i) * 60_000), status: i === 1 ? 'paused' : 'running' }));
     const model = apply(list([...runs, summary('old', { status: 'succeeded' })]));

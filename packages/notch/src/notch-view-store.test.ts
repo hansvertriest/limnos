@@ -27,7 +27,7 @@ class FakeStreams implements NotchApi {
     };
   }
 
-  public list(...ids: [string, 'running' | 'succeeded' | 'failed'][]): void {
+  public list(...ids: [string, 'running' | 'paused' | 'succeeded' | 'failed'][]): void {
     this.runs?.({ type: 'runs', runs: ids.map(([id, status], i) => summary(id, { status, startedAt: iso(NOW - (100 - i) * 1000) })) });
   }
 }
@@ -73,6 +73,32 @@ describe('notch-view-store', () => {
     streams.list(['c', 'running'], ['d', 'succeeded']);
     expect([...streams.topics.keys()]).toEqual(['c']);
     expect(store.following).toEqual(['c']);
+  });
+
+  it('keeps the banner of a followed run that ends and follows the 4th run in its place', () => {
+    const { streams, clock, store } = setup();
+    streams.list(['a', 'running'], ['b', 'running'], ['c', 'running'], ['d', 'running']);
+    expect(store.following.toSorted()).toEqual(['b', 'c', 'd']);
+    const d = streams.topics.get('d');
+    d?.({ type: 'snapshot', seq: 1, view: view('d', [node('pr', 0, { status: 'running' })]) });
+    d?.(event('d', clock.time, { type: 'RunFinished', durationMs: 1000, costUsd: 1.2 }));
+    d?.({ type: 'end', status: 'succeeded' });
+    // d left the fire: its topic is let go (a run-closed is folded) and a takes its place.
+    expect(streams.closed).toContain('d');
+    expect(store.following.toSorted()).toEqual(['a', 'b', 'c']);
+    expect(store.state.value.banner).toMatchObject({ kind: 'forged', run: { id: 'd', costUsd: 1.2 } });
+    expect(store.state.value.overflow).toBe(0);
+  });
+
+  it('follows a run again when it comes back from +n', () => {
+    const { streams, store } = setup();
+    streams.list(['a', 'running'], ['b', 'running'], ['c', 'running'], ['d', 'running']);
+    expect(store.following).not.toContain('a');
+    streams.list(['a', 'running'], ['b', 'running'], ['c', 'running'], ['d', 'failed']);
+    expect(store.following).toContain('a');
+    streams.topics.get('a')?.({ type: 'snapshot', seq: 1, view: view('a', [node('plan', 0, { status: 'succeeded' }), node('fix', 1, { status: 'running' })]) });
+    const a = store.state.value.runs.find(r => r.id === 'a');
+    expect(a).toMatchObject({ current: 1, progress: 0.5 });
   });
 
   it('folds frames from a topic into the state', () => {
