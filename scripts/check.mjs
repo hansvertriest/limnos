@@ -54,6 +54,7 @@ const PIPELINE = `name: check-demo
 description: Command steps and a stubbed slicer, for the browser check.
 inputs:
   brief: { type: text, default: "A small auth feature" }
+  scope: { type: file }
   app:   { type: git, base: main }
   notes: { type: git, base: main }
 steps:
@@ -190,6 +191,7 @@ steps:
 const FIRE = `name: check-fire
 description: A slow step, for home's In the fire list.
 inputs:
+  scope: { type: file }
   app: { type: git, base: main }
 steps:
   - id: smelt
@@ -249,6 +251,9 @@ async function setUpProject({ empty = false } = {}) {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'limnos-check-')));
   await mkdir(join(root, 'pipelines'));
   await writeFile(join(root, 'pipelines/check-demo.yaml'), PIPELINE);
+  // Scoping docs: run ids start with the doc's slug (a short one, and a long one the screens ellipse).
+  await writeFile(join(root, 'Checkout V2 scope.md'), '# Checkout v2\n');
+  await writeFile(join(root, 'Payments platform migration to the new ledger service.md'), '# Ledger\n');
   if (!empty) {
     await writeFile(join(root, 'pipelines/broken.yaml'), BROKEN);
     await writeFile(join(root, 'pipelines/check-slow.yaml'), SLOW);
@@ -298,8 +303,9 @@ async function makeRuns(root) {
     }
     return run;
   };
-  const parent = await finish(await engine.startRun({ pipeline: 'pipelines/check-demo.yaml', repos: { app: join(root, 'app'), notes: join(root, 'notes') } }), 'the first run');
-  // Run ids have minute resolution plus a random suffix, so two runs in one minute are fine.
+  const parent = await finish(await engine.startRun({ pipeline: 'pipelines/check-demo.yaml', inputs: { scope: 'Checkout V2 scope.md' }, repos: { app: join(root, 'app'), notes: join(root, 'notes') } }), 'the first run');
+  // Run ids have minute resolution plus a random suffix, so two runs in one minute are fine. The rerun
+  // inherits the parent's scope, so its id starts with the same slug.
   const rerun = await finish(await engine.rerun({
     parent: parent.id,
     from: stepPathCodec.parse('build:session-store').value,
@@ -309,7 +315,7 @@ async function makeRuns(root) {
   const large = await finish(await engine.startRun({ pipeline: 'pipelines/check-large.yaml', repos: { notes: join(root, 'notes') } }), 'the large run');
   const cracked = await finish(await engine.startRun({ pipeline: 'pipelines/check-crack.yaml', repos: { app: join(root, 'app') } }), 'the cracked run', 'failed');
   // Left running until the screenshots are taken; `stop` cancels it.
-  const fire = handleOf(await engine.startRun({ pipeline: 'pipelines/check-fire.yaml', repos: { app: join(root, 'app') } }), 'the running run');
+  const fire = handleOf(await engine.startRun({ pipeline: 'pipelines/check-fire.yaml', inputs: { scope: 'Payments platform migration to the new ledger service.md' }, repos: { app: join(root, 'app') } }), 'the running run');
   const paused = await pausedRun(engine, root);
   const pausing = await pausingRun(engine, root);
   const target = await targetRun(engine, root);

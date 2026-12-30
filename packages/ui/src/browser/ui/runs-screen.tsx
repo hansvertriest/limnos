@@ -5,7 +5,7 @@ import {
 import { api, router, runsList } from '../services';
 import { OfflineBanner } from './offline-banner';
 import { now } from './clock';
-import { Glyph, PatchTag, Pill, Skeleton } from './glyph';
+import { Glyph, PatchTag, Pill, RunId, Skeleton } from './glyph';
 
 /** Runs: the live cards of running runs, pipeline chips, and every run, newest first. */
 export function RunsScreen({ pipeline }: { readonly pipeline?: string | undefined }) {
@@ -79,11 +79,11 @@ function RunRow({ run }: { readonly run: RunSummary }) {
     <tr class={`rr ${display.tone}`} onClick={open}>
       <td><Pill display={displaySummary(run)} /></td>
       <td class="mono" style={{ fontSize: '12px' }}>
-        <a href={router.href({ screen: 'run', runId: run.id })} style={{ textDecoration: 'none' }}>{run.id}</a>
+        <a href={router.href({ screen: 'run', runId: run.id })} style={{ textDecoration: 'none' }}><RunId id={run.id} /></a>
       </td>
       <td>{run.pipeline}</td>
       <td class="mono fnt">
-        {run.parent === undefined ? '—' : <>↳ {run.parent}{run.mode === 'patch' && <> <PatchTag /></>}</>}
+        {run.parent === undefined ? '—' : <>↳ <RunId id={run.parent} />{run.mode === 'patch' && <> <PatchTag /></>}</>}
         {run.hasExtraContext && <span class="fnt" title="Has extra context"> + context</span>}
       </td>
       <td class="mut">{formatTime(run.startedAt)}</td>
@@ -107,7 +107,7 @@ function LiveCard({ summary, view }: { readonly summary: RunSummary; readonly vi
     <div class="live" onClick={() => router.navigate({ screen: 'run', runId: summary.id })}>
       <Glyph display={display} />
       <div>
-        <span class="mono" style={{ fontSize: '13px' }}>{summary.id}</span> <span class="mut">· {summary.pipeline}</span>{' '}
+        <RunId id={summary.id} class="cid lid" /> <span class="mut">· {summary.pipeline}</span>{' '}
         <span class="fnt">· {display.status === 'stale' ? 'stale, no events for 20 min' : pausing ? 'pausing after' : 'forging'}</span>{' '}
         <span class="mono" style={{ color: 'var(--em)' }}>{current?.label ?? ''}</span>
         {pausing && <span class="fnt">…</span>}

@@ -1,4 +1,5 @@
 import type { ComponentChildren } from 'preact';
+import { runName } from '../presentation/node-presentation';
 import type { Display } from '../presentation/node-presentation';
 
 /** The status glyph: an ingot in the status's metal, with the hammer mark when patched, and the `⚠ n` mark when steps warned. */
@@ -47,6 +48,17 @@ export function Hammer() {
 /** The `patched` tag next to a run or slice. */
 export function PatchTag() {
   return <span class="ptag" title="Started from the parent's result instead of starting over"><Hammer />patched</span>;
+}
+
+/** A run id as a name: the scoping doc's slug (ellipsed by its container) and the quiet 3-hex tag; the full id as its title. */
+export function RunId({ id, class: className = 'cid' }: { readonly id: string; readonly class?: string }) {
+  const { name, tag, full } = runName(id);
+  return (
+    <span class={className} title={full}>
+      <span class="rn">{name}</span>
+      {tag !== undefined && name !== full && <span class="rtag">{tag}</span>}
+    </span>
+  );
 }
 
 export function Logo() {

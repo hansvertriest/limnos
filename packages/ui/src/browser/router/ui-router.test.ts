@@ -15,6 +15,8 @@ describe('ui-router hash codec', () => {
       { screen: 'rerun', runId: '20261225-0812-4b8', from: 'build:02', mode: 'patch' },
       { screen: 'rerun', runId: 'x', from: 'build:01', fixes: 'backend' },
       { screen: 'review', runId: '20261225-0812-4b8' },
+      { screen: 'run', runId: 'checkout-v2-20261230-1412-a3f', node: 'build/02-auth-api/implement', tab: 'tx' },
+      { screen: 'review', runId: 'release-2026-20261230-1412-a3f', subject: 'backend:2' },
       { screen: 'review', runId: '20261225-0812-4b8', subject: 'backend:2', view: 'classic' },
       { screen: 'review', runId: 'x', subject: '~steps/build/02-auth-api/implement', output: 'summary' },
       { screen: 'new' },

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'preact/hooks';
 import { parseSubjectKey } from '../../contract/ui-api-contract';
 import type { PrSummary } from '../../contract/ui-api-contract';
-import { displayNode, displayRun } from '../presentation/node-presentation';
+import { displayNode, displayRun, runName } from '../presentation/node-presentation';
 import { checksView, noChangesReason, outputsProgress, plural, prCounts, prName, prState, stepGroups, stepOutputName } from '../presentation/review-presentation';
 import type { Route } from '../router/ui-router';
 import { api, buddy, review, router, runView, viewerBridge } from '../services';
@@ -109,7 +109,7 @@ function ReviewHead({ runId, state }: { readonly runId: string; readonly state: 
     <div class="rh">
       <div class="crumbs">
         <a href={router.href({ screen: 'runs' })} class="mono" style={{ textDecoration: 'none' }}>runs</a> ›
-        <a href={router.href({ screen: 'run', runId })} class="mono">{runId}</a> ›
+        <a href={router.href({ screen: 'run', runId })} class="mono rcr" title={runId}>{runName(runId).name}</a> ›
         <b>review</b>
       </div>
       <div class="rt">

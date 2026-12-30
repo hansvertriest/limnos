@@ -1,8 +1,8 @@
 /**
  * @mechanic node-presentation
  * @responsibility Decide how a run or node is shown: its display status, metal, marks and labels.
- * @hides Pure functions. Hides the mapping from stored state to what the user sees: cancelled derived from a failed status with the cancel error, reused shown as tempered (steel), succeeded as bronze, running as ember, a paused run as banked ember (still), skipped and pending as ash, the patch hammer, a running run not owned by this server with no event for 20 minutes shown as stale, durations, cost and the node label (the `step[:slice]` user form arrives with the run view, since the browser can't use step-path-codec).
- * @interface displayNode(node) / displayRun(run, liveness) / displaySummary(summary, mode?) → { status, tone, word, patched, warned } (`warned`: the step-warning count); sliceDisplay(sub-nodes, runStatus?) and stackDisplay(stack, nodes) (their sub-nodes' warnings summed); stepWarningRows(node); timelineRows(nodes); repoContextRows(pipeline, repos, declaredFiles); transcriptLine(entry); previewActionDisplay(action); cancelAction(run, owned) (Cancel on a running run this server owns, and on any paused run); pauseAction(run, pauseRequested, nodes, pauseAfter) (a pending target is `target`, worded by pauseTargetText as r28 says); crackTarget(nodes) → where a failed run's link lands; axisTicks(total); formatDuration, formatUsd, formatTokens, shortSha.
+ * @hides Pure functions. Hides the mapping from stored state to what the user sees: cancelled derived from a failed status with the cancel error, reused shown as tempered (steel), succeeded as bronze, running as ember, a paused run as banked ember (still), skipped and pending as ash, the patch hammer, a running run not owned by this server with no event for 20 minutes shown as stale, durations, cost, the node label (the `step[:slice]` user form arrives with the run view, since the browser can't use step-path-codec), and how a run id reads: split for display only by the run entity's rule (the last three dash-separated parts are the stamp), the slug as the run's name and the hex suffix as its quiet tag; an old id, or any string it can't split, reads as itself. It never validates an id: that is the engine's.
+ * @interface displayNode(node) / displayRun(run, liveness) / displaySummary(summary, mode?) → { status, tone, word, patched, warned } (`warned`: the step-warning count); runName(id) → { name (the slug, or the whole id when it has none), tag (the 3-hex suffix, or none), full (the id) }; sliceDisplay(sub-nodes, runStatus?) and stackDisplay(stack, nodes) (their sub-nodes' warnings summed); stepWarningRows(node); timelineRows(nodes); repoContextRows(pipeline, repos, declaredFiles); transcriptLine(entry); previewActionDisplay(action); cancelAction(run, owned) (Cancel on a running run this server owns, and on any paused run); pauseAction(run, pauseRequested, nodes, pauseAfter) (a pending target is `target`, worded by pauseTargetText as r28 says); crackTarget(nodes) → where a failed run's link lands; axisTicks(total); formatDuration, formatUsd, formatTokens, shortSha.
  * @dependsOn ui-api-contract
  * @rejected Status rules inside each screen's markup: the derived states (cancelled, tempered, stale) are exactly the ones that drift when written twice.
  */
@@ -493,4 +493,26 @@ function compact(value: number): string {
 
 function pad(value: number): string {
   return String(value).padStart(2, '0');
+}
+
+/** How a run id reads: its name (the scoping doc's slug, or the whole id), its quiet tag and the full id. */
+export interface RunName {
+  readonly name: string;
+  /** The 3-hex suffix; absent for a string that doesn't split as an id. */
+  readonly tag?: string;
+  readonly full: string;
+}
+
+/**
+ * Splits a run id for display only: the last three dash-separated parts are the stamp
+ * (`yyyymmdd-hhmm-xxx`), everything before them the slug. An old id has no slug and reads as itself.
+ */
+export function runName(id: string): RunName {
+  const parts = id.split('-');
+  const [date, time, tag] = parts.slice(-3);
+  if (parts.length < 3 || !/^\d{8}$/.test(date ?? '') || !/^\d{4}$/.test(time ?? '') || !/^[0-9a-f]{3}$/.test(tag ?? '')) {
+    return { name: id, full: id };
+  }
+  const slug = parts.slice(0, -3).join('-');
+  return { name: slug === '' ? id : slug, ...tag !== undefined ? { tag } : {}, full: id };
 }

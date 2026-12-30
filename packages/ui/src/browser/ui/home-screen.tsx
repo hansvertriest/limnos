@@ -10,7 +10,7 @@ import type { VolcanoActivity } from '../presentation/volcano-scene';
 import { api, router, runsList } from '../services';
 import { now } from './clock';
 import { ForgeVolcano, LavaChannel, useVolcano } from './forge-volcano';
-import { Glyph, PatchTag, Skeleton } from './glyph';
+import { Glyph, PatchTag, RunId, Skeleton } from './glyph';
 import { OfflineBanner } from './offline-banner';
 
 /** Runs per finished group; the rest are in the runs list. Running runs are all shown. */
@@ -129,7 +129,7 @@ function FireCard({ summary, view }: { readonly summary: RunSummary; readonly vi
     <div class="fcard">
       <div class="cr">
         <Glyph display={display} />
-        <span class="cid">{summary.id}</span>
+        <RunId id={summary.id} />
         {summary.mode === 'patch' && <PatchTag />}
         {summary.mode === 'reforge' && <span class="ptag">reforge</span>}
         <span class="sp" />
@@ -151,7 +151,7 @@ function ForgedRow({ run }: { readonly run: RunSummary }) {
   return (
     <div class="hrow">
       <Glyph display={displaySummaryStatus(run.status, run.mode)} />
-      <span class="cid">{run.id}</span>
+      <RunId id={run.id} />
       <span class="cp rp">{run.pipeline}{run.mode === 'patch' && <> <PatchTag /></>}</span>
       <span class="mono fnt rd">{formatTime(run.startedAt)}</span>
       <a class="sec ok" href={router.href({ screen: 'review', runId: run.id })}>Review</a>
@@ -163,7 +163,7 @@ function CrackedRow({ run }: { readonly run: RunSummary }) {
   return (
     <div class="hrow">
       <Glyph display={displaySummaryStatus(run.status, run.mode)} />
-      <span class="cid">{run.id}</span>
+      <RunId id={run.id} />
       <span class="cp rp">{run.pipeline}</span>
       <span class="mono fnt rd">{formatTime(run.startedAt)}</span>
       <LandingLink run={run} pick={crackTarget} class="dng">See the crack</LandingLink>

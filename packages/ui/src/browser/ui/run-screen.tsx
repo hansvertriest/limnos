@@ -2,7 +2,7 @@ import { useEffect, useState } from 'preact/hooks';
 import type { ShownExtraContextItem } from '../../contract/ui-api-contract';
 import { ApiFailure } from '../api/ui-api-client';
 import {
-  axisTicks, cancelAction, displayNode, displayRun, formatDuration, formatTime, formatTokens, formatUsd, pauseAction, pauseTargetText, shortSha,
+  axisTicks, cancelAction, displayNode, displayRun, formatDuration, formatTime, formatTokens, formatUsd, pauseAction, pauseTargetText, runName, shortSha,
   sliceDisplay, stackDisplay, timelineRows,
 } from '../presentation/node-presentation';
 import type { TimelineRow } from '../presentation/node-presentation';
@@ -11,7 +11,7 @@ import { pointOf } from '../state/rerun-form';
 import type { LiveNode, RunViewState } from '../state/run-view-state';
 import { OfflineBanner } from './offline-banner';
 import { now } from './clock';
-import { Empty, Glyph, Hammer, PatchTag, Pill, Skeleton, Ticked } from './glyph';
+import { Empty, Glyph, Hammer, PatchTag, Pill, RunId, Skeleton, Ticked } from './glyph';
 import { Detail } from './node-detail';
 import { ReviewButton, ReviewStrip, useRunReview } from './review-entry';
 import { useResource } from './use-resource';
@@ -107,6 +107,7 @@ function RunHeader({ state }: { readonly state: RunViewState }) {
   };
   const duration = run.status === 'running' ? now.value - Date.parse(run.startedAt) : run.durationMs;
   const ownExtra = run.extraContext.filter(e => e.addedBy === run.id).length;
+  const named = runName(run.id);
   const review = useRunReview(run);
   return (
     <div class="rh">
@@ -114,23 +115,23 @@ function RunHeader({ state }: { readonly state: RunViewState }) {
         <a href={router.href({ screen: 'runs' })} class="mono" style={{ textDecoration: 'none' }}>runs</a> ›
         {run.parent !== undefined && (
           <>
-            <a class="mono" href={router.href({ screen: 'run', runId: run.parent })}>{run.parent}</a>
+            <a class="mono" href={router.href({ screen: 'run', runId: run.parent })}><RunId id={run.parent} /></a>
             <span class="fnt">@{run.from ?? ''}{run.mode === 'patch' ? ' patched' : ''} ›</span>
           </>
         )}
-        <b>{run.id}</b>
+        <b><RunId id={run.id} /></b>
         {children.length > 0 && (
           <>
             <span style={{ marginLeft: '10px' }}>reruns:</span>
             {children.map(child => (
-              <a key={child.id} class="mono" href={router.href({ screen: 'run', runId: child.id })}>{child.id.slice(-3)}{child.mode === 'patch' ? ' patched' : ''}</a>
+              <a key={child.id} class="mono" href={router.href({ screen: 'run', runId: child.id })}>{runName(child.id).tag ?? child.id}{child.mode === 'patch' ? ' patched' : ''}</a>
             ))}
           </>
         )}
       </div>
       <div class="rt">
         <Pill display={display} />
-        <span class="rid">{run.id}</span>
+        <span class="rid"><span class="rn">{named.name}</span>{named.name !== run.id && <span class="rfull">{run.id}</span>}</span>
         <span class="mut">{run.pipeline}</span>
         {run.from !== undefined && <span class="fnt mono">from {run.from}</span>}
         {run.mode === 'patch' && <PatchTag />}

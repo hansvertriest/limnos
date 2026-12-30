@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Pipeline, Run, StepRun } from '../../contract/ui-api-contract';
 import {
-  axisTicks, cancelAction, crackTarget, displayNode, displayRun, displaySummary, formatDuration, formatTokens, formatUsd, pauseAction, pauseTargetText, previewActionDisplay, repoContextRows, sliceDisplay, slicesOf, stackDisplay, STALE_AFTER_MS, stepWarningRows,
+  axisTicks, cancelAction, crackTarget, displayNode, displayRun, displaySummary, formatDuration, formatTokens, formatUsd, pauseAction, pauseTargetText, previewActionDisplay, repoContextRows, runName, sliceDisplay, slicesOf, stackDisplay, STALE_AFTER_MS, stepWarningRows,
   tabsFor, timelineRows, transcriptLine,
 } from './node-presentation';
 
@@ -207,5 +207,22 @@ describe('node-presentation', () => {
     expect(crackTarget(nodes)).toEqual({ node: 'build/02-b/verify', tab: 'logs' });
     expect(crackTarget([node('scope', { status: 'failed' })])).toEqual({ node: 'scope', tab: 'tx' });
     expect(crackTarget([node('scope')])).toBeUndefined();
+  });
+});
+
+describe('runName', () => {
+  it('names a run after its slug, with the hex suffix as its tag', () => {
+    expect(runName('checkout-v2-20261230-1412-a3f')).toEqual({ name: 'checkout-v2', tag: 'a3f', full: 'checkout-v2-20261230-1412-a3f' });
+    expect(runName('release-2026-20261230-1412-0b1')).toEqual({ name: 'release-2026', tag: '0b1', full: 'release-2026-20261230-1412-0b1' });
+  });
+
+  it('reads an old id as itself', () => {
+    expect(runName('20261223-1412-a3f')).toEqual({ name: '20261223-1412-a3f', tag: 'a3f', full: '20261223-1412-a3f' });
+  });
+
+  it('reads junk as itself, without a tag', () => {
+    for (const junk of ['x', '', 'a-b-c', 'checkout-2026123-1412-a3f', 'checkout-20261230-1412-xyz']) {
+      expect(runName(junk)).toEqual({ name: junk, full: junk });
+    }
   });
 });
