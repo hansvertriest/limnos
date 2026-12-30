@@ -23,6 +23,12 @@ Stack: TypeScript on Node, the Claude Agent SDK for TS, and zod for the YAML sch
   and declares it as an optional peer dependency. It uses only the UI's start function, through an
   interface declared in the CLI; it never imports the UI's types or code at build time, and the UI
   never depends on the CLI.
+- The same holds for `@limnos/notch`, the CLI's second optional peer: `limnos notch` and
+  `limnos ui --notch` load it lazily (`packages/cli/src/commands/notch-module.ts`) through the
+  `NotchModule` interface the CLI declares (`staticDir`, `shellProblem`, `launchShell`). The notch
+  depends on `@limnos/ui` only through its browser entry `@limnos/ui/browser-kit`; ui never depends
+  on the notch. The Swift shell in `packages/notch/macos` builds only with `npm run build:notch`
+  (darwin; a no-op elsewhere), never as part of `npm run build`.
 - Run storage formats are part of the engine's contract, so clients can read them.
 
 ## Docs
@@ -43,6 +49,8 @@ limnos/
                  # Agent SDK wrapper, public API + event stream
     cli/         # a thin client over the engine API: `limnos run <pipeline> --scope doc.md`
     ui/          # a local web client: a server over the engine API + the browser app
+    notch/       # the MacBook notch client: a page served by the ui server (src/), its Node
+                 # launcher (src/node/) and the Swift shell that shows it (macos/)
   pipelines/     # pipeline YAML files (the library)
   context/       # md instruction / context files referenced by pipelines
   runs/          # run outputs, one folder per run (gitignored)

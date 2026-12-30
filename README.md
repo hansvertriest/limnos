@@ -86,7 +86,8 @@ resume <run-id> [--quiet|--verbose]
 cancel <run-id>
 list [--pipeline <name>] [--limit N] [--json]
 show <run-id> [--step <id>[:<slice>[/<sub-step>]]] [--repo <name>] [--transcript] [--json]
-ui [--host <addr>] [--port N] [--no-open] [--whisper-url <url>] [--tts-url <url>] [--tts-model <model>] [--tts-voice <voice>] [--no-rundown] [--rundown-model <model>]
+ui [--host <addr>] [--port N] [--no-open] [--whisper-url <url>] [--tts-url <url>] [--tts-model <model>] [--tts-voice <voice>] [--no-rundown] [--rundown-model <model>] [--notch]
+notch [--port N]
 ```
 
 ## The UI
@@ -160,6 +161,27 @@ linked and survives a reload):
 
 The browser app is described in [UI](docs/ui.md), its server API in
 [UI HTTP API](docs/ui-http-api.md).
+
+## Notch
+
+On a Mac, the forge can also sit over the MacBook notch: a show-only pixel-art volcano with a lava
+lip around the notch and the strata of each running run's steps in its ears. Hover it and it erupts
+into a panel with a magma cone per run, its steps and slices, cost, commits and the newest agent
+message. It never takes a click; on a Mac without a notch it draws a fake one at the top of the
+screen.
+
+```sh
+npm run build && npm run build:notch   # once; build:notch needs the Command Line Tools (swift)
+npx limnos notch                       # the notch on its own server, until Ctrl-C
+npx limnos ui --notch                  # or next to the web UI, on the same server
+```
+
+`limnos notch [--port N]` starts the UI server without opening a browser and shows the notch over
+it; Ctrl-C (or the shell quitting) stops both. `limnos ui --notch` does the same next to the browser
+UI. Use it to see agent messages live for the runs you start from the UI, since a run started from
+a terminal shows only its steps. Both say so and exit when `@limnos/notch` isn't installed, the
+shell isn't built, or the machine isn't a Mac. See
+[`packages/notch/README.md`](packages/notch/README.md).
 
 ## Docs
 

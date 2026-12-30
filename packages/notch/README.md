@@ -14,9 +14,22 @@ message. Design: a4 "Design: Notch model" (v2) and a3 "Design: Forge notch" (v5,
 - **Serving**: `startUiServer({ extraStaticDirs: [<this package>/static] })` serves the page on the
   API's origin, behind the same localhost guard, so it reads the `runs` and `run` topics with no
   CORS and no new route.
-- **The shell** (a later task) loads `notch.html?w=<pt>&h=<pt>&real=0|1` in a transparent,
-  click-through web view. It sizes the window once (`notchWindowSize`) and calls
-  `window.limnosNotch.setExpanded(bool)` on hover. See `src/notch-shell-protocol.ts`.
+- **The launcher** (`src/node/notch-launcher.ts`, the package's Node export, built into `dist/`)
+  gives `staticDir`, `shellProblem()` and `launchShell(serverUrl)`. It spawns
+  `macos/.build/release/limnos-notch --url <server>/notch.html` with a held stdin pipe and returns
+  `{ exited, stop() }`. `stop()` closes stdin, then sends SIGTERM, then SIGKILL.
+  `LIMNOS_NOTCH_SHELL=<path>` runs another binary. The CLI's `limnos notch` and `limnos ui --notch`
+  load it lazily as an optional peer.
+- **The shell** (`macos/`, SwiftPM, AppKit + WebKit, Command Line Tools only) is an accessory app
+  (no Dock icon). It shows a borderless, non-activating, always click-through panel above the menu
+  bar on every Space. The panel is placed over the notch found from `safeAreaInsets` and the
+  auxiliary top areas, or over a faked notch at the top centre of the main screen, and is re-placed
+  when the screens change. Inside it, a transparent web view loads
+  `notch.html?w=<pt>&h=<pt>&real=0|1`. The window is sized once (`notchWindowSize`, mirrored in
+  `NotchPlacement.swift`). On hover over the notch and its ears (the whole panel once expanded) it
+  calls `window.limnosNotch.setExpanded(bool)`. It quits when stdin closes. It exits 3 when the page
+  doesn't load or never installs the hook (a server without this folder answers with the app's
+  `index.html`). See `src/notch-shell-protocol.ts`.
 
 | file | what |
 | --- | --- |
@@ -26,6 +39,8 @@ message. Design: a4 "Design: Notch model" (v2) and a3 "Design: Forge notch" (v5,
 | `notch-frame.ts`, `notch-art.ts`, `notch-scene.ts` | state + geometry + tick → one frame of toned primitives (pure, seeded, stepping the shared `EruptionRhythm`) |
 | `notch-renderer.ts`, `notch-palette.ts` | paints a frame on a canvas: palette, heat tint, block font, devicePixelRatio |
 | `notch-page.ts` | the entry: query, store, 12 fps loop (paused while hidden, still frames under reduced motion), the hook |
+| `node/notch-launcher.ts` | the Node entry: `staticDir`, `shellProblem`, `launchShell` (tested with a fake spawn) |
+| `../macos/Sources/LimnosNotch/` | the Swift shell: `NotchPlacement`, `NotchPanel`, `NotchWebView`, `HoverMonitor`, `StdinWatcher`, `NotchShell` |
 
 ## Develop
 
@@ -34,6 +49,17 @@ npm run build                      # once: engine, ui, notch, cli
 npm run dev -w @limnos/notch       # bundles the page, serves http://127.0.0.1:4318/notch.html
 npm run dev:page -w @limnos/notch  # in another terminal: rebuild the bundle on change
 ```
+
+The real thing, on a Mac:
+
+```sh
+npm run build:notch                # swift build -c release in macos/ (a no-op off macOS)
+npx limnos notch [--port N]        # or: npx limnos ui --notch
+```
+
+The shell has no tests of its own: build it and look. Check the placement, the fake notch on a Mac
+without one, hover, Spaces and full-screen apps, and that it quits on Ctrl-C and when its parent is
+killed.
 
 In the page's console, `window.limnosNotch.setExpanded(true)` opens the panel and `false` closes it.
 `?w=200&h=32&real=1` draws for a real notch (its pixels hidden) instead of the faked one. Tests run
