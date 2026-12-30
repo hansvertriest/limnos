@@ -30,6 +30,9 @@
 //    (a run of its own, so it adds no step to the demo pipeline), and Rerun with fixes from the step with a `## Step`
 //    section in its note.
 //
+// 7. With --notch, only the MacBook notch page instead (see checkNotch below): every state it
+//    reaches, collapsed and expanded, over a dark and a light menu bar, in check-output/notch/.
+//
 // Options: --keep (leave the temp project and print its path), --only <screen> (one screen),
 // --url <ui url> --run <id> [--pr <pr>] [--second <pr>] [--plain <pr>]: shoot only the review flow of run <id>
 // on a `limnos ui` that is already running (a real buddy session: it costs, and is slow).
@@ -1531,7 +1534,335 @@ async function assertFreshBuild() {
   }
 }
 
+// ---- The notch (`--notch`) ----------------------------------------------------------------------
+//
+// The MacBook notch page (packages/notch) on an in-process ui server that serves its static folder,
+// driven through the states it reaches for real: dormant (no runs), one run erupting (a stack, its
+// slicer the stub agent), FORGED, CRACKED, three runs in the fire and one more (+1), smouldering
+// (runs, none in the fire) and offline (the server stopped). Every run is started through the
+// server's own API, so the notch owns it and its ticker shows the agent's messages; every step but
+// the stub slicer is a command (`sleep`), so nothing costs. Each state is shot collapsed and
+// expanded at 2×, the transparent page laid over a dark and a light menu bar, plus the faked notch
+// of a Mac without one. Screenshots go to check-output/notch/.
+
+/** A stack of three slices with short sleeps: long enough to shoot it erupting, short enough to forge. */
+const NOTCH_FORGE = `name: notch-forge
+description: A stubbed slicer, then a stack of sleeps, for the notch's eruption and FORGED.
+inputs:
+  app: { type: git, base: main }
+steps:
+  - id: scope
+    kind: command
+    cwd: output
+    git: { commit: none }
+    run: sleep 2; echo scoped
+  - id: slice
+    kind: agent
+    prompt: Slice the scope into stackable parts.
+    git: { commit: none }
+    outputs:
+      - { name: slices, file: slices.json, type: slices }
+  - id: build
+    foreach:
+      slices: { step: slice, output: slices }
+    steps:
+      - id: implement
+        kind: command
+        cwd: app
+        run: |
+          sleep 3
+          echo "export const SLICE = '{{slice.id}}';" > {{slice.id}}.ts
+      - id: verify
+        kind: command
+        cwd: app
+        git: { commit: none }
+        run: sleep 1; test -f {{slice.id}}.ts
+  - id: report
+    kind: command
+    cwd: output
+    git: { commit: none }
+    run: sleep 1; echo reported
+`;
+
+/** Two steps, the second cracks. */
+const NOTCH_CRACK = `name: notch-crack
+description: A step that cracks, for the notch's CRACKED.
+inputs:
+  app: { type: git, base: main }
+steps:
+  - id: heat
+    kind: command
+    cwd: output
+    git: { commit: none }
+    run: sleep 2; echo hot
+  - id: temper
+    kind: command
+    cwd: output
+    git: { commit: none }
+    run: sleep 2; echo "the blade cracked in the quench" >&2; exit 1
+`;
+
+/** A run that stays in the fire until the check cancels it. */
+const NOTCH_LONG = `name: notch-long
+description: Long sleeps, to fill the fire.
+inputs:
+  app: { type: git, base: main }
+steps:
+  - id: smelt
+    kind: command
+    cwd: output
+    git: { commit: none }
+    run: sleep 1; echo smelted
+  - id: pour
+    kind: command
+    cwd: output
+    git: { commit: none }
+    run: sleep 600
+  - id: cast
+    kind: command
+    cwd: output
+    git: { commit: none }
+    run: echo cast
+`;
+
+const NOTCH_SLICES = {
+  slices: [
+    { id: 'auth-api', title: 'Auth API', description: 'Login and logout.' },
+    { id: 'session-store', title: 'Session store', description: 'Keep sessions.', dependsOn: ['auth-api'] },
+    { id: 'login-screen', title: 'Login screen', description: 'The form.', dependsOn: ['session-store'] },
+  ],
+};
+
+/** The notch's stub slicer: a few messages for the ticker, three slices, no cost to speak of. */
+const notchSlicer = {
+  async execute(invocation, sink) {
+    sink.message('assistant', 'Reading the scope to cut it into stackable slices.');
+    await new Promise(done => setTimeout(done, 1500));
+    sink.message('tool', `Write ${join(invocation.outputDir, 'slices.json')}`);
+    for (const file of invocation.outputs) {
+      await writeFile(join(invocation.outputDir, file), JSON.stringify(NOTCH_SLICES, null, 2));
+    }
+    const finalMessage = 'Three slices: auth-api, session-store, login-screen.';
+    sink.message('assistant', finalMessage);
+    return { ok: true, finalMessage, costUsd: 0.0412, tokens: { input: 1200, output: 340 }, turns: 3, durationMs: 1500 };
+  },
+};
+
+/** A MacBook Pro's notch, in pt: the shell passes the one it finds, or fakes this one. */
+const NOTCH_GEOMETRY = { w: 200, h: 32 };
+
+/** The pages kept open through every state: a backdrop, collapsed or expanded, a real or a faked notch. */
+const NOTCH_VIEWS = [
+  { name: 'dark-collapsed', backdrop: 'dark', expanded: false, real: true },
+  { name: 'dark-expanded', backdrop: 'dark', expanded: true, real: true },
+  { name: 'light-collapsed', backdrop: 'light', expanded: false, real: true },
+  { name: 'light-expanded', backdrop: 'light', expanded: true, real: true },
+  { name: 'fake-collapsed', backdrop: 'dark', expanded: false, real: false },
+];
+
+/** The menu bar behind the transparent notch page: what the overlay sits on, as in a3's references. */
+function notchBackdrop(png, { backdrop, real }, size) {
+  const dark = backdrop === 'dark';
+  const width = size.width + 360;
+  const { w, h } = NOTCH_GEOMETRY;
+  return `<!doctype html><html><head><style>
+    html, body { margin: 0; width: ${width}px; height: ${size.height + 24}px; overflow: hidden; font: 600 13px -apple-system, "Helvetica Neue", sans-serif; }
+    body { background: ${dark ? 'linear-gradient(135deg, #3a2a22, #151515)' : 'linear-gradient(135deg, #f1e6da, #cfd6df)'}; position: relative; }
+    .bar { position: absolute; inset: 0 0 auto 0; height: ${h}px; background: ${dark ? 'rgba(30, 30, 30, .82)' : 'rgba(246, 246, 246, .8)'}; color: ${dark ? '#eee' : '#1d1d1f'}; display: flex; align-items: center; justify-content: space-between; padding: 0 18px; box-sizing: border-box; }
+    .bar span { margin-right: 16px; font-weight: 400; } .bar b { margin-right: 16px; }
+    .win { position: absolute; left: 40px; right: 40px; top: ${h + 18}px; bottom: -20px; border-radius: 10px; background: ${dark ? '#1e1e1e' : '#fff'}; border: 1px solid ${dark ? '#333' : '#d4d4d4'}; }
+    .hw { position: absolute; top: 0; left: ${(width - w) / 2}px; width: ${w}px; height: ${h}px; background: #000; border-radius: 0 0 9px 9px; }
+    img { position: absolute; top: 0; left: ${(width - size.width) / 2}px; width: ${size.width}px; height: ${size.height}px; }
+  </style></head><body>
+    <div class="bar"><div><b>Finder</b><span>File</span><span>Edit</span><span>View</span></div><div>Wed 30 Dec 14:12</div></div>
+    <div class="win"></div>
+    ${real ? '<div class="hw"></div>' : ''}
+    <img src="data:image/png;base64,${png.toString('base64')}">
+  </body></html>`;
+}
+
+async function setUpNotchProject() {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'limnos-check-notch-')));
+  await mkdir(join(root, 'pipelines'));
+  await writeFile(join(root, 'pipelines/notch-forge.yaml'), NOTCH_FORGE);
+  await writeFile(join(root, 'pipelines/notch-crack.yaml'), NOTCH_CRACK);
+  await writeFile(join(root, 'pipelines/notch-long.yaml'), NOTCH_LONG);
+  await makeRepo(join(root, 'app'), { 'README.md': '# app\n' });
+  return root;
+}
+
+/** The ui server in this process with the notch's static folder, as `limnos notch` starts it. */
+async function startNotchUi(root, port) {
+  const { startUiServer } = await import(join(ROOT, 'packages/ui/dist/index.js'));
+  const server = await startUiServer({
+    config: { projectRoot: root, runsDir: join(root, 'runs'), overrides: { executors: { agent: notchSlicer } } },
+    port,
+    open: false,
+    extraStaticDirs: [join(ROOT, 'packages/notch/static')],
+  });
+  return { url: server.url.replace(/\/?$/, '/'), stop: () => server.close() };
+}
+
+/** The server's API, as the browser calls it. */
+function notchApi(url, root) {
+  const call = async (method, path, body) => {
+    const response = await fetch(url + path, { method, headers: { 'content-type': 'application/json' }, ...body !== undefined ? { body: JSON.stringify(body) } : {} });
+    const json = await response.json();
+    if (!response.ok) {
+      throw new Error(`${method} ${path}: ${response.status} ${JSON.stringify(json)}`);
+    }
+    return json;
+  };
+  return {
+    start: async pipeline => (await call('POST', 'api/runs', { pipeline: `pipelines/${pipeline}.yaml`, repos: { app: join(root, 'app') } })).runId,
+    cancel: runId => call('POST', `api/runs/${runId}/cancel`, { force: true }),
+    run: runId => call('GET', `api/runs/${runId}`),
+  };
+}
+
+/** Polls `test` (async) until it holds; fails after `ms`. */
+async function until(what, test, ms = 60000) {
+  const deadline = Date.now() + ms;
+  while (!(await test())) {
+    if (Date.now() > deadline) {
+      throw new Error(`timed out waiting for ${what}`);
+    }
+    await new Promise(done => setTimeout(done, 250));
+  }
+}
+
+const nodeStatus = (view, path) => view.nodes.find(node => node.path === path)?.status;
+
+async function checkNotch() {
+  const bundle = join(ROOT, 'packages/notch/static/notch/notch.js');
+  if (!existsSync(bundle) || (await stat(bundle)).mtimeMs < await newest(join(ROOT, 'packages/notch/src'))) {
+    throw new Error('packages/notch/static/notch/notch.js is missing or older than its sources: run `npm run build` first');
+  }
+  const out = join(OUT, 'notch');
+  await rm(out, { recursive: true, force: true });
+  await mkdir(out, { recursive: true });
+  const root = await setUpNotchProject();
+  const port = await freePort();
+  let ui = await startNotchUi(root, port);
+  const api = notchApi(ui.url, root);
+  console.log(`project: ${root}\nnotch: ${ui.url}notch.html`);
+  const browser = await chromium.launch();
+  const long = [];
+  const problems = [];
+  let offline = false;
+  try {
+    const { geometryUrl, size } = (() => {
+      const { w, h } = NOTCH_GEOMETRY;
+      // notchWindowSize: the expanded panel (440 × 176), wider for a wide notch and its ears.
+      const width = Math.max(440, w + 2 * 96);
+      return { geometryUrl: real => `${ui.url}notch.html?w=${w}&h=${h}&real=${real ? 1 : 0}`, size: { width: width + (width % 2), height: Math.max(176, h + 176 - 37) } };
+    })();
+    const views = [];
+    for (const view of NOTCH_VIEWS) {
+      const context = await browser.newContext({ viewport: size, deviceScaleFactor: 2, colorScheme: 'dark' });
+      const page = await context.newPage();
+      const found = [];
+      page.on('console', msg => msg.type() === 'error' && found.push(`${offline ? '(offline) ' : ''}console: ${msg.text()}`));
+      page.on('pageerror', error => found.push(`page error: ${error.message}`));
+      page.on('requestfailed', request => {
+        const reason = request.failure()?.errorText ?? '';
+        if (!offline && !(reason.includes('ERR_ABORTED') && /\/api\/stream\?/.test(request.url()))) {
+          found.push(`request failed: ${request.method()} ${request.url()} ${reason}`);
+        }
+      });
+      await page.goto(geometryUrl(view.real));
+      // eslint-disable-next-line no-undef -- runs in the browser
+      await page.waitForFunction(() => typeof window.limnosNotch?.setExpanded === 'function', null, { timeout: 10000 });
+      // eslint-disable-next-line no-undef -- runs in the browser
+      await page.evaluate(expanded => window.limnosNotch.setExpanded(expanded), view.expanded);
+      views.push({ ...view, page, context, found });
+    }
+    const compositor = await (await browser.newContext({ viewport: { width: size.width + 360, height: size.height + 24 }, deviceScaleFactor: 2 })).newPage();
+    const shootState = async state => {
+      // The expand settles and the 500 ms projection catches up.
+      await new Promise(done => setTimeout(done, 1200));
+      await Promise.all(views.map(async view => {
+        view.shot = await view.page.screenshot({ omitBackground: true });
+      }));
+      for (const view of views) {
+        await compositor.setContent(notchBackdrop(view.shot, view, size));
+        await compositor.screenshot({ path: join(out, `${state}-${view.name}.png`) });
+      }
+      console.log(`shot ${state}`);
+    };
+
+    await shootState('dormant');
+
+    const forge = await api.start('notch-forge');
+    await until('the forge run in its second slice', async () => nodeStatus(await api.run(forge), 'build/02-session-store/implement') === 'running');
+    await shootState('erupt-stack');
+    await until('the forge run to end', async () => (await api.run(forge)).run.status !== 'running');
+    if ((await api.run(forge)).run.status !== 'succeeded') {
+      problems.push(`the forge run ended ${(await api.run(forge)).run.status}`);
+    }
+    await new Promise(done => setTimeout(done, 1000));
+    await shootState('forged');
+
+    const crack = await api.start('notch-crack');
+    await until('the crack run to end', async () => (await api.run(crack)).run.status !== 'running');
+    await new Promise(done => setTimeout(done, 1000));
+    await shootState('cracked');
+
+    // Past the banner (10 s), then three runs in the fire and one more.
+    await new Promise(done => setTimeout(done, 9000));
+    for (let i = 0; i < 4; i++) {
+      long.push(await api.start('notch-long'));
+    }
+    await until('the long runs on their long step', async () => (await Promise.all(long.map(api.run))).every(view => nodeStatus(view, 'pour') === 'running'));
+    await new Promise(done => setTimeout(done, 1500));
+    await shootState('erupt-3-runs');
+
+    for (const id of long.splice(0)) {
+      await api.cancel(id);
+    }
+    await new Promise(done => setTimeout(done, 11500));
+    await shootState('smoulder');
+
+    offline = true;
+    await ui.stop();
+    ui = undefined;
+    await new Promise(done => setTimeout(done, 4000));
+    await shootState('offline');
+
+    for (const view of views) {
+      problems.push(...view.found.filter(line => !line.startsWith('(offline)')).map(line => `${view.name}: ${line}`));
+      const afterStop = view.found.filter(line => line.startsWith('(offline)')).length;
+      if (afterStop > 0) {
+        console.log(`       ${view.name}: ${afterStop} console error(s) after the server stopped (expected: its stream can't reconnect)`);
+      }
+      await view.context.close();
+    }
+  } catch (error) {
+    problems.push(`check: ${error instanceof Error ? error.message.split('\n')[0] : String(error)}`);
+  } finally {
+    await browser.close();
+    for (const id of long) {
+      await api.cancel(id).catch(() => undefined);
+    }
+    await ui?.stop();
+    if (keep) {
+      console.log(`kept the project in ${root}`);
+    } else {
+      await rm(root, { recursive: true, force: true });
+    }
+  }
+  for (const line of problems) {
+    console.log(`FAIL ${line}`);
+  }
+  console.log(`\nscreenshots in ${out}\n${problems.length} problem(s)`);
+  process.exitCode = problems.length > 0 ? 1 : 0;
+}
+
 async function main() {
+  if (args.includes('--notch')) {
+    await checkNotch();
+    return;
+  }
   if (remote === undefined) {
     await assertFreshBuild();
   }
