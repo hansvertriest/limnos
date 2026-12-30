@@ -1,6 +1,6 @@
 /**
  * @mechanic ui-browser-kit
- * @responsibility Be @limnos/ui's one browser-side surface for other packages: the wire contract types, the API client, the run-view reducer and its state, and the eruption rhythm.
+ * @responsibility Be the ui package's one browser-side surface for other packages: the wire contract types, the API client, the run-view reducer and its state, and the eruption rhythm.
  * @hides A second, browser-only entry of the ui package (`@limnos/ui/browser-kit`), next to its server entry, compiled from source into the consumer's bundle. Where each piece lives inside ui, so ui can move files without breaking a consumer. It holds only browser-safe code (no Node imports, no app state, no components) and knows no consumer.
  * @interface The subpath export `@limnos/ui/browser-kit`: every contract type, `UiApiClient` + `Unsubscribe`, `RunViewReducer` + `RunViewAction` and the run-view-state types, `EruptionRhythm` with its types and `seededRandom`.
  * @dependsOn ui-api-contract, ui-api-client, run-view-store, run-view-state, eruption-rhythm

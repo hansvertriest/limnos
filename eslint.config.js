@@ -75,7 +75,7 @@ export default tseslint.config(
           { group: ['**/engine', '**/engine/**', '!@limnos/engine'], message: 'Import the engine through `@limnos/engine` only.' },
           { group: ['@limnos/engine/*'], message: 'Import the engine through `@limnos/engine` only, not its subpaths.' },
           { group: ['@limnos/ui', '@limnos/ui/*'], message: 'Clients never depend on each other.' },
-          { group: ['@limnos/notch', '@limnos/notch/*', '**/notch/src/**'], message: 'The CLI loads the notch lazily through NotchModule only (rule r6).' },
+          { group: ['@limnos/notch', '@limnos/notch/*', '**/notch/**'], message: 'The CLI loads the notch lazily through NotchModule only (rule r6).' },
         ],
       }],
     },
@@ -106,6 +106,7 @@ export default tseslint.config(
         patterns: [
           { group: ['@limnos/engine'], allowTypeImports: true, message: 'The contract takes engine types with `import type` only: the browser imports it.' },
           { group: ['@limnos/engine/*', '**/engine', '**/engine/**', '../server/**', '**/server/**', 'node:*'], message: 'The contract is shared with the browser: engine types and plain values only.' },
+          { group: ['@limnos/notch', '@limnos/notch/*', '**/notch/**'], message: 'ui never depends on the notch (rule r8).' },
         ],
       }],
     },
