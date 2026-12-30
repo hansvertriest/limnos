@@ -105,3 +105,14 @@ export interface NotchViewState {
   readonly todayCostUsd: number;
   readonly banner: NotchBanner | null;
 }
+
+/** The fields that only say how much time went by: they change on every projection. */
+const CLOCK_FIELDS: ReadonlySet<string> = new Set(['elapsedMs', 'ageMs', 'agoMs']);
+
+/**
+ * A key of what the notch shows, without the clock fields: equal keys mean the same still frame.
+ * Reduced motion redraws only when it changes, not on every projection.
+ */
+export function notchStillKey(state: NotchViewState): string {
+  return JSON.stringify(state, (key, value: unknown) => (CLOCK_FIELDS.has(key) ? undefined : value));
+}

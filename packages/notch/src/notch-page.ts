@@ -1,17 +1,18 @@
 /**
  * @mechanic notch-page
  * @responsibility Be the notch's browser entry: read the geometry the shell passed, start the store, run the 12 fps loop and expose the expand hook to the shell.
- * @hides The composition root of @limnos/notch's own bundle (`static/notch.html` + `static/notch/notch.js`), served on the API's origin because ui-server mounts that folder. Building the kit's client against its own origin, parsing the query, stopping the loop while the page is hidden, the transparent background, and a still frame per state change under reduced motion. It never registers the offline shell's service worker.
+ * @hides The composition root of @limnos/notch's own bundle (`static/notch.html` + `static/notch/notch.js`), served on the API's origin because ui-server mounts that folder. Building the kit's client against its own origin, parsing the query, stopping the loop while the page is hidden, the transparent background, and a still frame per change of what it shows (`notchStillKey`, the clock left out) under reduced motion. It never registers the offline shell's service worker.
  * @interface `notch.html?w=&h=&real=` and the hook `window.limnosNotch.setExpanded(bool)`.
  * @dependsOn ui-browser-kit, notch-view-store, notch-scene, notch-renderer, notch-shell-protocol, ui-api-client
  * @rejected A `#/notch` route in the app: it loads the whole app into an always-on overlay. `file://` plus CORS: every route and the stream would need it, and the localhost guard a hole.
  */
-import { effect } from '@preact/signals';
+import { computed, effect } from '@preact/signals';
 import { seededRandom, UiApiClient } from '@limnos/ui/browser-kit';
 import { NotchRenderer } from './notch-renderer';
 import { NOTCH_FPS, NotchScene } from './notch-scene';
 import { parseNotchQuery } from './notch-shell-protocol';
 import type { NotchHook } from './notch-shell-protocol';
+import { notchStillKey } from './notch-view-state';
 import { NotchViewStore } from './notch-view-store';
 
 declare global {
@@ -44,8 +45,13 @@ class NotchPage implements NotchHook {
   public start(): void {
     this.store.start();
     if (this.still) {
-      // Reading the state inside the effect redraws the still on every change of it.
-      effect(() => this.drawStill(SETTLE_TICKS));
+      // The store re-projects twice a second; the still is redrawn only when what it shows
+      // changes, not when only the clock moved.
+      const key = computed(() => notchStillKey(this.store.state.value));
+      effect(() => {
+        void key.value;
+        this.drawStill(SETTLE_TICKS);
+      });
       return;
     }
     document.addEventListener('visibilitychange', () => this.follow());
@@ -75,8 +81,10 @@ class NotchPage implements NotchHook {
   }
 
   private drawStill(ticks: number): void {
+    // peek: inside the effect only the still key may subscribe, not the state itself.
+    const state = this.store.state.peek();
     for (let i = 0; i < Math.max(1, ticks); i++) {
-      this.scene.step(this.store.state.value, this.expanded);
+      this.scene.step(state, this.expanded);
     }
     this.renderer.draw(this.scene.frame());
   }
