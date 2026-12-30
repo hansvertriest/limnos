@@ -9,8 +9,8 @@ import { chromium } from 'playwright';
 
 const out = fileURLToPath(new URL('../static/icons/', import.meta.url));
 
-/** The theme's basalt colours (styles.css): background, ink and ember. */
-const BG = '#0f0e0d';
+/** The theme's basalt colours (styles.css): the raised surface (`--rs`) the tile sits on, ink and ember. */
+const BG = '#1c1a18';
 const INK = '#e9e4dd';
 const EM = '#ff6a2a';
 
