@@ -12,11 +12,20 @@ const TYPES: Readonly<Record<string, string>> = {
   '.ico': 'image/x-icon',
   '.woff2': 'font/woff2',
   '.map': 'application/json; charset=utf-8',
+  '.webmanifest': 'application/manifest+json; charset=utf-8',
 };
+
+/** The content type a file is served with, by its extension; `application/octet-stream` when unknown. */
+export function contentTypeOf(file: string): string {
+  return TYPES[extname(file).toLowerCase()] ?? 'application/octet-stream';
+}
 
 /**
  * Serves the prebuilt browser bundle from one folder, no CDN. A path that names no file gets
- * `index.html` (the app routes by hash), and nothing outside the folder is reachable.
+ * `index.html` (the app routes by hash), and nothing outside the folder is reachable. The folder's
+ * root also holds what the app needs to install: `manifest.webmanifest`, the icons under `icons/`,
+ * and the offline shell's `sw.js`, served from `/` so its scope is the whole app. Everything goes
+ * out with `cache-control: no-cache`, so the browser revalidates the worker and the bundle.
  * @mechanic ui-server
  */
 export class StaticFiles {
@@ -33,7 +42,7 @@ export class StaticFiles {
       return;
     }
     response.writeHead(200, {
-      'content-type': TYPES[extname(file)] ?? 'application/octet-stream',
+      'content-type': contentTypeOf(file),
       'content-length': body.length,
       'cache-control': 'no-cache',
       'x-content-type-options': 'nosniff',
