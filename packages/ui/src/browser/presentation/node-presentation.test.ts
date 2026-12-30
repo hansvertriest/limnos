@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Pipeline, Run, StepRun } from '../../contract/ui-api-contract';
 import {
-  axisTicks, cancelAction, crackTarget, displayNode, displayRun, displaySummary, formatDuration, formatTokens, formatUsd, pauseAction, pauseTargetText, previewActionDisplay, repoContextRows, reviewTarget, sliceDisplay, slicesOf, stackDisplay, STALE_AFTER_MS, stepWarningRows,
+  axisTicks, cancelAction, crackTarget, displayNode, displayRun, displaySummary, formatDuration, formatTokens, formatUsd, pauseAction, pauseTargetText, previewActionDisplay, repoContextRows, sliceDisplay, slicesOf, stackDisplay, STALE_AFTER_MS, stepWarningRows,
   tabsFor, timelineRows, transcriptLine,
 } from './node-presentation';
 
@@ -196,19 +196,6 @@ describe('node-presentation', () => {
   it('lists a node\'s step warnings in the order the step gave them', () => {
     expect(stepWarningRows(node('a', { warnings: ['first', 'second'] }))).toEqual(['first', 'second']);
     expect(stepWarningRows(node('a'))).toEqual([]);
-  });
-
-  it('lands Review on the outputs of the last top-level agent or command node', () => {
-    const nodes = [
-      node('scope'),
-      node('build', { kind: 'stack' }),
-      node('build/01-a/implement'),
-      node('verify', { kind: 'command' }),
-    ];
-    expect(reviewTarget(nodes)).toEqual({ node: 'verify', tab: 'out' });
-    expect(reviewTarget([node('scope', { status: 'reused' }), node('build', { kind: 'stack' })])).toEqual({ node: 'scope', tab: 'out' });
-    expect(reviewTarget([node('build', { kind: 'stack' })])).toEqual({ node: 'build' });
-    expect(reviewTarget([])).toBeUndefined();
   });
 
   it('lands a failed run on the first node that cracked, not on its stack', () => {

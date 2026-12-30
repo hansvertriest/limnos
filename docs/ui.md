@@ -63,12 +63,13 @@ volcano's foot down into the runs **In the fire**, all of them as wide cards wit
 an **Enter the forge →** button to the live run view. Below it, **Forged** (succeeded) and
 **Cracked** (failed) list the 5 most recent runs each, then `+N more in Runs →` to `#/runs`.
 
-- **Review** (a forged run) opens the run on its last top-level agent or command node, Outputs tab.
+- **Review** (a forged run) is a plain link to the run's review (`#/run/<id>/review`), which picks
+  its own first subject (the first PR with changes, else the first step output).
   **See the crack** (a cracked run) opens the first failed agent or command node, on its Logs
   (command) or Transcript (agent). A run summary has no nodes, so a click fetches the run view
-  (`GET /api/runs/:id`, the route the run screen loads) and picks the node with `reviewTarget` /
-  `crackTarget` in `node-presentation`. If that fetch fails, it opens the plain run; the href is
-  the plain run too, for a new tab.
+  (`GET /api/runs/:id`, the route the run screen loads) and picks the node with `crackTarget` in
+  `node-presentation`. If that fetch fails, it opens the plain run; the href is the plain run too,
+  for a new tab.
 - The volcano shows the forge's state: it erupts in bursts, every few seconds while runs are in
   the fire (the channel flows then) and about half as often when nothing is running ("The fire is
   banked"). With no runs it lies dormant ("The forge is cold", **Light the forge →** to `#/new`).

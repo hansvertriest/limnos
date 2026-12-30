@@ -3,7 +3,7 @@ import { useRef, useState } from 'preact/hooks';
 import type { RunSummary, RunView } from '../../contract/ui-api-contract';
 import type { Route } from '../router/ui-router';
 import {
-  crackTarget, displayNode, displayRun, displaySummaryStatus, formatDuration, formatTime, formatUsd, lastActivity, reviewTarget,
+  crackTarget, displayNode, displayRun, displaySummaryStatus, formatDuration, formatTime, formatUsd, lastActivity,
 } from '../presentation/node-presentation';
 import type { RunTarget } from '../presentation/node-presentation';
 import type { VolcanoActivity } from '../presentation/volcano-scene';
@@ -154,7 +154,7 @@ function ForgedRow({ run }: { readonly run: RunSummary }) {
       <span class="cid">{run.id}</span>
       <span class="cp rp">{run.pipeline}{run.mode === 'patch' && <> <PatchTag /></>}</span>
       <span class="mono fnt rd">{formatTime(run.startedAt)}</span>
-      <LandingLink run={run} pick={reviewTarget} class="sec ok">Review</LandingLink>
+      <a class="sec ok" href={router.href({ screen: 'review', runId: run.id })}>Review</a>
     </div>
   );
 }
@@ -172,7 +172,7 @@ function CrackedRow({ run }: { readonly run: RunSummary }) {
 }
 
 /**
- * A link into a finished run that lands on one node and tab. A run summary has no nodes, so a
+ * A link into a failed run that lands on one node and tab. A run summary has no nodes, so a
  * click fetches the run view (the same `GET /api/runs/:id` the run screen loads) and picks the
  * node from it. The href is the plain run, for a new tab or when the fetch fails. Repeat clicks
  * are ignored while the fetch is pending, and a late answer only navigates if the route is still

@@ -2,7 +2,7 @@
  * @mechanic node-presentation
  * @responsibility Decide how a run or node is shown: its display status, metal, marks and labels.
  * @hides Pure functions. Hides the mapping from stored state to what the user sees: cancelled derived from a failed status with the cancel error, reused shown as tempered (steel), succeeded as bronze, running as ember, a paused run as banked ember (still), skipped and pending as ash, the patch hammer, a running run not owned by this server with no event for 20 minutes shown as stale, durations, cost and the node label (the `step[:slice]` user form arrives with the run view, since the browser can't use step-path-codec).
- * @interface displayNode(node) / displayRun(run, liveness) / displaySummary(summary, mode?) → { status, tone, word, patched, warned } (`warned`: the step-warning count); sliceDisplay(sub-nodes, runStatus?) and stackDisplay(stack, nodes) (their sub-nodes' warnings summed); stepWarningRows(node); timelineRows(nodes); repoContextRows(pipeline, repos, declaredFiles); transcriptLine(entry); previewActionDisplay(action); cancelAction(run, owned) (Cancel on a running run this server owns, and on any paused run); pauseAction(run, pauseRequested, nodes, pauseAfter) (a pending target is `target`, worded by pauseTargetText as r28 says); reviewTarget(nodes) / crackTarget(nodes) → where Review and a failed run's link land; axisTicks(total); formatDuration, formatUsd, formatTokens, shortSha.
+ * @interface displayNode(node) / displayRun(run, liveness) / displaySummary(summary, mode?) → { status, tone, word, patched, warned } (`warned`: the step-warning count); sliceDisplay(sub-nodes, runStatus?) and stackDisplay(stack, nodes) (their sub-nodes' warnings summed); stepWarningRows(node); timelineRows(nodes); repoContextRows(pipeline, repos, declaredFiles); transcriptLine(entry); previewActionDisplay(action); cancelAction(run, owned) (Cancel on a running run this server owns, and on any paused run); pauseAction(run, pauseRequested, nodes, pauseAfter) (a pending target is `target`, worded by pauseTargetText as r28 says); crackTarget(nodes) → where a failed run's link lands; axisTicks(total); formatDuration, formatUsd, formatTokens, shortSha.
  * @dependsOn ui-api-contract
  * @rejected Status rules inside each screen's markup: the derived states (cancelled, tempered, stale) are exactly the ones that drift when written twice.
  */
@@ -298,20 +298,6 @@ export function repoContextRows(pipeline: Pipeline, repos: readonly string[] | u
 export interface RunTarget {
   readonly node: string;
   readonly tab?: string;
-}
-
-/**
- * Where “Review” of a finished run lands: the outputs of its last top-level agent or command node
- * (a stack has no outputs tab, so it's passed over), or the last top-level node when there is none.
- */
-export function reviewTarget(nodes: readonly StepRun[]): RunTarget | undefined {
-  const top = nodes.filter(node => !node.path.includes('/'));
-  const result = top.filter(node => node.kind !== 'stack' && (node.status === 'succeeded' || node.status === 'reused')).at(-1);
-  if (result !== undefined) {
-    return { node: result.path, tab: 'out' };
-  }
-  const last = top.at(-1);
-  return last === undefined ? undefined : { node: last.path };
 }
 
 /**
