@@ -1,7 +1,7 @@
 /**
  * @mechanic notch-launcher
  * @responsibility Be @limnos/notch's Node entry: say which folder holds the notch page, and spawn the notch shell for a running UI server, tying its life to the caller.
- * @hides Where the package's static folder and the shell's build output (`macos/.build/release/limnos-notch`) lie, relative to the package; the darwin check; the `LIMNOS_NOTCH_SHELL` override of the binary; the "not built" message naming `npm run build:notch`; spawning with `--url <server>/notch.html` and a held stdin pipe (the shell quits when it closes); stopping by closing stdin, then SIGTERM, then SIGKILL; noticing when the shell exits on its own. Spawn, file check, platform and env are injected so a fake spawn stands in for tests.
+ * @hides Where the package's static folder and the shell's build output (`macos/.build/release/limnos-notch`) lie, relative to the package; the darwin check; the `LIMNOS_NOTCH_SHELL` override of the binary; the "not built" message naming `npm run build:notch`; spawning with `--url <server>/notch.html`, detached into its own process group, and a held stdin pipe (the shell quits when it closes); stopping by closing stdin, then SIGTERM, then SIGKILL; noticing when the shell exits on its own. Spawn, file check, platform and env are injected so a fake spawn stands in for tests.
  * @interface `staticDir`; `shellProblem()` → why there is no notch here, or undefined; `launchShell(serverUrl)` → { ok, shell: { exited, stop() } } or { ok: false, reason }. `NotchLauncher` for injected collaborators.
  * @dependsOn notch-shell-protocol
  * @rejected Keeping it in the CLI: the CLI would have to know where another package puts its build output.
@@ -54,7 +54,12 @@ export interface NotchLauncherOptions {
 /** This file lies in `src/node/` and, built, in `dist/node/`: the package root is two up either way. */
 const PACKAGE_ROOT = fileURLToPath(new URL('../../', import.meta.url));
 
-const spawnWithPipe: SpawnShell = (command, args) => nodeSpawn(command, [...args], { stdio: ['pipe', 'ignore', 'inherit'] });
+/**
+ * Detached into its own process group, so a Ctrl-C in the terminal reaches only the CLI, which then
+ * stops the shell in order; the held stdin still ties the shell's life to this process.
+ */
+const spawnWithPipe: SpawnShell = (command, args) =>
+  nodeSpawn(command, [...args], { stdio: ['pipe', 'ignore', 'inherit'], detached: true });
 
 export class NotchLauncher {
   public readonly staticDir: string;
