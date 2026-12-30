@@ -19,10 +19,14 @@
     "@limnos/engine": "0.0.0"
   },
   "peerDependencies": {
-    "@limnos/ui": "0.0.0"
+    "@limnos/ui": "0.0.0",
+    "@limnos/notch": "0.0.0"
   },
   "peerDependenciesMeta": {
     "@limnos/ui": {
+      "optional": true
+    },
+    "@limnos/notch": {
       "optional": true
     }
   }

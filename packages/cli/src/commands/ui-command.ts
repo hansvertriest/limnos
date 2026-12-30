@@ -1,10 +1,12 @@
 import type { EngineConfig } from '@limnos/engine';
 import { EXIT_FAILED, EXIT_OK, EXIT_USAGE } from '../support/command.js';
 import type { Command, CommandArgs, CommandContext } from '../support/command.js';
+import { describeExit, loadNotch, prepareNotch } from './notch-module.js';
+import type { NotchModule, NotchShellHandle } from './notch-module.js';
 
 /** The part of `@limnos/ui` the CLI uses; declared here so the CLI never imports the other client (r1). */
 export interface UiModule {
-  startUiServer(options: { readonly config: EngineConfig; readonly host?: string; readonly port?: number; readonly open?: boolean; readonly speech?: UiSpeech }): Promise<{ readonly url: string; readonly lanUrls?: readonly string[]; close(): Promise<void> }>;
+  startUiServer(options: { readonly config: EngineConfig; readonly host?: string; readonly port?: number; readonly open?: boolean; readonly speech?: UiSpeech; readonly extraStaticDirs?: readonly string[] }): Promise<{ readonly url: string; readonly lanUrls?: readonly string[]; close(): Promise<void> }>;
 }
 
 /** The speech services the Review Buddy's voice uses; each optional. */
@@ -33,12 +35,15 @@ export const DEFAULT_TTS_VOICE = 'af_heart';
 
 /** Loads `@limnos/ui` only when `limnos ui` runs; the specifier is a value so the CLI's build never resolves it. */
 const UI_PACKAGE: string = '@limnos/ui';
-const loadUi = async (): Promise<UiModule> => await import(UI_PACKAGE) as UiModule;
+export const loadUi = async (): Promise<UiModule> => await import(UI_PACKAGE) as UiModule;
 
-/** `limnos ui`: starts the local UI on 127.0.0.1 (or `--host`) until Ctrl-C, which cancels the runs it started. */
+/**
+ * `limnos ui`: starts the local UI on 127.0.0.1 (or `--host`) until Ctrl-C, which cancels the runs
+ * it started. `--notch` also shows the MacBook notch on the same server; it stops before the server.
+ */
 export class UiCommand implements Command {
   public readonly name = 'ui';
-  public readonly usage = 'ui [--host <addr>] [--port N] [--no-open] [--whisper-url <url>] [--tts-url <url>] [--tts-model <model>] [--tts-voice <voice>] [--no-rundown] [--rundown-model <model>]';
+  public readonly usage = 'ui [--host <addr>] [--port N] [--no-open] [--whisper-url <url>] [--tts-url <url>] [--tts-model <model>] [--tts-voice <voice>] [--no-rundown] [--rundown-model <model>] [--notch]';
   public readonly summary = 'Start the web UI (127.0.0.1, or --host) until Ctrl-C';
   public readonly options = {
     'host': { type: 'string' },
@@ -50,11 +55,13 @@ export class UiCommand implements Command {
     'tts-voice': { type: 'string' },
     'no-rundown': { type: 'boolean' },
     'rundown-model': { type: 'string' },
+    'notch': { type: 'boolean' },
   } as const;
 
   constructor(
     private readonly load: () => Promise<UiModule> = loadUi,
     private readonly env: Readonly<Record<string, string | undefined>> = process.env,
+    private readonly loadNotchModule: () => Promise<NotchModule> = loadNotch,
   ) {}
 
   public async execute(args: CommandArgs, { config, out, interrupts }: CommandContext): Promise<number> {
@@ -81,6 +88,15 @@ export class UiCommand implements Command {
       ...ttsUrl !== undefined ? { ttsUrl, ttsModel, ttsVoice } : {},
       ...rundownOff ? { rundown: false } : rundownModel !== undefined ? { rundownModel } : {},
     };
+    let notch: NotchModule | undefined;
+    if (args.values['notch'] === true) {
+      const prepared = await prepareNotch(this.loadNotchModule);
+      if (!prepared.ok) {
+        out(`limnos ui --notch: ${prepared.reason}`);
+        return EXIT_USAGE;
+      }
+      notch = prepared.notch;
+    }
     let ui: UiModule;
     try {
       ui = await this.load();
@@ -88,8 +104,24 @@ export class UiCommand implements Command {
       out(`limnos ui: the UI package is not available (${error instanceof Error ? error.message : String(error)}); run \`npm run build\``);
       return EXIT_FAILED;
     }
-    const server = await ui.startUiServer({ config, ...host !== undefined ? { host } : {}, ...port !== undefined ? { port } : {}, open: args.values['no-open'] !== true, ...Object.keys(speech).length > 0 ? { speech } : {} });
-    out(`Limnos UI on ${server.url}  (Ctrl-C to stop; runs started from the UI are cancelled)`);
+    const server = await ui.startUiServer({ config, ...host !== undefined ? { host } : {}, ...port !== undefined ? { port } : {}, open: args.values['no-open'] !== true, ...Object.keys(speech).length > 0 ? { speech } : {}, ...notch !== undefined ? { extraStaticDirs: [notch.staticDir] } : {} });
+    let shell: NotchShellHandle | undefined;
+    let stopping = false;
+    if (notch !== undefined) {
+      const launch = notch.launchShell(server.url);
+      if (!launch.ok) {
+        out(`limnos ui --notch: ${launch.reason}`);
+        await server.close();
+        return EXIT_USAGE;
+      }
+      shell = launch.shell;
+      void shell.exited.then(exit => {
+        if (!stopping) {
+          out(`the notch shell quit (${describeExit(exit)}); the UI keeps running`);
+        }
+      });
+    }
+    out(`Limnos UI on ${server.url}${shell !== undefined ? ', and over the notch' : ''}  (Ctrl-C to stop; runs started from the UI are cancelled)`);
     out(`  voice: speech to text ${whisperUrl ?? 'off'}, reading aloud ${ttsUrl !== undefined ? `${ttsUrl} (${ttsModel}, voice ${ttsVoice}), spoken rundown ${rundownOff ? 'off' : rundownModel ?? 'haiku'}` : 'off'}`);
     if (server.lanUrls !== undefined) {
       for (const lanUrl of server.lanUrls) {
@@ -104,6 +136,8 @@ export class UiCommand implements Command {
       });
     });
     out('stopping the UI…');
+    stopping = true;
+    await shell?.stop();
     await server.close();
     return EXIT_OK;
   }

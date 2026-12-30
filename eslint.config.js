@@ -75,6 +75,7 @@ export default tseslint.config(
           { group: ['**/engine', '**/engine/**', '!@limnos/engine'], message: 'Import the engine through `@limnos/engine` only.' },
           { group: ['@limnos/engine/*'], message: 'Import the engine through `@limnos/engine` only, not its subpaths.' },
           { group: ['@limnos/ui', '@limnos/ui/*'], message: 'Clients never depend on each other.' },
+          { group: ['@limnos/notch', '@limnos/notch/*', '**/notch/src/**'], message: 'The CLI loads the notch lazily through NotchModule only (rule r6).' },
         ],
       }],
     },
