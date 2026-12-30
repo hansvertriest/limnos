@@ -1,7 +1,7 @@
 /**
  * @mechanic notch-scene
  * @responsibility Turn notch-view-state, the notch's geometry, the expanded flag and a tick into one pixel-art notch-frame.
- * @hides A pure, seeded simulation and layout at 1 art pixel per pt. Collapsed: the lava lip below the notch with drifting crust, bubble pops when a run's message count rises, lava bombs over the menu bar and drifting ash on each burst of eruption-rhythm, drips over the rim, the strata ear (one column per run, one layer per step: lava, obsidian or basalt) and the +n or banner word in the right ear. Panel: the header (the mark, LIMNOS, the status word, obsidian shards with a fissure for failed runs, the ash pile and today's cost) kept clear of a real notch; per run the magma cone, numbered vents, lava tubes, the stats and the PATCH/REFORGE stamp; the ticker typing in lava and cooling to ash. States: the offline and idle panels, the FORGED/CRACKED finale, the eruption on expand and the collapse back.
+ * @hides A pure, seeded simulation and layout at 1 art pixel per pt. Collapsed: the lava lip below the notch with drifting crust, bubble pops when a run's message count rises, lava bombs over the menu bar and drifting ash on each burst of eruption-rhythm, drips over the rim (falling lava stays within a few pt under the lip, off the window below), a faint breathing crust when banked or dormant, the strata ear (one column per run, one layer per step: lava, obsidian or basalt) and the +n (legible, in lava) or banner word in the right ear. Panel: the header (the mark, LIMNOS, the status word, obsidian shards with a fissure for failed runs, the ash pile and today's cost) kept clear of a real notch; per run the magma cone, numbered vents, lava tubes, the stats and the PATCH/REFORGE stamp; a +n strip beside the columns when more runs are in the fire; the ticker typing in lava and cooling to ash, or a forge line (`run ▸ step · erupting`) while no run has spoken. States: the offline and idle panels, the FORGED/CRACKED finale, the eruption on expand and the collapse back.
  * @interface new NotchScene(geometry, random); step(state, expanded) advances one tick (12 per second); frame() → notch-frame. bounds is the window the shell sizes once.
  * @dependsOn ui-browser-kit, eruption-rhythm, notch-view-state, notch-frame, notch-shell-protocol
  * @rejected Drawing straight from state in the page: it can't be unit-tested or seeded, and the renderer would have to know what a run is.
@@ -20,6 +20,10 @@ import type { NotchRun, NotchStepStatus, NotchViewState } from './notch-view-sta
 export const NOTCH_FPS = 12;
 /** Rows of lava lip below the notch. */
 const LIP = 6;
+/** How far below the lip falling lava (drips, bombs) may reach: it stays at the notch, off the window under it. */
+const FALL = 12;
+/** The panel's right strip that says +n when more runs are in the fire than are shown. */
+const OVERFLOW_STRIP = 40;
 /** The prototype's panel coordinates: its centre column and its notch height. */
 const P_CX = 212;
 const P_MB = 37;
@@ -48,6 +52,9 @@ const WORDS = {
   cold2: 'the notch keeps the grey crust meanwhile.',
   slices: 'tubes',
   noMsg: 'no smoke from these runs',
+  heating: 'the chamber is heating up',
+  erupting: 'erupting',
+  banked: 'banked, waiting to resume',
   term: 'started in the terminal: no agent messages here',
   patch: 'PATCH',
   reforge: 'REFORGE',
@@ -269,7 +276,8 @@ export class NotchScene {
       }
     }
     const ticker = state.ticker;
-    const tickerKey = ticker.kind === 'message' ? `${ticker.runId}:${ticker.text}` : null;
+    const forge = ticker.kind === 'waiting' ? forgeLine(state) : null;
+    const tickerKey = ticker.kind === 'message' ? `${ticker.runId}:${ticker.text}` : forge === null ? null : `forge:${forge.pipeline}:${forge.text}`;
     if (tickerKey !== this.tickerKey) {
       this.tickerKey = tickerKey;
       // A message heard a while ago (the page just opened) shows cooled, not typed again.
@@ -290,7 +298,7 @@ export class NotchScene {
   /** The right ear's word: +n for runs beyond 3, or the banner of a run that just ended. */
   private earLabel(state: NotchViewState): { readonly text: string; readonly size: number; readonly tone: NotchTone } | null {
     if (state.runs.length > 0) {
-      return state.overflow > 0 ? { text: `+${state.overflow}`, size: 1, tone: 'ink-soft' } : null;
+      return state.overflow > 0 ? { text: `+${state.overflow}`, size: 2, tone: this.t % 24 < 2 ? 'glow' : 'lava' } : null;
     }
     const banner = state.banner;
     if (banner === null || !state.online) {
@@ -349,17 +357,19 @@ export class NotchScene {
       d.age++;
       d.vy += 0.22;
       d.y += d.vy;
-      return d.age < 19 && d.y < this.lb + 44;
+      return d.age < 19 && d.y < this.lb + FALL;
     });
     this.bombs = this.bombs.filter(b => {
       b.age++;
       b.vy += 0.2;
       b.x += b.vx;
       b.y += b.vy;
-      if (b.age === 14 && this.random() < 0.5) {
-        this.ash.push(this.particle(b.x, b.y, this.between(-0.2, 0.2), this.between(0.1, 0.3), Math.round(this.between(14, 24))));
+      const landed = b.y >= this.lb + FALL;
+      if ((b.age === 14 || landed) && this.random() < 0.5) {
+        // Cools to a fleck of ash that drifts a few pt, still just under the lip.
+        this.ash.push(this.particle(b.x, Math.min(b.y, this.lb + FALL - 4), this.between(-0.2, 0.2), this.between(0.05, 0.15), Math.round(this.between(10, 20))));
       }
-      return b.age < 18 && b.y < this.lb + 48;
+      return b.age < 18 && !landed;
     });
     const drift = (list: Particle[]): Particle[] => list.filter(s => {
       s.age++;
@@ -449,7 +459,9 @@ export class NotchScene {
         continue;
       }
       const crust = ((x - Math.floor(this.t * 0.35)) % 23 + 23) % 23 < 6 || ((x + Math.floor(this.t * 0.22)) % 37 + 37) % 37 < 4;
-      const v = (this.heat + (this.flash > 0 ? 0.5 : 0) + (this.burst > 0 ? 0.2 : 0)) * (0.55 + 0.5 * nz);
+      const hot = (this.heat + (this.flash > 0 ? 0.5 : 0) + (this.burst > 0 ? 0.2 : 0)) * (0.55 + 0.5 * nz);
+      // Banked or dormant, the lip still shows a faint glowing crust, so the notch reads as alive.
+      const v = mode === 'idle' ? Math.max(hot, 0.3 + 0.22 * nz + 0.05 * Math.sin(this.t / 9)) : hot;
       [1, 0.85, 0.62, 0.38, 0.18].forEach((k, j) => {
         let c = ramp(v * k);
         if (crust && j < 2 && v < 1.1) {
@@ -768,11 +780,17 @@ export class NotchScene {
     p.mono('today', x, top + 21, 'ink-dim', 8);
   }
 
+  /** The width of one run's column side by side, leaving the right strip for +n when runs overflow. */
+  private columnWidth(n: number): number {
+    const strip = (this.state?.overflow ?? 0) > 0 ? OVERFLOW_STRIP : 0;
+    return (412 - strip - 6 * (n - 1)) / n;
+  }
+
   private coneBox(n: number, i: number): { readonly x: number; readonly y: number; readonly w: number; readonly h: number } {
     if (n <= 1) {
       return { x: 12 + this.ox, y: 54 + this.oy, w: 54, h: 40 };
     }
-    const cw = (412 - 6 * (n - 1)) / n;
+    const cw = this.columnWidth(n);
     return { x: Math.round(6 + i * (cw + 6)) + 4 + this.ox, y: 50 + this.oy, w: 30, h: 24 };
   }
 
@@ -789,7 +807,7 @@ export class NotchScene {
       const cw = Math.min(54, Math.floor((334 - 4 * (run.steps.length - 1)) / run.steps.length));
       return [84 + k * (cw + 4) + cw / 2 + this.ox, 76 + this.oy];
     }
-    const width = (412 - 6 * (n - 1)) / n;
+    const width = this.columnWidth(n);
     const x0 = Math.round(6 + i * (width + 6));
     const cv = Math.min(18, Math.floor((width - 8 - 2 * (run.steps.length - 1)) / run.steps.length));
     return [x0 + 4 + k * (cv + 2) + cv / 2 + this.ox, 86 + this.oy];
@@ -888,12 +906,34 @@ export class NotchScene {
     this.typed(p, fitText(run.error ?? '', 418 - x - 6, 9), x, 145, 9, this.bannerAt, 0.4);
   }
 
+  /** The runs in the fire beyond the 3 shown: a hot +n with smaller cones queued under it. */
+  private overflowStrip(p: Painter, overflow: number, x: number): void {
+    for (let y = 48; y < 128; y += 3) {
+      p.px(x, y, 'rock-shadow');
+    }
+    const cx = x + Math.round(OVERFLOW_STRIP / 2) + 2;
+    const text = `+${overflow}`;
+    const glow = this.t % 24 < 2;
+    p.block(text, cx - Math.round(textWidth(text, 'block', 3) / 2), 52, glow ? 'glow' : 'lava', 3);
+    p.mono('more', cx, 72, 'ink-soft', 8, { align: 'center' });
+    p.mono('erupting', cx, 82, 'ink-dim', 8, { align: 'center' });
+    for (let k = 0; k < Math.min(3, overflow); k++) {
+      const by = 100 + k * 9;
+      p.rect(cx - 5 + k, by + 4, 10 - 2 * k, 2, 'rock');
+      p.rect(cx - 3 + k, by + 2, 6 - 2 * k, 2, 'rock-mid');
+      p.px(cx, by + 1, this.t % 8 < 4 ? 'ember' : 'magma');
+    }
+  }
+
   /** Up to three runs side by side. */
   private multi(p: Painter, state: NotchViewState): void {
     const t = this.t;
     const runs = state.runs.slice(0, 3);
     const n = runs.length;
-    const width = (412 - 6 * (n - 1)) / n;
+    const width = this.columnWidth(n);
+    if (state.overflow > 0) {
+      this.overflowStrip(p, state.overflow, 418 - OVERFLOW_STRIP);
+    }
     runs.forEach((run, i) => {
       const x0 = Math.round(6 + i * (width + 6));
       if (i > 0) {
@@ -933,7 +973,8 @@ export class NotchScene {
       }
     });
     const ticker = state.ticker;
-    this.ticker(p, state, 12, 138, 406, ticker.kind === 'message' ? `${fitText(ticker.pipeline, 90, 9)} ▸` : null);
+    const speaker = ticker.kind === 'message' ? ticker.pipeline : ticker.kind === 'waiting' ? forgeLine(state)?.pipeline ?? null : null;
+    this.ticker(p, state, 12, 138, 406, speaker === null ? null : `${fitText(speaker, 90, 9)} ▸`);
   }
 
   private idlePanel(p: Painter, state: NotchViewState): void {
@@ -1078,11 +1119,12 @@ export class NotchScene {
       p.mono(state.runs.length === 1 ? WORDS.term : WORDS.noMsg, tx, y + 4, 'ink-dim', 9);
       return;
     }
-    if (ticker.kind !== 'message') {
+    const forge = ticker.kind === 'waiting' ? forgeLine(state) : null;
+    if (ticker.kind !== 'message' && forge === null) {
       p.mono('…', tx, y + 4, 'ink-dim', 10);
       return;
     }
-    const text = fitText(ticker.text, x + w - 8 - tx, 10);
+    const text = fitText(ticker.kind === 'message' ? ticker.text : forge?.text ?? '', x + w - 8 - tx, 10);
     const shown = this.typed(p, text, tx, y + 4, 10, this.tickerAt, 0.5);
     const advance = 10 * MONO_ADVANCE;
     const age = this.t - this.tickerAt;
@@ -1131,6 +1173,24 @@ export class NotchScene {
     flush();
     return shown;
   }
+}
+
+/**
+ * The ticker of runs that have said nothing yet (command steps, or before the first message): the
+ * newest run and what it is doing, as a forge line, e.g. `build · 02-auth-api erupting`.
+ */
+function forgeLine(state: NotchViewState): { readonly pipeline: string; readonly text: string } | null {
+  const run = state.runs[0];
+  if (run === undefined) {
+    return null;
+  }
+  const step = run.steps[Math.min(run.current, run.steps.length - 1)]?.label;
+  if (step === undefined) {
+    return { pipeline: run.pipeline, text: WORDS.heating };
+  }
+  const slice = run.stack?.slices[run.stack.current]?.label;
+  const verb = run.status === 'paused' ? WORDS.banked : WORDS.erupting;
+  return { pipeline: run.pipeline, text: slice === undefined ? `${step} · ${verb}` : `${step} · ${slice} ${verb}` };
 }
 
 /** A ticker character's tone by its age in ticks: white hot, lava, ember, cooling, then ash. */

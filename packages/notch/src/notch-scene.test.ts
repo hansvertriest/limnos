@@ -128,4 +128,34 @@ describe('notch-scene', () => {
     expect(forged.join(' ')).toContain('FORGED');
     expect(cracked.join(' ')).toContain('CRACKED');
   });
+
+  it('says +n on the panel when more runs are in the fire than shown', () => {
+    const panel = play(DEFAULT_GEOMETRY, STATES['three'] ?? idle).slice(60, 90).flatMap(texts);
+    expect(panel).toContain('+2');
+    expect(panel).toContain('more');
+  });
+
+  it('tickers the run and what it is doing while no run has spoken', () => {
+    const ticker = play(DEFAULT_GEOMETRY, { ...idle, activity: 'erupt', ticker: { kind: 'waiting' }, runs: [run('a'), run('b', { pipeline: 'fix-bug' })] })
+      .slice(80, 90).flatMap(texts).join(' ');
+    expect(ticker).toContain('scope-to-pr ▸');
+    expect(ticker).toContain('build · erupting');
+  });
+
+  it('keeps falling lava just under the lip while collapsed', () => {
+    const scene = new NotchScene(DEFAULT_GEOMETRY, seededRandom(3));
+    const busy = STATES['three'] ?? idle;
+    let lowest = 0;
+    for (let t = 0; t < 300; t++) {
+      scene.step(busy, false);
+      for (const p of scene.frame().primitives) {
+        if (p.kind === 'pixels') {
+          for (let i = 1; i < p.points.length; i += 2) {
+            lowest = Math.max(lowest, p.points[i] ?? 0);
+          }
+        }
+      }
+    }
+    expect(lowest).toBeLessThan(DEFAULT_GEOMETRY.notchHeight + 6 + 16);
+  });
 });
