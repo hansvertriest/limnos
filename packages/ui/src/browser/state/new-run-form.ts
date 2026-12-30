@@ -1,7 +1,7 @@
 /**
  * @mechanic new-run-form
  * @responsibility Own the New run form: build a run request from a pipeline's declared inputs and start it.
- * @hides A form controller. Hides which inputs are required (no value and no default), splitting values into inputs (file, text), repo paths (git) and bases (git), leaving out empty values so the engine applies its defaults, each git input's base (it starts as the pipeline's `base`; only a non-empty value that differs from it is sent as an override), the branch choices per git input (asked of the server for the input's effective path, the typed path else the input's default, again whenever that path changes, after a short pause in typing; an answer for a path that is no longer current is dropped; a path that is not a repo or a failed listing leaves no choices and no error, since starting the run reports the path), the Pause after choices (the pipeline's top-level steps in run order up to `to`, a stack as a whole since its slices don't exist yet, "don't pause" first and the default), and putting the server's validation errors on their fields (`pauseAfter` and `bases.<name>` on the base field included).
+ * @hides A form controller. Hides which inputs are required (no value and no default), splitting values into inputs (file, text), repo paths (git) and bases (git), leaving out empty values so the engine applies its defaults, each git input's base (it starts as the pipeline's `base`; only a non-empty value that differs from it is sent as an override), the branch choices per git input (asked of the server for the input's effective path, the typed path else the input's default, again whenever that path changes, after a short pause in typing; Limnos's own run branches (`limnos/…`) after the others; an answer for a path that is no longer current is dropped; a path that is not a repo or a failed listing leaves no choices and no error, since starting the run reports the path), the Pause after choices (the pipeline's top-level steps in run order up to `to`, a stack as a whole since its slices don't exist yet, "don't pause" first and the default), and putting the server's validation errors on their fields (`pauseAfter` and `bases.<name>` on the base field included).
  * @interface new NewRunForm(gateway); select(entry); setValue(name, value); setBase(name, ref); baseOf(name) → the current base; branchChoices(name) → { local, remote } | none; setTo(step); setPauseAfter(step | none); pauseChoices(); missing(); start() → new run id or undefined.
  * @dependsOn ui-api-client, ui-api-contract, validation-error
  * @rejected Validating paths or repos in the browser: the engine's input binder already does, and its errors come back on the same fields.
@@ -49,6 +49,14 @@ function defaultBases(entry: PipelineEntry): Record<string, string> {
 }
 
 /** The path a git input's branches are listed for: the typed path, else the input's default. */
+/** Limnos's own run and slice branches (`limnos/<run-id>/…`), offered after the others. */
+const RUN_BRANCH = /^(?:[^/]+\/)?limnos\//;
+
+/** A branch list with Limnos's run branches moved after the others, each part in its order. */
+export function runBranchesLast(branches: readonly string[]): string[] {
+  return [...branches.filter(branch => !RUN_BRANCH.test(branch)), ...branches.filter(branch => RUN_BRANCH.test(branch))];
+}
+
 function effectivePath(input: InputSpec, values: Readonly<Record<string, string>>): string {
   const typed = (values[input.name] ?? '').trim();
   return typed !== '' ? typed : (input.default ?? '').trim();
@@ -229,7 +237,7 @@ export class NewRunForm {
     this.gateway.listBranches(path).then(
       branches => {
         if (current()) {
-          this.setChoices(input.name, { local: branches.local, remote: branches.remote });
+          this.setChoices(input.name, { local: runBranchesLast(branches.local), remote: runBranchesLast(branches.remote) });
         }
       },
       () => {

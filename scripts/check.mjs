@@ -7,7 +7,8 @@
 //    Agent SDK, no cost. The project also gets an invalid pipeline for the Validate screen.
 // 2. Makes one finished run and one rerun through the engine's public API (packages/engine/dist),
 //    plus a run that fails (a command that exits 1) and one left running (a slow command, cancelled
-//    once the screenshots are taken), so home shows Forged, Cracked and In the fire.
+//    once the screenshots are taken), so home shows Forged, Cracked and In the fire. `app` has a
+//    second branch, `feature-x`: the cracked run starts from it, and New run suggests it as a base.
 // 3. Starts `limnos ui --no-open --port <free>` against the project, and a second one against a
 //    project with no runs, for home's empty state.
 // 4. Opens every screen with Playwright at desktop (1440×900) and phone (390×844), in dark and
@@ -264,6 +265,13 @@ async function setUpProject({ empty = false } = {}) {
   // `app` looks like a NestJS project, so its review runs dyffle; `notes` is plain, for the fallback.
   await makeRepo(join(root, 'app'), APP_FILES);
   await makeRepo(join(root, 'notes'), { 'README.md': '# notes\n' });
+  // A second branch in `app`, one commit ahead of main: the New run form suggests it as a base,
+  // and the cracked run starts from it.
+  git(join(root, 'app'), 'checkout', '--quiet', '-b', 'feature-x');
+  await writeFile(join(root, 'app', 'FEATURE.md'), '# feature-x\n');
+  git(join(root, 'app'), 'add', '--all');
+  git(join(root, 'app'), 'commit', '--quiet', '-m', 'feature-x');
+  git(join(root, 'app'), 'checkout', '--quiet', 'main');
   return root;
 }
 
@@ -313,7 +321,7 @@ async function makeRuns(root) {
     extraContext: { texts: ['Sessions must be revocable per device.'] },
   }), 'the rerun');
   const large = await finish(await engine.startRun({ pipeline: 'pipelines/check-large.yaml', repos: { notes: join(root, 'notes') } }), 'the large run');
-  const cracked = await finish(await engine.startRun({ pipeline: 'pipelines/check-crack.yaml', repos: { app: join(root, 'app') } }), 'the cracked run', 'failed');
+  const cracked = await finish(await engine.startRun({ pipeline: 'pipelines/check-crack.yaml', repos: { app: join(root, 'app') }, bases: { app: 'feature-x' } }), 'the cracked run', 'failed');
   // Left running until the screenshots are taken; `stop` cancels it.
   const fire = handleOf(await engine.startRun({ pipeline: 'pipelines/check-fire.yaml', inputs: { scope: 'Payments platform migration to the new ledger service.md' }, repos: { app: join(root, 'app') } }), 'the running run');
   const paused = await pausedRun(engine, root);
@@ -394,6 +402,36 @@ async function choosePauseAfter(page) {
   await select.waitFor({ timeout: 10000 });
   await page.waitForFunction(el => el !== null && el.options.length > 1, await select.elementHandle(), { timeout: 10000 });
   await select.selectOption({ index: 1 });
+}
+
+/**
+ * Types the `app` repo path, waits for its branch suggestions (main and feature-x, in the base
+ * field's datalist and its hint), then picks feature-x as the base: the cli line gains `--base`.
+ */
+async function chooseBase(page) {
+  const repoField = page.locator('.fld', { hasText: 'git repo' }).first().locator('input');
+  await repoField.waitFor({ timeout: 10000 });
+  const listed = page.waitForResponse(r => r.url().includes('/api/repos/branches') && r.status() === 200, { timeout: 10000 });
+  await repoField.fill('app');
+  await listed;
+  const baseField = page.locator('.fld', { hasText: 'base · branch or ref' }).first();
+  await baseField.locator('.fnt', { hasText: 'feature-x' }).waitFor({ timeout: 10000 });
+  const options = await baseField.locator('datalist option').evaluateAll(list => list.map(option => option.value));
+  if (!options.includes('main') || !options.includes('feature-x')) {
+    throw new Error(`the base field suggests ${JSON.stringify(options)}, not main and feature-x`);
+  }
+  await baseField.locator('input').fill('feature-x');
+  const cli = await page.locator('.cli').textContent();
+  if (!cli.includes('--base app=feature-x')) {
+    throw new Error(`the cli line has no --base: ${cli}`);
+  }
+  await baseField.locator('input').focus();
+}
+
+async function featureBaseInHeader(page) {
+  await page.locator('.facts', { hasText: 'feature-x@' }).first().waitFor({ timeout: 10000 }).catch(async () => {
+    throw new Error(`the run header doesn't show feature-x@…: ${await page.locator('.facts').first().textContent()}`);
+  });
 }
 
 function freePort() {
@@ -601,6 +639,9 @@ function screens(runs) {
     },
     { name: 'new-run', hash: '#/new?pipeline=pipelines%2Fcheck-demo.yaml' },
     { name: 'new-run-pause-after', hash: '#/new?pipeline=pipelines%2Fcheck-demo.yaml', act: choosePauseAfter },
+    { name: 'new-run-base', hash: '#/new?pipeline=pipelines%2Fcheck-demo.yaml', act: chooseBase },
+    // The cracked run started from `feature-x`: its header names that base.
+    { name: 'run-feature-x', hash: `#/run/${runs.cracked}`, ready: '.facts', act: featureBaseInHeader },
     {
       name: 'validate',
       hash: '#/validate?path=pipelines%2Fbroken.yaml',

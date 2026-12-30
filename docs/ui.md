@@ -80,8 +80,15 @@ an **Enter the forge →** button to the live run view. Below it, **Forged** (su
 
 Pipeline cards come from `GET /api/pipelines`; invalid ones link to Validate. Each declared input
 gets a field by type: a file path or text value (`inputs.<name>`), or the path of a local clone for a
-`git` input (`repos.<name>`, with its base branch shown). An input is required when it has no
-default (a repo always, unless it has a default path). An optional **Stop after** sets `to`. The
+`git` input (`repos.<name>`). An input is required when it has no default (a repo always, unless it
+has a default path). Each `git` input also has a **base** field (`bases.<name>`): it starts at the
+pipeline's `base`, and any ref git resolves can be typed in, or picked from its suggestions: the
+repo's local branches, then its remote-tracking ones, from `GET /api/repos/branches`, each with
+Limnos's own run branches (`limnos/…`) last. The form asks
+for them for the typed path (else the input's default) when the pipeline is picked, and again
+about 300 ms after the path stops changing. A path that isn't a repo just has no suggestions;
+starting the run reports it. Only a base that differs from the pipeline's is sent (as `bases`), and
+it shows as `--base <repo>=<ref>` in the `limnos run` line. An optional **Stop after** sets `to`. The
 form shows the equivalent `limnos run` line. **Start run** posts `POST /api/runs`. On success the
 app opens the new run, which follows it live. A `422` puts each validation error under its field;
 errors no field holds show above the button.

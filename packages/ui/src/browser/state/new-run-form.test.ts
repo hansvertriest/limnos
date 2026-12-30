@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { ApiFailure } from '../api/ui-api-client';
 import type { PipelineEntry, RepoBranches, StartRunBody, StartedRun } from '../../contract/ui-api-contract';
-import { BRANCH_LIST_DELAY_MS, NewRunForm, buildStartRunBody, missingInputs, pauseChoices } from './new-run-form';
+import { BRANCH_LIST_DELAY_MS, NewRunForm, buildStartRunBody, missingInputs, pauseChoices, runBranchesLast } from './new-run-form';
 import type { FormTimer } from './new-run-form';
 
 const noBranches = (): Promise<RepoBranches> => Promise.reject(new Error('not listed'));
@@ -201,6 +201,11 @@ describe('new-run-form', () => {
       answers.get('../new')?.(branches('../new'));
       await flush();
       expect(form.branchChoices('backend')?.local).toEqual(['main', '../new-local']);
+    });
+
+    it('suggests Limnos\'s own run branches after the others', () => {
+      expect(runBranchesLast(['limnos/r1/run', 'feature-x', 'limnos/r1/01-api', 'main'])).toEqual(['feature-x', 'main', 'limnos/r1/run', 'limnos/r1/01-api']);
+      expect(runBranchesLast(['origin/limnos/r1/run', 'origin/main'])).toEqual(['origin/main', 'origin/limnos/r1/run']);
     });
 
     it('a failed listing leaves no choices and no error', async () => {

@@ -122,7 +122,7 @@ function InputField({ input, value, base, missing, errors, onInput }: {
   readonly onInput: (value: string) => void;
 }) {
   const kind = input.type === 'git'
-    ? <>git repo · base <code>{input.base}</code></>
+    ? <>git repo · local clone</>
     : <>{input.type}{isRequired(input) ? ' · required' : ''}</>;
   const placeholder = input.default !== undefined
     ? `default: ${input.default}`
@@ -175,12 +175,19 @@ function BaseField({ name, fallback, value, choices, errors, onInput }: {
           : (
             <div class="fnt" style={{ fontSize: '11px', marginTop: '5px' }}>
               {value.trim() !== '' && value.trim() !== fallback ? <>overrides the pipeline's <code>{fallback}</code> · </> : <>the pipeline's base · </>}
-              {count > 0 ? `${count} ${count === 1 ? 'branch' : 'branches'} to pick from` : 'any ref git resolves'}
+              {count > 0 ? <>pick from <span class="mono">{suggested(choices)}</span></> : 'any ref git resolves'}
             </div>
           )}
       </div>
     </div>
   );
+}
+
+/** The first few branch choices, local ones first, for the base field's hint. */
+function suggested(choices: BranchChoices | undefined): string {
+  const all = [...choices?.local ?? [], ...choices?.remote ?? []];
+  const shown = all.slice(0, 3);
+  return all.length > shown.length ? `${shown.join(', ')} +${all.length - shown.length} more` : shown.join(', ');
 }
 
 /** The server's validation errors for one field. */
