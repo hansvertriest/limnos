@@ -91,7 +91,7 @@ export function ReviewScreen({ runId, subject, output, view }: {
     <>
       {!online && <OfflineBanner onRetry={() => review.reload()} />}
       <ReviewHead runId={runId} state={state} />
-      <div class={`rvx${buddy.state.value?.open === true ? ' bdg' : ''}`}>
+      <div class="rvx">
         <Picker state={state} view={view} />
         {state.shown?.kind === 'step' ? <OutputPane state={state} /> : <PrFrame state={state} view={view ?? 'diff'} />}
       </div>

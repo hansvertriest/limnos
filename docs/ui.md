@@ -180,8 +180,8 @@ has no write or shell tools.
 `GET …/review/:repo/buddy/events` (see [Review Buddy](ui-http-api.md#review-buddy)).
 
 - **Overlay.** A floating panel at the bottom right of the review. On a screen of at least 1280 px
-  it is open when the review opens, and the review gets a right gutter as wide as the panel, so it
-  never covers the commits' made-by column or the end of diff lines. On a narrower screen (a phone
+  it is open when the review opens. It floats over the review as a card (border and shadow); the
+  review always keeps the full width, and **Hide** gets the panel out of the way. On a narrower screen (a phone
   included) it starts collapsed as the **Buddy** button (with the fix count) and opens on a tap,
   **ask buddy**, or the rerun button sending you to the Fixes tab. The header shows a status dot and
   word (**ready**, **thinking…**, **answering…**, **error**, **offline**), **Stop** while a turn

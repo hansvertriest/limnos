@@ -16,7 +16,7 @@ import type { BuddyState } from './buddy-state';
 
 export type BuddyApi = Pick<UiApiClient, 'startBuddy' | 'sendBuddy' | 'stopBuddy' | 'finishBuddy' | 'decideProposal' | 'updateFix' | 'removeFix' | 'saveFixToProject' | 'streamBuddy'>;
 
-/** From this width the open overlay has a gutter of its own next to the review; below it, it starts as the pill. */
+/** From this width the overlay opens with the review, floating over it; below it, it starts as the pill. */
 export const WIDE_PX = 1280;
 
 function wideScreen(): boolean {

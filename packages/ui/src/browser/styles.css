@@ -487,10 +487,6 @@ font-family:var(--sans);font-size:13px;line-height:1.4;color:var(--tx);backgroun
 #lm .bdx{padding:2px 6px;border-radius:4px}
 #lm .bdcol{display:inline-flex;gap:5px;align-items:center;padding:4px 10px;font-size:12px}
 #lm .bdcol span{font-size:14px;line-height:1}
-/* The open overlay's own gutter on a wide screen, so it never covers dyffle's page. */
-@media (min-width:1280px){
-  #lm .rvx.bdg{padding-right:calc(min(420px,100vw - 36px) + 30px)}
-}
 #lm .bdcm{font-size:11px;color:var(--dm);padding:4px 12px;border-bottom:1px solid var(--ln)}
 #lm .bdx:hover{background:var(--rs)}
 #lm .bdd{width:8px;height:8px;border-radius:50%;background:var(--ok);flex:none}

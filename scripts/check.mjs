@@ -1093,8 +1093,8 @@ async function ensureDone(page) {
 
 /**
  * The overlay's defaults: below 1280px it starts as the "Buddy" pill and opens on tap; from 1280px
- * it opens with the review, and the review gets a right gutter so the overlay covers neither the
- * PR picker nor dyffle's frame.
+ * it opens with the review and floats over it: the review keeps the full width (no gutter), the
+ * overlay is a fixed card above it, and Hide collapses it to the pill, which opens it again.
  */
 async function buddyLayout(page) {
   const width = page.viewportSize().width;
@@ -1109,24 +1109,29 @@ async function buddyLayout(page) {
   await page.waitForSelector('.bdo', { timeout: 5000 }).catch(() => {
     throw new Error(`at ${width}px the buddy should open with the review`);
   });
-  if (await page.locator('.rvx.bdg').count() === 0) {
-    throw new Error('the open buddy gives the review no gutter (.rvx.bdg)');
-  }
   /* eslint-disable no-undef -- runs in the browser */
-  const covered = await page.evaluate(() => {
-    const overlay = document.querySelector('.bdo').getBoundingClientRect();
-    const boxes = [...document.querySelectorAll('.rvx .rvk, .rvx .rvfh, .rvx iframe.rvf')].map(el => ({ name: el.className, box: el.getBoundingClientRect() })).filter(({ box }) => box.width > 0);
-    return boxes.length < 3 ? null : boxes
-      .filter(({ box }) => box.right > overlay.left + 1 && box.bottom > overlay.top && box.top < overlay.bottom)
-      .map(({ name, box }) => `${name} ${Math.round(box.left)}–${Math.round(box.right)}`);
+  const layout = await page.evaluate(() => {
+    const overlay = document.querySelector('.bdo');
+    const review = document.querySelector('.rvx').getBoundingClientRect();
+    const style = getComputedStyle(overlay);
+    return { position: style.position, shadow: style.boxShadow, reviewRight: review.right, viewport: document.documentElement.clientWidth };
   });
   /* eslint-enable no-undef */
-  if (covered === null) {
-    throw new Error('the review shows no picker, frame head and frame to check the overlay against');
+  if (layout.position !== 'fixed' || layout.shadow === 'none') {
+    throw new Error(`the buddy should float as a card over the review (position ${layout.position}, shadow ${layout.shadow})`);
   }
-  if (covered.length > 0) {
-    throw new Error(`the overlay covers ${covered.join(', ')}`);
+  if (layout.reviewRight < layout.viewport - 2) {
+    throw new Error(`the review should use the full width under the buddy (right edge ${Math.round(layout.reviewRight)} of ${layout.viewport})`);
   }
+  await page.locator('.bdo .bdcol').click();
+  await page.waitForSelector('.bdp', { timeout: 5000 }).catch(() => {
+    throw new Error('Hide should collapse the buddy to the pill');
+  });
+  if (await page.locator('.bdo').count() > 0) {
+    throw new Error('Hide left the buddy panel open');
+  }
+  await page.locator('.bdp').click();
+  await page.waitForSelector('.bdo', { timeout: 5000 });
 }
 
 /** The PR `pr` has at least one logged fix, made through the API (its own buddy, no screen). */
