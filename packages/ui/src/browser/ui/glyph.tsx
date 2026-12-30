@@ -54,7 +54,7 @@ export function Logo() {
     <div class="logo">
       <svg width="20" height="18" viewBox="0 0 20 18" fill="none">
         <path d="M1.5 16.5 L7.5 5 L10 8.5 L12.5 5 L18.5 16.5 Z" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round" />
-        <path d="M8.7 1.5 Q10 3 10 4.6 M11.4 2.2 Q11.1 3.5 10.6 4.4" stroke="var(--em)" stroke-width="1.2" stroke-linecap="round" />
+        <path d="M7.9 0.9 L10 5 L11.6 1.9" stroke="var(--em)" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" />
       </svg>
       LIMNOS
     </div>

@@ -9,7 +9,7 @@
  */
 
 // Bump the version when the shell list changes: activate deletes every older limnos-shell cache.
-const CACHE = 'limnos-shell-v2';
+const CACHE = 'limnos-shell-v3';
 const CACHE_PREFIX = 'limnos-shell-';
 
 /** The app shell, by path. The page is kept under `/index.html`, whichever path loaded it. */
