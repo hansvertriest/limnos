@@ -27,9 +27,16 @@ message. Design: a4 "Design: Notch model" (v2) and a3 "Design: Forge notch" (v5,
   when the screens change. Inside it, a transparent web view loads
   `notch.html?w=<pt>&h=<pt>&real=0|1`. The window is sized once (`notchWindowSize`, mirrored in
   `NotchPlacement.swift`). On hover over the notch and its ears (the whole panel once expanded) it
-  calls `window.limnosNotch.setExpanded(bool)`. It quits when stdin closes. It exits 3 when the page
-  doesn't load or never installs the hook (a server without this folder answers with the app's
-  `index.html`). See `src/notch-shell-protocol.ts`.
+  calls `window.limnosNotch.setExpanded(bool)`. It quits when stdin closes. A reload cancelled by a
+  newer one (screen changes are debounced by 0.3 s) is not an error. See `src/notch-shell-protocol.ts`.
+  Its exit codes:
+
+  | code | meaning |
+  | --- | --- |
+  | 0 | stdin closed, or it was asked to quit |
+  | 2 | bad arguments |
+  | 3 | the page didn't load, answered HTTP ≥ 400, or never installed the hook (a server without this folder answers with the app's `index.html`) |
+  | 4 | there is no screen to show the notch on |
 
 | file | what |
 | --- | --- |

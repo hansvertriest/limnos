@@ -10,7 +10,7 @@ case .success(let arguments):
   MainActor.assumeIsolated {
     guard let placement = NotchPlacement.current() else {
       FileHandle.standardError.write(Data("limnos-notch: no screen to show the notch on\n".utf8))
-      exit(3)
+      exit(4)
     }
     let app = NSApplication.shared
     app.setActivationPolicy(.accessory)

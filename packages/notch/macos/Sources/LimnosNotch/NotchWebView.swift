@@ -15,8 +15,13 @@ final class NotchWebView: NSObject, WKNavigationDelegate {
     view = WKWebView(frame: frame, configuration: configuration)
     self.onFatal = onFatal
     super.init()
-    // Not public API, but the common way to make a WKWebView transparent.
-    view.setValue(false, forKey: "drawsBackground")
+    // Not public API, but the common way to make a WKWebView transparent. Guarded, so a WebKit
+    // without the private setter falls back to an opaque view instead of crashing at launch.
+    if view.responds(to: NSSelectorFromString("_setDrawsBackground:")) {
+      view.setValue(false, forKey: "drawsBackground")
+    } else {
+      FileHandle.standardError.write(Data("limnos-notch: WebKit can't draw transparently; the notch shows an opaque panel\n".utf8))
+    }
     view.autoresizingMask = [.width, .height]
     view.navigationDelegate = self
   }
@@ -71,11 +76,22 @@ final class NotchWebView: NSObject, WKNavigationDelegate {
   }
 
   func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-    onFatal("the notch page didn't load: \(error.localizedDescription)")
+    if !Self.isInterruption(error) {
+      onFatal("the notch page didn't load: \(error.localizedDescription)")
+    }
   }
 
   func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-    onFatal("the notch page failed: \(error.localizedDescription)")
+    if !Self.isInterruption(error) {
+      onFatal("the notch page failed: \(error.localizedDescription)")
+    }
+  }
+
+  /// A newer load replaced this one (a reload after a screen change): not a failure of the page.
+  private static func isInterruption(_ error: Error) -> Bool {
+    let error = error as NSError
+    return (error.domain == NSURLErrorDomain && error.code == NSURLErrorCancelled)
+      || (error.domain == "WebKitErrorDomain" && error.code == 102)
   }
 
   func webView(_ webView: WKWebView, decidePolicyFor navigationResponse: WKNavigationResponse, decisionHandler: @escaping @MainActor (WKNavigationResponsePolicy) -> Void) {
