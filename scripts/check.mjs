@@ -89,6 +89,7 @@ steps:
           mkdir -p src/{{slice.id}}
           printf "import { Injectable } from '@nestjs/common';\\n\\n// slice %s: %s\\n@Injectable()\\nexport class Slice%sService {\\n  public handle(input: string): string {\\n    return input.trim();\\n  }\\n}\\n" {{slice.index}} {{slice.title}} {{slice.index}} > src/{{slice.id}}/{{slice.id}}.service.ts
           printf "export const SLICE_%s = '%s';\\n" {{slice.index}} {{slice.id}} >> src/app.service.ts
+          printf "// brief: %s\\n" {{inputs.brief}} >> src/{{slice.id}}/{{slice.id}}.service.ts
           echo implemented {{slice.id}} on {{slice.branch}}
       - id: verify
         kind: command
@@ -320,6 +321,17 @@ async function makeRuns(root) {
     snapshot: true,
     extraContext: { texts: ['Sessions must be revocable per device.'] },
   }), 'the rerun');
+  // A patch of the last slice with another brief, reviewed against its parent: PR 2 has the change,
+  // PR 1 (reused) has no changes since the parent. (A patch of the first slice conflicts: both slices
+  // append to src/app.service.ts, and a command step can't resolve a replay conflict.)
+  const patched = await finish(await engine.rerun({
+    parent: parent.id,
+    from: stepPathCodec.parse('build:session-store').value,
+    snapshot: true,
+    mode: 'patch',
+    inputs: { brief: 'Revocable sessions per device' },
+    extraContext: { texts: ['Sessions must be revocable per device.'] },
+  }), 'the patched rerun');
   const large = await finish(await engine.startRun({ pipeline: 'pipelines/check-large.yaml', repos: { notes: join(root, 'notes') } }), 'the large run');
   const cracked = await finish(await engine.startRun({ pipeline: 'pipelines/check-crack.yaml', repos: { app: join(root, 'app') }, bases: { app: 'feature-x' } }), 'the cracked run', 'failed');
   // Left running until the screenshots are taken; `stop` cancels it.
@@ -328,7 +340,7 @@ async function makeRuns(root) {
   const pausing = await pausingRun(engine, root);
   const target = await targetRun(engine, root);
   return {
-    parent: parent.id, rerun: rerun.id, large: large.id, paused: paused.id, pausing: pausing.runId, target: target.runId, cracked: cracked.id, fire: fire.runId,
+    parent: parent.id, rerun: rerun.id, patched: patched.id, large: large.id, paused: paused.id, pausing: pausing.runId, target: target.runId, cracked: cracked.id, fire: fire.runId,
     stop: async () => {
       await pausing.stop();
       await target.stop();
@@ -665,6 +677,7 @@ function screens(runs) {
       },
     },
     ...reviewScreens(runs.parent),
+    ...parentScreens(runs.patched, runs.parent),
     ...stepScreens(runs.parent, runs.paused, runs.large),
     ...pipelineScreens(runs.rerun),
   ];
@@ -1046,6 +1059,56 @@ function reviewScreens(runId, pr = 'app:1', plainPr = 'notes', second = 'app:2')
     screensOf.splice(4, 0, { name: 'review-plain', hash: review({ pr: plainPr }), act: page => reviewReady(page, plainPr) });
   }
   return screensOf;
+}
+
+/**
+ * A rerun reviewed against its parent: the toggle (Whole feature / Changes since <parent>) by the
+ * picker switches the PR list, keeps the PR shown and writes `vs=parent`; the mark `no changes since
+ * parent` on the reused slice's PR; and a run without a parent falls back to the
+ * whole feature, the URL dropping its `vs`.
+ */
+function parentScreens(runId, parentId) {
+  const review = query => `#/run/${runId}/review?${new URLSearchParams(query).toString()}`;
+  return [
+    { name: 'review-parent', hash: review({ subject: 'app:2' }), act: async page => {
+      await reviewReady(page, 'app:2');
+      await page.locator('.rvmd .segb a[data-mode="parent"]').click();
+      await page.waitForFunction(() => {
+        const query = new URLSearchParams(location.hash.split('?')[1] ?? ''); // eslint-disable-line no-undef -- runs in the browser
+        return query.get('vs') === 'parent' && query.get('subject') === 'app:2';
+      }, undefined, { timeout: 5000 }).catch(() => {
+        throw new Error('the toggle did not write vs=parent and keep app:2 in the URL');
+      });
+      await page.waitForSelector('.rvmd .segb[data-loading="false"] a.on[data-mode="parent"]', { timeout: WAIT });
+      // The reused slice's PR, in the picker's list (desktop) and its select (phone).
+      const first = await page.locator('.rvk [data-pr="app:1"]').first().textContent();
+      if (!(first ?? '').includes('no changes since parent')) {
+        throw new Error(`PR 1 in parent mode reads "${first}", not "no changes since parent"`);
+      }
+      // The frame shows the parent-mode page.
+      await page.waitForFunction(() => /\/parent\/app%3A2\/diff$/.test(document.querySelector('iframe.rvf')?.getAttribute('src') ?? ''), undefined, { timeout: 10000 }).catch(() => { // eslint-disable-line no-undef -- runs in the browser
+        throw new Error('the frame does not show the parent-mode page of app:2');
+      });
+      await reviewReady(page, 'app:2');
+      await collapseBuddy(page);
+    } },
+    { name: 'review-parent-unchanged', hash: review({ subject: 'app:1', vs: 'parent' }), ready: '.rvfh .cmk[data-mark="unchanged"]', act: async page => {
+      const label = await page.locator('.rvmd .segb a[data-mode="parent"]').textContent();
+      if (!/^Changes since checkout-v2-scope/i.test(label ?? '')) {
+        throw new Error(`the parent toggle reads "${label}"`);
+      }
+      await collapseBuddy(page);
+    } },
+    { name: 'review-no-parent', hash: `#/run/${parentId}/review?subject=app%3A1&vs=parent`, expect: [{ method: 'GET', path: `/api/runs/${parentId}/review`, status: 400 }], act: async page => {
+      await page.waitForFunction(() => !/[?&]vs=/.test(location.hash), undefined, { timeout: 10000 }).catch(() => { // eslint-disable-line no-undef -- runs in the browser
+        throw new Error('a run without a parent kept vs=parent in the URL');
+      });
+      await reviewReady(page, 'app:1');
+      if (await page.locator('.rvmd').count() > 0) {
+        throw new Error('a run without a parent shows the mode toggle');
+      }
+    } },
+  ];
 }
 
 const WAIT = remote ? 240000 : 30000;
@@ -1554,7 +1617,7 @@ async function main() {
   try {
     console.log(`project: ${root}`);
     runs = await makeRuns(root);
-    console.log(`runs: ${runs.parent} (first), ${runs.rerun} (rerun from build:session-store), ${runs.cracked} (cracked), ${runs.fire} (in the fire)`);
+    console.log(`runs: ${runs.parent} (first), ${runs.rerun} (rerun from build:session-store), ${runs.patched} (patch of build:session-store), ${runs.cracked} (cracked), ${runs.fire} (in the fire)`);
     ui = await startUi(root);
     console.log(`ui: ${ui.url}`);
     emptyUi = await startUi(emptyRoot);
