@@ -1,7 +1,39 @@
 import { describe, expect, it } from 'vitest';
 import { ApiFailure } from '../api/ui-api-client';
-import type { PipelineEntry, StartRunBody, StartedRun } from '../../contract/ui-api-contract';
-import { NewRunForm, buildStartRunBody, missingInputs, pauseChoices } from './new-run-form';
+import type { PipelineEntry, RepoBranches, StartRunBody, StartedRun } from '../../contract/ui-api-contract';
+import { BRANCH_LIST_DELAY_MS, NewRunForm, buildStartRunBody, missingInputs, pauseChoices } from './new-run-form';
+import type { FormTimer } from './new-run-form';
+
+const noBranches = (): Promise<RepoBranches> => Promise.reject(new Error('not listed'));
+
+/** A timer the test fires by hand. */
+class ManualTimer implements FormTimer {
+  private next = 0;
+  public readonly due = new Map<number, { callback: () => void; ms: number }>();
+  public set(callback: () => void, ms: number): unknown {
+    this.next += 1;
+    this.due.set(this.next, { callback, ms });
+    return this.next;
+  }
+  public clear(handle: unknown): void {
+    this.due.delete(handle as number);
+  }
+  public fire(): void {
+    const all = [...this.due.values()];
+    this.due.clear();
+    all.forEach(entry => entry.callback());
+  }
+}
+
+/** A startRun stub that keeps every body it is sent. */
+function recorder(sent: StartRunBody[]): (body: StartRunBody) => Promise<StartedRun> {
+  return body => {
+    sent.push(body);
+    return Promise.resolve({ runId: 'r1' });
+  };
+}
+
+const flush = (): Promise<void> => new Promise(resolve => setTimeout(resolve, 0));
 
 const entry: PipelineEntry = {
   path: 'pipelines/feature.yaml', valid: true, name: 'feature', errors: [],
@@ -39,6 +71,7 @@ describe('new-run-form', () => {
         sent.push(body);
         return answer instanceof Error ? Promise.reject(answer) : Promise.resolve(answer);
       },
+      listBranches: noBranches,
     });
     form.select(entry);
     expect(await form.start()).toBeUndefined();
@@ -55,7 +88,7 @@ describe('new-run-form', () => {
   });
 
   it('keeps the values of inputs the next pipeline also declares', () => {
-    const form = new NewRunForm({ startRun: () => Promise.resolve({ runId: 'x' }) });
+    const form = new NewRunForm({ startRun: () => Promise.resolve({ runId: 'x' }), listBranches: noBranches });
     form.select(entry);
     form.setValue('scope', 'a.md');
     form.setValue('backend', '../be');
@@ -82,6 +115,7 @@ describe('new-run-form', () => {
         sent.push(body);
         return refuse ? Promise.reject(new ApiFailure(422, 'bad', [{ code: 'invalid-value', path: 'pauseAfter', message: 'no' }])) : Promise.resolve({ runId: 'r1' });
       },
+      listBranches: noBranches,
     });
     form.select(three);
     expect(form.pauseAfter.value).toBe('');
@@ -101,5 +135,93 @@ describe('new-run-form', () => {
     expect(form.pauseHint.value).toBeUndefined();
     form.select({ ...three, path: 'pipelines/other.yaml' });
     expect(form.pauseAfter.value).toBe('');
+  });
+
+  describe('base', () => {
+    const withDefault: PipelineEntry = { ...entry, inputs: [{ name: 'backend', type: 'git', base: 'main', context: [], default: '../be' }] };
+    const branches = (path: string): RepoBranches => ({ path, current: 'main', local: ['main', `${path}-local`], remote: [`origin/${path}`] });
+
+    it('starts at the pipeline\'s base, and is not sent while unchanged', async () => {
+      const sent: StartRunBody[] = [];
+      const form = new NewRunForm({ startRun: recorder(sent), listBranches: noBranches });
+      form.select(withDefault);
+      expect(form.baseOf('backend')).toBe('main');
+      await form.start();
+      expect(sent.at(-1)).toEqual({ pipeline: 'pipelines/feature.yaml' });
+      form.setBase('backend', ' ');
+      await form.start();
+      expect(sent.at(-1)).toEqual({ pipeline: 'pipelines/feature.yaml' });
+    });
+
+    it('sends a changed base as an override', async () => {
+      const sent: StartRunBody[] = [];
+      const form = new NewRunForm({ startRun: recorder(sent), listBranches: noBranches });
+      form.select(withDefault);
+      form.setBase('backend', 'feature-x');
+      expect(form.baseOf('backend')).toBe('feature-x');
+      await form.start();
+      expect(sent.at(-1)).toEqual({ pipeline: 'pipelines/feature.yaml', bases: { backend: 'feature-x' } });
+    });
+
+    it('lists the default path\'s branches on select, and the typed path\'s after a pause in typing', async () => {
+      const asked: string[] = [];
+      const timer = new ManualTimer();
+      const listBranches = (path: string): Promise<RepoBranches> => {
+        asked.push(path);
+        return Promise.resolve(branches(path));
+      };
+      const form = new NewRunForm({ startRun: () => Promise.resolve({ runId: 'r' }), listBranches }, timer);
+      form.select(withDefault);
+      await flush();
+      expect(asked).toEqual(['../be']);
+      expect(form.branchChoices('backend')).toEqual({ local: ['main', '../be-local'], remote: ['origin/../be'] });
+      form.setValue('backend', '../o');
+      form.setValue('backend', '../other');
+      expect(asked).toEqual(['../be']);
+      expect([...timer.due.values()].map(d => d.ms)).toEqual([BRANCH_LIST_DELAY_MS]);
+      timer.fire();
+      await flush();
+      expect(asked).toEqual(['../be', '../other']);
+      expect(form.branchChoices('backend')?.remote).toEqual(['origin/../other']);
+    });
+
+    it('drops an answer for a path that is no longer current', async () => {
+      const answers = new Map<string, (b: RepoBranches) => void>();
+      const timer = new ManualTimer();
+      const form = new NewRunForm({
+        startRun: () => Promise.resolve({ runId: 'r' }),
+        listBranches: path => new Promise(resolve => answers.set(path, resolve)),
+      }, timer);
+      form.select(withDefault);
+      form.setValue('backend', '../new');
+      timer.fire();
+      answers.get('../be')?.(branches('../be'));
+      await flush();
+      expect(form.branchChoices('backend')).toBeUndefined();
+      answers.get('../new')?.(branches('../new'));
+      await flush();
+      expect(form.branchChoices('backend')?.local).toEqual(['main', '../new-local']);
+    });
+
+    it('a failed listing leaves no choices and no error', async () => {
+      const form = new NewRunForm({ startRun: () => Promise.resolve({ runId: 'r' }), listBranches: () => Promise.reject(new ApiFailure(422, 'bad', [{ code: 'not-a-repo', path: 'path', message: 'not a repo' }])) });
+      form.select(withDefault);
+      await flush();
+      expect(form.branchChoices('backend')).toBeUndefined();
+      expect(form.errors.value.byField.size).toBe(0);
+      expect(form.errors.value.general).toEqual([]);
+    });
+
+    it('puts a bases.<name> error from starting the run on the base field', async () => {
+      const form = new NewRunForm({
+        startRun: () => Promise.reject(new ApiFailure(422, 'bad', [{ code: 'invalid-value', path: 'bases.backend', message: 'unknown ref nope' }])),
+        listBranches: noBranches,
+      });
+      form.select(withDefault);
+      form.setBase('backend', 'nope');
+      expect(await form.start()).toBeUndefined();
+      expect(form.errors.value.byField.get('bases.backend')?.[0]?.message).toBe('unknown ref nope');
+      expect(form.errors.value.general).toEqual([]);
+    });
   });
 });

@@ -1,8 +1,8 @@
 /**
  * @mechanic new-run-form
  * @responsibility Own the New run form: build a run request from a pipeline's declared inputs and start it.
- * @hides A form controller. Hides which inputs are required (no value and no default), splitting values into inputs (file, text) and repo paths (git), leaving out empty values so the engine applies its defaults, the Pause after choices (the pipeline's top-level steps in run order up to `to`, a stack as a whole since its slices don't exist yet, "don't pause" first and the default), and putting the server's validation errors on their fields (`pauseAfter` included).
- * @interface new NewRunForm(gateway); select(entry); setValue(name, value); setTo(step); setPauseAfter(step | none); pauseChoices(); missing(); start() → new run id or undefined.
+ * @hides A form controller. Hides which inputs are required (no value and no default), splitting values into inputs (file, text), repo paths (git) and bases (git), leaving out empty values so the engine applies its defaults, each git input's base (it starts as the pipeline's `base`; only a non-empty value that differs from it is sent as an override), the branch choices per git input (asked of the server for the input's effective path, the typed path else the input's default, again whenever that path changes, after a short pause in typing; an answer for a path that is no longer current is dropped; a path that is not a repo or a failed listing leaves no choices and no error, since starting the run reports the path), the Pause after choices (the pipeline's top-level steps in run order up to `to`, a stack as a whole since its slices don't exist yet, "don't pause" first and the default), and putting the server's validation errors on their fields (`pauseAfter` and `bases.<name>` on the base field included).
+ * @interface new NewRunForm(gateway); select(entry); setValue(name, value); setBase(name, ref); baseOf(name) → the current base; branchChoices(name) → { local, remote } | none; setTo(step); setPauseAfter(step | none); pauseChoices(); missing(); start() → new run id or undefined.
  * @dependsOn ui-api-client, ui-api-contract, validation-error
  * @rejected Validating paths or repos in the browser: the engine's input binder already does, and its errors come back on the same fields.
  */
@@ -10,11 +10,48 @@ import { signal } from '@preact/signals';
 import type { ReadonlySignal } from '@preact/signals';
 import { ApiFailure, NO_ERRORS } from '../api/ui-api-client';
 import type { FieldErrors } from '../api/ui-api-client';
-import type { InputSpec, PipelineEntry, PipelineStepEntry, StartRunBody, StartedRun } from '../../contract/ui-api-contract';
+import type { InputSpec, PipelineEntry, PipelineStepEntry, RepoBranches, StartRunBody, StartedRun } from '../../contract/ui-api-contract';
 
-/** The server call the form makes (a slice of ui-api-client). */
+/** The server calls the form makes (a slice of ui-api-client). */
 export interface StartRunGateway {
   startRun(body: StartRunBody): Promise<StartedRun>;
+  listBranches(path: string): Promise<RepoBranches>;
+}
+
+/** The timer the branch listing waits on after typing (injectable for tests). */
+export interface FormTimer {
+  set(callback: () => void, ms: number): unknown;
+  clear(handle: unknown): void;
+}
+
+const browserTimer: FormTimer = {
+  set: (callback, ms) => setTimeout(callback, ms),
+  clear: handle => clearTimeout(handle as ReturnType<typeof setTimeout>),
+};
+
+/** How long the form waits after the last keystroke in a repo path before listing its branches. */
+export const BRANCH_LIST_DELAY_MS = 300;
+
+/** The branches a git input can be based on, as the base field suggests them. */
+export interface BranchChoices {
+  readonly local: readonly string[];
+  readonly remote: readonly string[];
+}
+
+/** The field a git input's base and its errors live on. */
+export function baseFieldOf(name: string): string {
+  return `bases.${name}`;
+}
+
+/** The pipeline's default base of each git input. */
+function defaultBases(entry: PipelineEntry): Record<string, string> {
+  return Object.fromEntries(entry.inputs.flatMap(input => input.type === 'git' ? [[input.name, input.base]] : []));
+}
+
+/** The path a git input's branches are listed for: the typed path, else the input's default. */
+function effectivePath(input: InputSpec, values: Readonly<Record<string, string>>): string {
+  const typed = (values[input.name] ?? '').trim();
+  return typed !== '' ? typed : (input.default ?? '').trim();
 }
 
 /** The field an input's value and its errors live on: `repos.<name>` for a git input, else `inputs.<name>`. */
@@ -41,20 +78,29 @@ export function pauseChoices(entry: PipelineEntry, to: string): PipelineStepEntr
   return entry.steps.slice(0, Math.max(stop, 0));
 }
 
-/** The run request: git inputs as repo paths, the rest as input values, empty ones left out. */
-export function buildStartRunBody(entry: PipelineEntry, values: Readonly<Record<string, string>>, to: string, pauseAfter = ''): StartRunBody {
+/**
+ * The run request: git inputs as repo paths, the rest as input values, empty ones left out; a
+ * git input's base only when it is non-empty and differs from the pipeline's.
+ */
+export function buildStartRunBody(entry: PipelineEntry, values: Readonly<Record<string, string>>, to: string, pauseAfter = '', bases: Readonly<Record<string, string>> = {}): StartRunBody {
   const inputs: Record<string, string> = {};
   const repos: Record<string, string> = {};
+  const overrides: Record<string, string> = {};
   for (const input of entry.inputs) {
     const value = (values[input.name] ?? '').trim();
     if (value !== '') {
       (input.type === 'git' ? repos : inputs)[input.name] = value;
+    }
+    const base = input.type === 'git' ? (bases[input.name] ?? '').trim() : '';
+    if (input.type === 'git' && base !== '' && base !== input.base) {
+      overrides[input.name] = base;
     }
   }
   return {
     pipeline: entry.path,
     ...Object.keys(inputs).length > 0 ? { inputs } : {},
     ...Object.keys(repos).length > 0 ? { repos } : {},
+    ...Object.keys(overrides).length > 0 ? { bases: overrides } : {},
     ...to !== '' ? { to } : {},
     ...pauseAfter !== '' ? { pauseAfter } : {},
   };
@@ -69,8 +115,21 @@ export class NewRunForm {
   private readonly pauseHintState = signal<string | undefined>(undefined);
   private readonly errorState = signal<FieldErrors>(NO_ERRORS);
   private readonly startingState = signal(false);
+  private readonly baseState = signal<Readonly<Record<string, string>>>({});
+  private readonly choiceState = signal<Readonly<Record<string, BranchChoices>>>({});
+  /** Per git input: the path its choices are (being) listed for, and its pending timer. */
+  private readonly listedPath = new Map<string, string>();
+  private readonly pending = new Map<string, unknown>();
 
-  constructor(private readonly gateway: StartRunGateway) {}
+  constructor(
+    private readonly gateway: StartRunGateway,
+    private readonly timer: FormTimer = browserTimer,
+  ) {}
+
+  /** Each git input's base, by input name. */
+  public get bases(): ReadonlySignal<Readonly<Record<string, string>>> {
+    return this.baseState;
+  }
 
   public get entry(): ReadonlySignal<PipelineEntry | undefined> {
     return this.entryState;
@@ -114,10 +173,81 @@ export class NewRunForm {
     this.pauseState.value = '';
     this.pauseHintState.value = undefined;
     this.errorState.value = NO_ERRORS;
+    this.baseState.value = defaultBases(entry);
+    for (const handle of this.pending.values()) {
+      this.timer.clear(handle);
+    }
+    this.pending.clear();
+    this.listedPath.clear();
+    this.choiceState.value = {};
+    for (const input of entry.inputs) {
+      if (input.type === 'git') {
+        this.listBranches(input);
+      }
+    }
   }
 
   public setValue(name: string, value: string): void {
     this.valueState.value = { ...this.valueState.value, [name]: value };
+    const input = this.entryState.value?.inputs.find(i => i.name === name);
+    if (input?.type === 'git' && effectivePath(input, this.valueState.value) !== this.listedPath.get(name)) {
+      this.timer.clear(this.pending.get(name));
+      this.listedPath.set(name, effectivePath(input, this.valueState.value));
+      this.setChoices(name, undefined);
+      this.pending.set(name, this.timer.set(() => {
+        this.pending.delete(name);
+        this.listBranches(input);
+      }, BRANCH_LIST_DELAY_MS));
+    }
+  }
+
+  /** Sets a git input's base: any ref git resolves, listed or not. */
+  public setBase(name: string, ref: string): void {
+    this.baseState.value = { ...this.baseState.value, [name]: ref };
+  }
+
+  /** A git input's current base. */
+  public baseOf(name: string): string {
+    return this.baseState.value[name] ?? '';
+  }
+
+  /** The branches a git input's repo offers as a base; undefined until (or unless) they are listed. */
+  public branchChoices(name: string): BranchChoices | undefined {
+    return this.choiceState.value[name];
+  }
+
+  /** Lists the branches of a git input's effective path now; an answer for a path no longer current is dropped. */
+  private listBranches(input: InputSpec): void {
+    const path = effectivePath(input, this.valueState.value);
+    this.listedPath.set(input.name, path);
+    if (path === '') {
+      this.setChoices(input.name, undefined);
+      return;
+    }
+    const entry = this.entryState.value;
+    const current = (): boolean => this.entryState.value === entry && this.listedPath.get(input.name) === path;
+    this.gateway.listBranches(path).then(
+      branches => {
+        if (current()) {
+          this.setChoices(input.name, { local: branches.local, remote: branches.remote });
+        }
+      },
+      () => {
+        if (current()) {
+          this.setChoices(input.name, undefined);
+        }
+      },
+    );
+  }
+
+  private setChoices(name: string, choices: BranchChoices | undefined): void {
+    const next = { ...this.choiceState.value };
+    if (choices === undefined) {
+      delete next[name];
+    } else {
+      next[name] = choices;
+    }
+    this.choiceState.value = next;
   }
 
   /** Sets `to`; a pause choice it leaves out is reset to "don't pause", with a hint. */
@@ -149,7 +279,8 @@ export class NewRunForm {
 
   /** The fields a validation error can land on. */
   public fields(): string[] {
-    return ['pipeline', 'to', 'pauseAfter', ...(this.entryState.value?.inputs ?? []).map(fieldOf)];
+    const inputs = this.entryState.value?.inputs ?? [];
+    return ['pipeline', 'to', 'pauseAfter', ...inputs.map(fieldOf), ...inputs.filter(input => input.type === 'git').map(input => baseFieldOf(input.name))];
   }
 
   /** Starts the run; its id, or undefined when it was refused (the errors say why). */
@@ -160,7 +291,7 @@ export class NewRunForm {
     }
     this.startingState.value = true;
     try {
-      const started = await this.gateway.startRun(buildStartRunBody(entry, this.valueState.value, this.toState.value, this.pauseState.value));
+      const started = await this.gateway.startRun(buildStartRunBody(entry, this.valueState.value, this.toState.value, this.pauseState.value, this.baseState.value));
       this.errorState.value = NO_ERRORS;
       return started.runId;
     } catch (error) {

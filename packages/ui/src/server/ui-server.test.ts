@@ -1,5 +1,6 @@
 // The UI server against the real engine on a throwaway project, over real HTTP on an ephemeral
 // port. Steps run through a gated stub executor: no shell commands, no Agent SDK.
+import { execFileSync } from 'node:child_process';
 import { Agent, request as httpRequest } from 'node:http';
 import { existsSync } from 'node:fs';
 import { readdir, readFile, writeFile } from 'node:fs/promises';
@@ -9,7 +10,7 @@ import { createEngine } from '@limnos/engine';
 import type { EngineConfig } from '@limnos/engine';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { MAX_SHOWN_BYTES, routes } from '../contract/ui-api-contract.js';
-import type { ApiError, BuddyFrame, BuddyView, FixesMarkdown, RunFixes, NodeContextEntry, NodeLog, NodeOutput, OutputReview, PipelineEntry, PrReview, RunListFrame, RunReview, RunStreamFrame, RunView, SpeechStatus, StartedRun, StepProvenance, StepReviewList, StreamFrame, StreamTopic } from '../contract/ui-api-contract.js';
+import type { ApiError, RepoBranches, BuddyFrame, BuddyView, FixesMarkdown, RunFixes, NodeContextEntry, NodeLog, NodeOutput, OutputReview, PipelineEntry, PrReview, RunListFrame, RunReview, RunStreamFrame, RunView, SpeechStatus, StartedRun, StepProvenance, StepReviewList, StreamFrame, StreamTopic } from '../contract/ui-api-contract.js';
 import { FakeBuddyAgent, says } from '../testing/fake-buddy-agent.js';
 import { GatedExecutor, SseReader, testProject } from '../testing/ui-test-kit.js';
 import type { SseFrame, TestProject } from '../testing/ui-test-kit.js';
@@ -207,6 +208,43 @@ describe('the UI server', () => {
     expect((await call('GET', routes.output(runId, 'first', 'nope'))).status).toBe(404);
     expect((await call('GET', routes.extraContext(runId))).body).toEqual([]);
     expect((await call<{ valid: boolean; pipeline: { name: string } }>('GET', routes.runPipeline(runId))).body).toMatchObject({ valid: true, pipeline: { name: 'ui-demo' } });
+  });
+
+  it('lists a repo\'s branches: 422 on `path` for a non-repo, 400 without a path', async () => {
+    const env = { ...process.env };
+    delete env['GIT_DIR'];
+    delete env['GIT_WORK_TREE'];
+    execFileSync('git', ['branch', 'feature-x'], { cwd: join(project.root, 'a'), env });
+    const listed = await call<RepoBranches>('GET', routes.branches('a'));
+    expect(listed.status).toBe(200);
+    expect(listed.body).toMatchObject({ path: join(project.root, 'a'), current: 'main', remote: [] });
+    expect([...listed.body.local].sort()).toEqual(['feature-x', 'main']);
+    const notRepo = await call<{ errors: { path: string }[] }>('GET', routes.branches('pipelines'));
+    expect(notRepo.status).toBe(422);
+    expect(notRepo.body.errors.map(error => error.path)).toEqual(['path']);
+    expect((await call('GET', '/api/repos/branches')).status).toBe(400);
+  });
+
+  it('starts a run from the base `bases` names, and answers 422 on `bases.<repo>` for a ref git can\'t resolve', async () => {
+    const env = { ...process.env };
+    delete env['GIT_DIR'];
+    delete env['GIT_WORK_TREE'];
+    const repo = join(project.root, 'a');
+    execFileSync('git', ['checkout', '--quiet', '-b', 'feature-x'], { cwd: repo, env });
+    await writeFile(join(repo, 'feature.md'), 'x');
+    execFileSync('git', ['add', '--all'], { cwd: repo, env });
+    execFileSync('git', ['commit', '--quiet', '-m', 'feature'], { cwd: repo, env });
+    const featureSha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo, env }).toString().trim();
+    execFileSync('git', ['checkout', '--quiet', 'main'], { cwd: repo, env });
+
+    const bad = await call<{ errors: { path: string }[] }>('POST', routes.runs(), { pipeline: 'pipelines/ui-demo.yaml', repos: { a: 'a' }, inputs: { note: 'hey' }, bases: { a: 'nope' } });
+    expect(bad.status).toBe(422);
+    expect(bad.body.errors.map(error => error.path)).toContain('bases.a');
+
+    const started = await call<StartedRun>('POST', routes.runs(), { pipeline: 'pipelines/ui-demo.yaml', repos: { a: 'a' }, inputs: { note: 'hey' }, bases: { a: 'feature-x' } });
+    expect(started.status).toBe(201);
+    const view = await settle(started.body.runId);
+    expect(view.run.repos['a']).toMatchObject({ base: 'feature-x', baseSha: featureSha });
   });
 
   it('previews and starts a rerun with extra context from JSON and uploaded files, then removes the staged uploads', async () => {

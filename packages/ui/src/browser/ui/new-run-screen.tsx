@@ -1,8 +1,10 @@
+import { Fragment } from 'preact';
 import { useEffect, useMemo } from 'preact/hooks';
 import type { InputSpec, PipelineEntry } from '../../contract/ui-api-contract';
 import type { FieldErrors } from '../api/ui-api-client';
 import { api, router } from '../services';
-import { NewRunForm, fieldOf, isRequired } from '../state/new-run-form';
+import { NewRunForm, baseFieldOf, fieldOf, isRequired } from '../state/new-run-form';
+import type { BranchChoices } from '../state/new-run-form';
 import { OfflineBanner } from './offline-banner';
 import { Empty, Skeleton, Ticked } from './glyph';
 import { useResource } from './use-resource';
@@ -32,6 +34,7 @@ export function NewRunScreen({ pipeline }: { readonly pipeline?: string | undefi
   }
   const entry = form.entry.value;
   const values = form.values.value;
+  const bases = form.bases.value;
   const errors = form.errors.value;
   const missing = new Set(form.missing().map(input => input.name));
   const start = async (): Promise<void> => {
@@ -68,7 +71,12 @@ export function NewRunScreen({ pipeline }: { readonly pipeline?: string | undefi
             <div class="fsec">Inputs</div>
             {entry.inputs.length === 0 && <div class="fnt" style={{ padding: '12px 0' }}>This pipeline declares no inputs.</div>}
             {entry.inputs.map(input => (
-              <InputField key={input.name} input={input} value={values[input.name] ?? ''} missing={missing.has(input.name)} errors={errors} onInput={v => form.setValue(input.name, v)} />
+              <Fragment key={input.name}>
+                <InputField input={input} value={values[input.name] ?? ''} base={bases[input.name] ?? ''} missing={missing.has(input.name)} errors={errors} onInput={v => form.setValue(input.name, v)} />
+                {input.type === 'git' && (
+                  <BaseField name={input.name} fallback={input.base} value={bases[input.name] ?? ''} choices={form.branchChoices(input.name)} errors={errors} onInput={v => form.setBase(input.name, v)} />
+                )}
+              </Fragment>
             ))}
             <div class="fld">
               <div class="l">Stop after <small><code>to</code> · optional</small></div>
@@ -92,7 +100,7 @@ export function NewRunScreen({ pipeline }: { readonly pipeline?: string | undefi
                 <FieldError errors={errors} field="pauseAfter" />
               </div>
             </div>
-            <div class="cli"><b>limnos run</b> {cliLine(entry, values, form.to.value, form.pauseAfter.value)}</div>
+            <div class="cli"><b>limnos run</b> {cliLine(entry, values, form.to.value, form.pauseAfter.value, bases)}</div>
             {errors.general.map((message, i) => <div key={i} class="ferr"><Ticked text={message} /></div>)}
             <div class="act">
               <button class="pri" disabled={missing.size > 0 || form.starting.value || !online} onClick={() => void start()}>{form.starting.value ? 'Starting…' : 'Start run'}</button>
@@ -105,9 +113,10 @@ export function NewRunScreen({ pipeline }: { readonly pipeline?: string | undefi
   );
 }
 
-function InputField({ input, value, missing, errors, onInput }: {
+function InputField({ input, value, base, missing, errors, onInput }: {
   readonly input: InputSpec;
   readonly value: string;
+  readonly base: string;
   readonly missing: boolean;
   readonly errors: FieldErrors;
   readonly onInput: (value: string) => void;
@@ -130,8 +139,45 @@ function InputField({ input, value, missing, errors, onInput }: {
           : missing
             ? <div class="ferr">input <code>{input.name}</code> is required</div>
             : input.type === 'git' && value !== '' && (
-              <div class="fnt" style={{ fontSize: '11px', marginTop: '5px' }}>worktree at runs/&lt;id&gt;/workspace/{input.name} · branch limnos/&lt;id&gt;/run from {input.base}</div>
+              <div class="fnt" style={{ fontSize: '11px', marginTop: '5px' }}>worktree at runs/&lt;id&gt;/workspace/{input.name} · branch limnos/&lt;id&gt;/run from {base.trim() === '' ? input.base : base.trim()}</div>
             )}
+      </div>
+    </div>
+  );
+}
+
+/**
+ * A git input's base: any ref git resolves, typed or picked from the repo's branches (local ones
+ * first, then remote-tracking ones). Empty means the pipeline's base.
+ */
+function BaseField({ name, fallback, value, choices, errors, onInput }: {
+  readonly name: string;
+  readonly fallback: string;
+  readonly value: string;
+  readonly choices: BranchChoices | undefined;
+  readonly errors: FieldErrors;
+  readonly onInput: (value: string) => void;
+}) {
+  const field = baseFieldOf(name);
+  const list = `base-${name}`;
+  const count = choices === undefined ? 0 : choices.local.length + choices.remote.length;
+  return (
+    <div class="fld">
+      <div class="l"><span class="mono">{name}</span><small>base · branch or ref</small></div>
+      <div>
+        <input type="text" list={list} value={value} placeholder={`default: ${fallback}`} autocomplete="off" spellcheck={false} onInput={e => onInput((e.target as HTMLInputElement).value)} />
+        <datalist id={list}>
+          {choices?.local.map(branch => <option key={`l:${branch}`} value={branch}>local</option>)}
+          {choices?.remote.map(branch => <option key={`r:${branch}`} value={branch}>remote</option>)}
+        </datalist>
+        {errors.byField.has(field)
+          ? <FieldError errors={errors} field={field} />
+          : (
+            <div class="fnt" style={{ fontSize: '11px', marginTop: '5px' }}>
+              {value.trim() !== '' && value.trim() !== fallback ? <>overrides the pipeline's <code>{fallback}</code> · </> : <>the pipeline's base · </>}
+              {count > 0 ? `${count} ${count === 1 ? 'branch' : 'branches'} to pick from` : 'any ref git resolves'}
+            </div>
+          )}
       </div>
     </div>
   );
@@ -142,12 +188,16 @@ export function FieldError({ errors, field }: { readonly errors: FieldErrors; re
   return <>{(errors.byField.get(field) ?? []).map((error, i) => <div key={i} class="ferr"><Ticked text={error.message} /></div>)}</>;
 }
 
-function cliLine(entry: PipelineEntry, values: Readonly<Record<string, string>>, to: string, pauseAfter: string): string {
+function cliLine(entry: PipelineEntry, values: Readonly<Record<string, string>>, to: string, pauseAfter: string, bases: Readonly<Record<string, string>>): string {
   const parts = [entry.path];
   for (const input of entry.inputs) {
     const value = (values[input.name] ?? '').trim();
     if (value !== '') {
       parts.push(input.type === 'git' ? `--repo ${input.name}=${value}` : `--input ${input.name}=${value}`);
+    }
+    const base = (bases[input.name] ?? '').trim();
+    if (input.type === 'git' && base !== '' && base !== input.base) {
+      parts.push(`--base ${input.name}=${base}`);
     }
   }
   if (to !== '') {
