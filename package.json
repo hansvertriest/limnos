@@ -12,6 +12,7 @@
   },
   "scripts": {
     "build": "npm run build -w @limnos/engine && npm run build -w @limnos/ui && npm run build -w @limnos/notch && npm run build -w @limnos/cli",
+    "build:notch": "npm run build:shell -w @limnos/notch",
     "typecheck": "npm run typecheck -w @limnos/engine && npm run typecheck -w @limnos/ui && npm run typecheck -w @limnos/notch && npm run typecheck -w @limnos/cli",
     "test": "vitest run",
     "lint": "eslint .",

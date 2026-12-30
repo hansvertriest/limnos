@@ -11,7 +11,8 @@
     "build": "tsc -p tsconfig.json --noEmit && node scripts/build-page.mjs",
     "dev:page": "node scripts/build-page.mjs --watch",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "dev": "node scripts/build-page.mjs && node scripts/dev.mjs"
+    "dev": "node scripts/build-page.mjs && node scripts/dev.mjs",
+    "build:shell": "node scripts/build-shell.mjs"
   },
   "dependencies": {
     "@limnos/ui": "0.0.0",
