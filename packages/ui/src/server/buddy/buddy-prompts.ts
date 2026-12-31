@@ -84,8 +84,13 @@ export class BuddyPrompts {
     readonly commentsChanged?: boolean;
     /** The run's pipeline: its digest goes in with the PR's on a session's first turn. */
     readonly run?: RunPipeline;
-    /** The review base differs from the one the last prompt described (`switched`: say so, with the PR against the new base), or the session doesn't know which one it last described, after a restart (`named`: just name it). */
-    readonly baseNote?: 'switched' | 'named';
+    /**
+     * The review base differs from the one the last prompt described (`switched`: say so, with the PR
+     * against the new base), or the session doesn't know which one it last described, after a
+     * restart (`restated`: name it, with the PR against it, since the resumed session may have seen
+     * the other base's diff).
+     */
+    readonly baseNote?: 'switched' | 'restated';
   }): string {
     const lines: string[] = [];
     const comments = input.comments ?? '';
@@ -97,7 +102,7 @@ export class BuddyPrompts {
     }
     const base = input.digest?.base();
     if (!input.first && input.digest !== undefined && base !== undefined && input.baseNote !== undefined) {
-      lines.push(...input.baseNote === 'switched' ? this.baseSwitch(input.digest) : ['## The comparison', `The PR is shown ${this.baseWords(base)}.`], '');
+      lines.push(...input.baseNote === 'switched' ? this.baseSwitch(input.digest) : this.baseRestated(input.digest), '');
     }
     if (input.notes.length > 0) {
       lines.push('## Since your last answer', ...input.notes.map(note => `- ${note}`), '');
@@ -114,6 +119,20 @@ export class BuddyPrompts {
   }
 
   /** The note for a switched review base: now comparing vs …, and the subject against the new base. Nothing for a subject without a base. */
+  /** After a restart: which base the PR is shown against, with its digest, in case the session last saw the other one. */
+  public baseRestated(digest: SubjectDigest): string[] {
+    const base = digest.base();
+    if (base === undefined) {
+      return [];
+    }
+    return [
+      `## The comparison: ${this.baseWords(base)}`,
+      'The review server restarted. If what you saw before was against another base, this replaces it. The PR against this base (show_diff answers against it too):',
+      '',
+      digest.subject(),
+    ];
+  }
+
   public baseSwitch(digest: SubjectDigest): string[] {
     const base = digest.base();
     if (base === undefined) {

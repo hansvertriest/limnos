@@ -147,7 +147,7 @@ describe('ReviewBuddy', () => {
     expect(asked).toContain('parent');
   });
 
-  it('names the base once after a restart, when it doesn\'t know which one its prompts last described', async () => {
+  it('restates the base with its digest once after a restart, when it doesn\'t know which one its prompts last described', async () => {
     const store = new MemoryBuddyLogStore();
     const first = new ReviewBuddy(source(), new FakeBuddyAgent(says('Hi.')), store, new Checkouts(), () => new Date('2026-12-28T10:00:00Z'));
     await first.start('r', 'backend');
@@ -157,7 +157,9 @@ describe('ReviewBuddy', () => {
     const second = new ReviewBuddy(source(), agent, store, new Checkouts(), () => new Date('2026-12-28T10:00:00Z'));
     await second.send('r', 'backend', 'still there?', undefined);
     await second.idle('r', 'backend');
-    expect(agent.turns[0]?.prompt).toContain('## The comparison\nThe PR is shown vs main.');
+    // The resumed session may have seen the other base's diff: the PR against this one goes in again.
+    expect(agent.turns[0]?.prompt).toContain('## The comparison: vs main\nThe review server restarted.');
+    expect(agent.turns[0]?.prompt).toContain('## The PR: repo backend, run r');
     expect(agent.turns[0]?.prompt).not.toContain('switched the comparison');
   });
 
