@@ -1,12 +1,13 @@
 /**
  * @mechanic ui-router
  * @responsibility Map the browser's URL to a screen and its selection.
- * @hides Hash routes: home (`#/`, also any empty or unknown hash), runs, run/:id with node path and tab, new, validate, run/:id/rerun with from, mode and the repo whose fix list fills the extra context, run/:id/review with the subject shown (a PR, or a step and its output; the old `pr=` still reads) and the review base (`base=run|parent`, written only when the user picked one, so a link without it opens the run's default). Hides parsing and writing them, and the phone's levels: which screen each lies under (a PR or a step output under the review overview, that under its run, a run under the runs; a step and a rerun form under their run), and that each level, node and subject is a page of its own there, while on the desktop they share one page's scroll. So a node, tab, review base or rerun form can be linked and survives a reload.
- * @interface the `route` signal { screen, … }; navigate(route, { replace? }); href(route); pageKey(route) → the desktop page it belongs to; for the phone's shell levelKey(route) → its page there, and parentOf(route) → the route ‹ goes to, or none on a root screen.
+ * @hides Hash routes: home (`#/`, also any empty or unknown hash), runs, run/:id with node path and tab, new, validate, run/:id/rerun with from, mode and the repo whose fix list fills the extra context, run/:id/review with the subject shown (a PR, or a step and its output; the old `pr=` still reads) and the review base (`base=run|parent`, written only when the user picked one, so a link without it opens the run's default). Hides parsing and writing them, and the phone's levels: which screen each lies under (a PR or a step output under the review overview, that under its run, a run under the runs; a step and a rerun form under their run), and that each level, node and subject is a page of its own there, while on the desktop they share one page's scroll. So a node, tab, review base or rerun form can be linked and survives a reload. Hides the history entry of a phone's open sheet, which makes back close the sheet first and never outlives it.
+ * @interface the `route` signal { screen, … }; navigate(route, { replace? }); href(route); follow(href) goes where a link in a sheet leads; sheetOpened(close) → closed(), around a phone's sheet; pageKey(route) → the desktop page it belongs to; for the phone's shell levelKey(route) → its page there, and parentOf(route) → the route ‹ goes to, or none on a root screen.
  * @rejected A router library: seven routes don't need one; and no URL state at all, which loses the selection on reload.
  */
 import { signal } from '@preact/signals';
 import type { ReadonlySignal, Signal } from '@preact/signals';
+import { SheetHistory } from './sheet-history';
 
 /** A screen and what it shows. Node paths are storage step-paths (`build/02-auth-api/implement`). */
 export type Route =
@@ -135,9 +136,12 @@ export class HashCodec {
 /** The current route as a signal, kept in step with `location.hash`. */
 export class UiRouter {
   private readonly current: Signal<Route>;
+  private readonly sheets: SheetHistory;
 
   constructor(private readonly codec: HashCodec = new HashCodec()) {
     this.current = signal<Route>(codec.parse(location.hash));
+    // First: it may put a URL right before the change is read.
+    this.sheets = new SheetHistory(window);
     window.addEventListener('hashchange', () => {
       this.current.value = this.codec.parse(location.hash);
     });
@@ -157,12 +161,18 @@ export class UiRouter {
     if (hash === location.hash) {
       return;
     }
-    if (options.replace === true) {
-      history.replaceState(null, '', hash);
-    } else {
-      history.pushState(null, '', hash);
-    }
+    this.sheets.write(hash, options.replace === true);
     this.current.value = this.codec.parse(hash);
+  }
+
+  /** Goes where a link (`#/…`) in a sheet leads. The browser itself would leave the sheet's entry behind it. */
+  public follow(href: string): void {
+    this.navigate(this.codec.parse(href));
+  }
+
+  /** A phone's sheet opened: back calls `close` and stays on the screen. Answers what to call once the sheet is closed. */
+  public sheetOpened(close: () => void): () => void {
+    return this.sheets.open(close);
   }
 }
 

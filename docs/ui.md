@@ -95,6 +95,9 @@ no other code or stylesheet asks for the width. `App` renders `PhoneShell` or th
   with the theme, Validate and the server's address). An opened run has **‹** to its parent
   (`parentOf` in `ui-router`), not to the last page. Each level is a page of its own (`levelKey`): a
   new one opens at the top, going back finds the page where it was left, also while its content still loads.
+- **Sheets** have a history entry of their own while they are open, so the phone's back closes the sheet
+  first (`SheetHistory` in `router/`). It goes with the sheet, however that closes; a link in a sheet takes
+  its place. So one back from a screen a sheet led to is the screen under the sheet.
 - **Offline** is a strip under the top bar with **Retry**, on every screen. What was loaded stays,
   dimmed, with its actions off.
 - **Forge** and **Runs** show each run as a `RunCard`: name and tag, pipeline, steps done, the step

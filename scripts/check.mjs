@@ -522,6 +522,78 @@ async function phoneShell(page, runId) {
 }
 
 /**
+ * Back closes the open sheet first. However a sheet closes, its entry goes with it: the next back leaves the
+ * screen. Links in a sheet go on from the screen under it, and a reload with a sheet open leaves no dead back.
+ */
+async function sheetHistory(page, runs) {
+  const at = async hash => {
+    await page.waitForFunction(wanted => location.hash.startsWith(wanted), hash, { timeout: 5000 }).catch(() => { // eslint-disable-line no-undef -- runs in the browser
+      throw new Error(`expected ${hash}, the page is at ${page.url()}`);
+    });
+  };
+  const back = () => page.evaluate(() => history.back()); // eslint-disable-line no-undef -- runs in the browser
+  const run = `#/run/${runs.paused}`;
+  const openMenu = async () => {
+    await page.getByRole('button', { name: 'More actions' }).click();
+    await page.waitForSelector('dialog.p-sheet[open]', { timeout: 5000 });
+  };
+  const closed = () => page.waitForSelector('dialog.p-sheet', { state: 'detached', timeout: 5000 });
+  const toRun = async () => {
+    await go(page, run);
+    await page.waitForSelector('.p-hd', { timeout: 5000 });
+  };
+  await toRun();
+  await openMenu();
+  await backClosesSheet(page);
+  // Closed by ✕, Escape and a tap beside it.
+  for (const close of [() => page.getByRole('button', { name: 'Close' }).click(), () => page.keyboard.press('Escape'), () => page.mouse.click(200, 20)]) {
+    await openMenu();
+    await close();
+    await closed();
+    await page.waitForTimeout(100);
+    await back();
+    await at('#/runs');
+    await toRun();
+  }
+  // One sheet after another is one entry.
+  await openMenu();
+  await page.getByRole('button', { name: 'Cancel run…' }).click();
+  await page.locator('dialog.p-sheet[open]', { hasText: 'Cancel this run?' }).waitFor({ timeout: 5000 });
+  await backClosesSheet(page);
+  // A link in a sheet, then back: the run, without a stop in between.
+  await openMenu();
+  await page.getByRole('link', { name: /Reforge or patch/ }).click();
+  await at(`${run}/rerun`);
+  await back();
+  await page.waitForSelector('.p-hd', { timeout: 5000 });
+  await back();
+  await at('#/runs');
+  // A link that also closes its sheet, and one to where the page is.
+  await page.locator('.p-chip', { hasText: 'All pipelines' }).click();
+  await page.locator('dialog a.p-row', { hasText: 'check-demo' }).click();
+  await at('#/runs?pipeline=check-demo');
+  await closed();
+  await page.locator('.p-chip', { hasText: 'check-demo' }).click();
+  await page.locator('dialog a.p-row', { hasText: 'check-demo' }).click();
+  await closed();
+  await page.waitForTimeout(100);
+  await back();
+  await page.waitForFunction(() => location.hash === '#/runs', undefined, { timeout: 5000 }); // eslint-disable-line no-undef -- runs in the browser
+  await toRun();
+  await openMenu();
+  await page.reload();
+  await page.waitForSelector('.p-hd', { timeout: 10000 });
+  await page.waitForTimeout(200);
+  await back();
+  await at('#/runs');
+  await toRun();
+  await page.locator('.p-top a[aria-label="Back"]').click();
+  await at('#/runs');
+  await toRun();
+  await openMenu();
+}
+
+/**
  * A run on the phone: its status, its bottom bar (the main action, the one next to it, then ⋯), the
  * card of the step it is on or stopped at, and which slices start open. Nothing to do on the desktop.
  */
@@ -879,6 +951,7 @@ function screens(runs) {
         await page.waitForSelector('.pz', { timeout: 10000 });
       },
     },
+    { name: 'sheet-back', hash: '#/runs', phoneOnly: true, ready: '.p-card', act: page => sheetHistory(page, runs) },
     { name: 'phone-shell', hash: '#/runs', phoneOnly: true, ready: '.p-card', act: page => phoneShell(page, runs.parent) },
     ...onDesktop([
       ...reviewScreens(runs.parent),
@@ -1490,6 +1563,33 @@ function phoneReviewScreens(runs) {
       await openPhoneBuddy(page);
       await page.getByRole('button', { name: 'Close' }).click();
       await kept('by the Buddy');
+      const length = await page.evaluate(() => history.length); // eslint-disable-line no-undef -- runs in the browser
+      await page.getByRole('button', { name: 'More about this PR' }).click();
+      await page.waitForSelector('dialog.p-sheet[open]');
+      await backClosesSheet(page);
+      await kept('by back');
+      if (await page.evaluate(() => history.length) > length) { // eslint-disable-line no-undef -- runs in the browser
+        throw new Error('each sheet adds a history entry');
+      }
+      // dyffle's own steps (Code to Map) lie under a sheet's: closing one takes none of them, and back walks them first.
+      const inFrame = () => page.frames().find(own => own.url().includes('/review-viewer/')).evaluate(() => history.state?.step); // eslint-disable-line no-undef -- runs in the frame
+      await page.frames().find(own => own.url().includes('/review-viewer/')).evaluate(() => history.pushState({ step: 'map' }, '')); // eslint-disable-line no-undef -- runs in the frame
+      const url = page.url();
+      for (const close of [() => page.getByRole('button', { name: 'Close' }).click(), () => backClosesSheet(page)]) {
+        await page.getByRole('button', { name: 'More about this PR' }).click();
+        await page.waitForSelector('dialog.p-sheet[open]');
+        await close();
+        await page.waitForTimeout(300);
+        if (await inFrame() !== 'map') {
+          throw new Error('closing a sheet stepped back in dyffle\'s page');
+        }
+      }
+      await page.evaluate(() => history.back()); // eslint-disable-line no-undef -- runs in the browser
+      await page.waitForTimeout(300);
+      if (await inFrame() === 'map' || page.url() !== url) {
+        throw new Error('back did not walk through dyffle\'s own history first');
+      }
+      await kept('by dyffle\'s history');
       await page.setViewportSize({ width: 844, height: 390 });
       await page.waitForTimeout(200);
       await kept('by turning the phone');
@@ -1524,6 +1624,11 @@ function phoneReviewScreens(runs) {
         throw new Error('Classic map, picked again, did not load the frame anew');
       });
       await frameRendered(page, 'app:2', 'classic');
+      await page.waitForTimeout(500);
+      const inFrame = (await (await page.locator('iframe.rvf').elementHandle()).contentFrame()).url();
+      if (inFrame.includes('/diff')) {
+        throw new Error(`closing the sheet took the frame back to ${inFrame}`);
+      }
     } },
     { name: 'review-pr-more', hash: at(runs.patch, { subject: 'app:2' }), ...inPlace, act: page => withoutBuddy(page, async () => {
       await page.waitForSelector('iframe.rvf', { timeout: WAIT });
@@ -1535,6 +1640,15 @@ function phoneReviewScreens(runs) {
         await finish.click();
       }
       await page.locator('dialog .p-bar button', { hasText: 'Review finished' }).waitFor({ timeout: 5000 });
+      // The base picked in the sheet is the page's, URL and frame, when it closes; and its entry is gone.
+      await page.getByRole('button', { name: 'Close' }).click();
+      await page.waitForTimeout(1000);
+      const inFrame = (await (await page.locator('iframe.rvf').elementHandle()).contentFrame()).url();
+      if (!page.url().includes('base=run') || !inFrame.includes('/run/')) {
+        throw new Error(`closing the sheet went back on "vs main": ${page.url()}, frame ${inFrame}`);
+      }
+      await page.getByRole('button', { name: 'More about this PR' }).click();
+      await page.waitForSelector('dialog.p-sheet[open]');
     }) },
     { name: 'review-pr-indexing', hash: '#/runs', ...inPlace, act: async page => {
       await changed(page, `**${list(runs.parent)}`, review => ({
@@ -1828,6 +1942,18 @@ async function openPhoneBuddy(page) {
   await page.locator('dialog.p-sheet[open] .bdm.b').first().waitFor({ timeout: WAIT });
   await page.getByRole('tab', { name: 'Chat' }).click();
   await phoneIdle(page);
+}
+
+/** The browser's back, the phone's back gesture: it closes the open sheet and stays on the screen. */
+async function backClosesSheet(page) {
+  const before = page.url();
+  await page.evaluate(() => history.back()); // eslint-disable-line no-undef -- runs in the browser
+  await page.waitForSelector('dialog.p-sheet', { state: 'detached', timeout: 5000 }).catch(() => {
+    throw new Error('back did not close the sheet');
+  });
+  if (page.url() !== before) {
+    throw new Error(`back closed the sheet and went on to ${page.url()}`);
+  }
 }
 
 async function phoneIdle(page) {
@@ -2143,7 +2269,7 @@ const PHONE_REVIEW = [
   'buddy-chat', 'buddy-edit-fix', 'buddy-pipeline', 'buddy-voice', 'buddy-no-voice', 'rerun-sheet', 'rerun-sheet-pipeline',
 ];
 const TAP_SCREENS = new Set([
-  'home', 'home-empty', 'runs', 'phone-shell', 'new-run', 'new-run-pause-after', 'new-run-base', 'validate', 'rerun-patch', 'rerun-pause-after',
+  'home', 'home-empty', 'runs', 'phone-shell', 'sheet-back', 'new-run', 'new-run-pause-after', 'new-run-base', 'validate', 'rerun-patch', 'rerun-pause-after',
   'run-outputs', 'run-transcript', 'run-logs', 'run-commits', 'run-branches', 'run-slices', 'run-succeeded', 'run-running', 'run-failed', 'run-cancelled', 'run-cancel', 'run-call-failed', 'run-failed-step', 'run-reused',
   ...PHONE_REVIEW,
   'run-slice', 'run-actions', 'run-steps', 'run-paused', 'run-paused-slice', 'run-pausing', 'run-will-pause', 'run-scrolled', 'run-feature-x',

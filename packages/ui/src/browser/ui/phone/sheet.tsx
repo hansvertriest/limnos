@@ -1,11 +1,12 @@
 import type { ComponentChildren } from 'preact';
 import { useId, useLayoutEffect, useRef } from 'preact/hooks';
+import { router } from '../../services';
 
 /**
  * A sheet from the bottom of the phone, over everything else: a native modal `<dialog>`, so the
  * browser keeps the focus in it, makes the page behind it inert and gives the focus back. The close
- * button, Escape and a tap on the backdrop call `onClose`; the caller stops rendering it. Its height
- * follows the visual viewport, so the on-screen keyboard never covers its actions.
+ * button, Escape, a tap on the backdrop and the browser's back call `onClose`; the caller stops
+ * rendering it. A link in it goes on from the screen under it (see `SheetHistory`). Its height follows the visual viewport, so the on-screen keyboard never covers its actions.
  *
  * Render it in `PhoneScreen`'s `sheet` slot, not in the page or the action bar: those are off while
  * the server is out of reach, and a sheet inside them would be stuck.
@@ -25,6 +26,8 @@ export function Sheet({ title, full = false, flush = false, right, actions, onCl
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const heading = useId();
+  const close = useRef(onClose);
+  close.current = onClose;
   useLayoutEffect(() => {
     const element = dialog.current;
     const opener = document.activeElement;
@@ -40,7 +43,9 @@ export function Sheet({ title, full = false, flush = false, right, actions, onCl
     viewport?.addEventListener('resize', fit);
     viewport?.addEventListener('scroll', fit);
     element.showModal();
+    const closed = router.sheetOpened(() => close.current());
     return () => {
+      closed();
       viewport?.removeEventListener('resize', fit);
       viewport?.removeEventListener('scroll', fit);
       element.close();
@@ -55,8 +60,19 @@ export function Sheet({ title, full = false, flush = false, right, actions, onCl
       onClose();
     }
   };
+  const onClick = (event: MouseEvent): void => {
+    if (event.target === dialog.current) {
+      onClose();
+      return;
+    }
+    const href = event.target instanceof Element ? event.target.closest('a')?.getAttribute('href') : undefined;
+    if (href?.startsWith('#/') === true && !event.defaultPrevented && event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) {
+      event.preventDefault();
+      router.follow(href);
+    }
+  };
   return (
-    <dialog ref={dialog} class="p-sheet" aria-labelledby={heading} onClose={closed} onClick={event => event.target === dialog.current && onClose()}>
+    <dialog ref={dialog} class="p-sheet" aria-labelledby={heading} onClose={closed} onClick={onClick}>
       <div class={`p-sh${full ? ' full' : ''}`}>
         <div class="p-shh">
           <h2 id={heading}>{title}</h2>
