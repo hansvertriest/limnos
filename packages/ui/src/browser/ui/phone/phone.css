@@ -171,28 +171,102 @@
 #lm.phone .p-form .pvb .it>*{min-width:0}
 #lm.phone .p-form .pvb .it .pz{font-size:12px}
 
-/* The desktop's screens inside this shell, until each has a phone screen of its own. */
-#lm.phone .tl{padding:10px 12px 14px}
+/* A run and its steps: the head, strips, the card of the step it is on, and the step list. */
+#lm.phone .p-hd{padding:14px 16px 6px}
+#lm.phone .p-hd>.p-r1{margin-top:8px}
+#lm.phone .p-hd>.p-r1 .p-nm{font-size:15px}
+#lm.phone .p-st{display:flex;gap:4px 9px;align-items:center;flex-wrap:wrap;font-size:20px;font-weight:600;letter-spacing:-.01em}
+#lm.phone .p-st.small{font-size:16px}
+#lm.phone .p-st .g{width:14px;height:14px}
+#lm.phone .p-word::first-letter{text-transform:uppercase}
+#lm.phone .p-word{display:inline-block}
+#lm.phone .p-figs{margin-left:auto;font-size:13px;font-weight:400;letter-spacing:0;color:var(--dm);font-variant-numeric:tabular-nums}
+#lm.phone .p-err{margin:4px 0 0;color:var(--fl);white-space:pre-wrap;overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:6;-webkit-box-orient:vertical;overflow:hidden}
+#lm.phone .p-err.whole{display:block;margin-top:6px;font-size:13px}
+#lm.phone .p-warn{margin:6px 0 0;font-size:13px;color:var(--ok);overflow-wrap:anywhere}
+#lm.phone .p-say{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;margin:4px 0 0;font-size:13px;color:var(--dm);overflow-wrap:anywhere}
+#lm.phone .p-card{overflow-wrap:anywhere}
+#lm.phone .p-card>.p-mt:first-child{margin-top:0}
+#lm.phone .p-tail{margin-top:10px;padding-top:8px;border-top:1px solid var(--ln2);font-family:var(--mono);font-size:12px;line-height:1.55;color:var(--dm)}
+#lm.phone .p-tail>div{white-space:pre-wrap;overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+#lm.phone .p-more{margin-top:8px;font-size:12.5px;font-weight:600;color:var(--fl)}
+#lm.phone .p-strip{display:flex;gap:10px;align-items:center;margin:0 12px 10px;padding:8px 14px;min-height:52px;border-radius:12px;background:var(--rs);font-size:13px;text-decoration:none;color:inherit}
+#lm.phone .p-strip:has(>.p-lnk){padding-right:6px}
+#lm.phone .p-strip.h{background:color-mix(in srgb,var(--em) 13%,var(--bg))}
+#lm.phone .p-strip.w{background:color-mix(in srgb,var(--ok) 15%,var(--bg))}
+#lm.phone .p-hd+*{margin-top:8px}
+#lm.phone .p-notice{flex:none;display:flex;gap:8px;align-items:center;margin:8px max(12px + var(--gut-r),(100% - 640px)/2) 8px max(12px + var(--gut-l),(100% - 640px)/2);padding:2px 2px 2px 14px;border-radius:12px;font-size:13px;background:color-mix(in srgb,var(--fl) 14%,var(--bg))}
+#lm.phone .p-gh h3{margin:0;min-width:0;font-size:13px;font-weight:600;color:var(--dm)}
+#lm.phone .p-gh .p-r{text-align:right}
+#lm.phone button.p-row{text-align:left}
+#lm.phone button.p-row[disabled]{cursor:default}
+#lm.phone .p-row.off>.p-m{color:var(--dm)}
+#lm.phone .p-asd{flex:none;font-size:12.5px;color:var(--ft);font-variant-numeric:tabular-nums}
+#lm.phone .p-asd.p-ok{color:var(--ok)}
+#lm.phone .p-sub{font-size:12.5px;color:var(--dm);overflow-wrap:anywhere}
+#lm.phone .p-in-slice{padding-left:20px}
+#lm.phone .p-chev.open{transform:rotate(90deg)}
+#lm.phone .p-fold{border-bottom:1px solid var(--ln)}
+#lm.phone .p-fold>.p-row{border-bottom:0}
+#lm.phone .p-kv{margin:0;padding:2px 16px 12px;font-size:13px}
+#lm.phone .p-kv>div{padding:5px 0}
+#lm.phone .p-kv dt{color:var(--ft);font-size:12.5px;overflow-wrap:anywhere}
+#lm.phone .p-kv dd{margin:0;overflow-wrap:anywhere}
+#lm.phone .p-check{display:flex;gap:12px;align-items:flex-start;min-height:44px;padding:10px 0;font-size:13px}
+#lm.phone .p-check input{flex:none;width:20px;height:20px;margin:0}
+
+/* A step's tabs: the desktop's tab bodies, with their tables as rows. */
+#lm.phone .tabs{gap:4px;margin-top:6px;padding:0 8px;top:0}
+#lm.phone .tab{min-height:44px;padding:0 10px;margin:0;border-bottom-width:2px}
+#lm.phone .tab.on{border-bottom-color:var(--em)}
+#lm.phone .p-tabb{padding:14px 16px;overflow-wrap:anywhere}
+#lm.phone .p-tabb .empty{padding:28px 12px}
+#lm.phone .p-tabb .empty .lnk{min-height:44px;padding:0 2px}
+#lm.phone .p-tabb .subt{flex-wrap:wrap;gap:8px}
+#lm.phone .p-tabb .chip{min-height:44px;max-width:100%;padding:4px 14px;border-radius:22px;font-size:13px}
+#lm.phone .p-tabb pre.log,#lm.phone .p-tabb .md pre{overflow-wrap:anywhere;font-size:12px}
+#lm.phone .p-tabb .ctxf pre.log{max-height:none}
+#lm.phone .p-tabb .md{max-width:none;font-size:15px}
+#lm.phone .p-tabb .tx .t{font-size:12px}
+#lm.phone .p-tabb .tx .t b{width:auto;min-width:44px}
+#lm.phone .p-tabb .tx .t span{min-width:0;overflow-wrap:anywhere}
+#lm.phone .p-tabb .note{font-size:12px;overflow-wrap:anywhere}
+#lm.phone .p-tabb .strip{font-size:13px;padding:10px 12px;border-radius:12px}
+#lm.phone .p-tabb .strip>*{min-width:0}
+#lm.phone .p-tabb .act{display:none}
+#lm.phone .p-tabb .tlgr{display:inline-flex;align-items:center;min-height:44px}
+#lm.phone .p-tabb .kv{grid-template-columns:minmax(0,1fr);gap:0;font-size:13px}
+#lm.phone .p-tabb .kv>*{min-width:0;overflow-wrap:anywhere}
+#lm.phone .p-tabb .kv>:nth-child(odd){color:var(--dm);font-size:12.5px;padding-top:10px}
+#lm.phone .p-tabb .kv>:nth-child(even){padding-bottom:10px;border-bottom:1px solid var(--ln)}
+#lm.phone .p-tabb .kv button.mono{min-height:44px;padding:8px 0}
+#lm.phone .p-tabb :is(.tcm,.tsl){display:block}
+#lm.phone .p-tabb :is(.tcm,.tsl) thead{display:none}
+#lm.phone .p-tabb :is(.tcm,.tsl) tbody{display:block}
+#lm.phone .p-tabb :is(.tcm,.tsl) td{padding:0;border:0;min-width:0;overflow-wrap:anywhere}
+#lm.phone .p-tabb :is(.tcm,.tsl) td:empty{display:none}
+#lm.phone .p-tabb :is(.tcm,.tsl) tr{display:flex;flex-wrap:wrap;gap:3px 8px}
+#lm.phone .p-tabb .tcm tr{padding:10px 0;border-bottom:1px solid var(--ln)}
+#lm.phone .p-tabb .tcm td:nth-child(3){color:var(--em)}
+#lm.phone .p-tabb .tcm td:nth-child(2){order:1;flex-basis:100%}
+#lm.phone .p-tabb .tsl tr{margin-bottom:10px;padding:12px 14px;border:1px solid var(--ln2);border-radius:12px;background:var(--pn)}
+#lm.phone .p-tabb .tsl td:nth-child(3){flex:1;font-weight:600}
+#lm.phone .p-tabb .tsl td:nth-child(n+4),#lm.phone .p-tabb .tsl td:nth-child(2){order:1;flex-basis:100%;color:var(--dm);font-size:12.5px}
+#lm.phone .p-tabb .tsl td:nth-child(4)::before{content:'repos: '}
+#lm.phone .p-tabb .tsl td:nth-child(5)::before{content:'after: '}
+
+/* What the forms and the review share with the desktop. */
 #lm.phone th,#lm.phone td{padding:8px 6px}
-#lm.phone .rh{padding:12px 14px 10px}
-#lm.phone .rt{flex-wrap:wrap;gap:8px 10px}
-#lm.phone .rt>span:last-child{flex:1 1 100%;flex-wrap:wrap}
-#lm.phone .rt .pop{left:0;right:auto;width:min(320px,100%)}
-#lm.phone .rid{font-size:14px}
-#lm.phone .facts{gap:6px 14px}
-#lm.phone .xc{flex-wrap:wrap}
-#lm.phone .xc .xh{white-space:normal;overflow-wrap:anywhere}
-#lm.phone .xc .xt{flex-basis:100%;order:1}
-#lm.phone .tlr,#lm.phone .tlax{grid-template-columns:104px 1fr 52px;gap:8px}
-#lm.phone .dh{padding:12px 14px 0}
-#lm.phone .tabs{padding:0 14px;gap:14px;top:0}
-#lm.phone .dc{padding:14px 14px 24px}
 #lm.phone .kv{grid-template-columns:96px 1fr}
 #lm.phone .kv>span{min-width:0;overflow-wrap:anywhere}
-#lm.phone .scol{width:100%}
 #lm.phone .fld{grid-template-columns:1fr;gap:6px}
 #lm.phone .fld>.l{padding-top:0}
 #lm.phone .pv,#lm.phone .modes{grid-template-columns:1fr}
+
+/* The review inside this shell, until it has phone screens of its own. */
+#lm.phone .rh{padding:12px 14px 10px}
+#lm.phone .rt{flex-wrap:wrap;gap:8px 10px}
+#lm.phone .rt>span:last-child{flex:1 1 100%;flex-wrap:wrap}
 #lm.phone .ban{margin:12px 14px 0}
 #lm.phone .rvx{display:block}
 #lm.phone .rvk{width:auto;border-right:0;border-bottom:1px solid var(--ln);padding:8px 0}
@@ -202,7 +276,6 @@
 #lm.phone .rvf{height:calc(100dvh - 150px);flex:none}
 #lm.phone .rvsum{flex-wrap:wrap}
 
-/* The review inside this shell: the Review Buddy as a bottom sheet and the step output view. */
 #lm.phone .bdo{left:0;right:0;bottom:0;width:auto;height:75vh;border-radius:14px 14px 0 0;border-bottom:0}
 #lm.phone .bdp{right:12px;bottom:12px}
 #lm.phone .bdm{max-width:100%}

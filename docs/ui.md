@@ -102,6 +102,28 @@ no other code or stylesheet asks for the width. `App` renders `PhoneShell` or th
   error: the summary has neither, so the row reads the run once when it scrolls into view
   (`needDetail` on `RunsListStore`) and says "failed" until then. The Forge adds **Waiting for you**,
   the paused runs. Runs filters by status (chips) and by pipeline (a sheet; in the URL).
+- **A run** (`#/run/<id>`) says first what matters: status, time, cost, progress, then the step it is
+  on with the last thing its agent said, or the step that failed with its error (6 lines) and the end
+  of its log: the last 5 lines of stderr, else of stdout; an agent's last 2 transcript lines. Then a
+  pending pause with **Undo**, the steps' warnings and the review's summary. Below them the steps: a
+  slice unfolds, a step opens. The slice the run is at starts open, and more than 3 reused steps in a
+  row fold into one. The id, scope, tokens, branches, extra context, related runs and engine warnings
+  are folded at the end. There are no time bars, branch strata or follow mode.
+- **The run's actions** are in the bottom bar (`runActions` in `run-companion`), the rest under **⋯**:
+  Reforge or patch, Copy id (over plain http too) and Cancel. A call that fails shows above the bar.
+
+  | Run | Main | Next to it |
+  |---|---|---|
+  | Running | Review so far | Pause, or Pause now when it will pause after a chosen step |
+  | Pausing | Review so far | |
+  | Paused | Resume | Review |
+  | Failed, cancelled | Reforge…, from the step it stopped at | Review |
+  | Succeeded | Review changes, or outputs | |
+
+- **A step** (`#/run/<id>?node=`) is a screen of its own with the desktop's tabs, its tables as rows,
+  the whole error and its warnings; **⋯** reforges or patches from it. A failed step opens at the end
+  of its log (stderr when there is any). A link to a slice or a stack shows the steps in it. The phone
+  never writes the running node into the URL, as the desktop does while it follows a run.
 - **New run**, **Validate** and **Reforge / Patch** are the desktop's forms stacked, with lists as
   selects, without the command line, and their button in the bottom bar.
 
@@ -384,7 +406,7 @@ The UI shows what the engine stored, never wording of its own:
 | `api/` | `ui-api-client`: one method per route, SSE with reconnect, the `online` signal, `ApiFailure` (`byField`, `onFields`) |
 | `router/` | `ui-router`: hash codec and the `route` signal |
 | `state/` | `run-view-store` / `RunViewReducer` (snapshot + events → run view state), `review-store` / `ReviewReducer` / `ReviewMarks` (PR reviews, selection, viewed marks), `buddy-store` / `BuddyReducer` (the Review Buddy), `rerun-form`, `fix-rerun` (Rerun with fixes), `voice-store` / `VoiceReducer` (the buddy's voice conversation), `new-run-form` |
-| `presentation/` | `node-presentation`: display status, metal, marks and labels, preview actions included, where Review and See the crack land; `volcano-scene`: the home's ASCII volcano; `review-presentation`: change list groups, finding and checks wording, the summary strip and badge |
+| `presentation/` | `node-presentation`: display status, metal, marks and labels, preview actions included, where Review and See the crack land, and in `run-companion` what the phone's run and step screens show; `volcano-scene`: the home's ASCII volcano; `review-presentation`: change list groups, finding and checks wording, the summary strip and badge |
 | `voice/` | `voice-listener` (mic → utterances, held or by voice activity, with `speech-gate` and `wav`), `speech-playback` (the TTS queue), `reply-narration` (what is still to be said, and "log it" / "no change"), `rundown-feed` (the spoken rundowns, per reply), `talk-control` (Space and the hold button as one press and release) |
 | `pwa/` | `ShellWorker`: registers the offline shell's service worker (`static/sw.js`) in a secure context |
 | `ui/` | the screens and their parts (Preact components) |

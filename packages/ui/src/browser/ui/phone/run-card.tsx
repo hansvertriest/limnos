@@ -144,8 +144,9 @@ function Figures({ run, view }: { readonly run: RunSummary; readonly view: RunVi
   );
 }
 
-export function Chevron() {
-  return <span class="p-chev" aria-hidden="true">›</span>;
+/** The mark of a row that opens a screen, or (with `open`) one that unfolds. */
+export function Chevron({ open = false }: { readonly open?: boolean }) {
+  return <span class={`p-chev${open ? ' open' : ''}`} aria-hidden="true">›</span>;
 }
 
 /** The view of a paused or failed run, asked for each time its card scrolls into view (the list reads it once). */
