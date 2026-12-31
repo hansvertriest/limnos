@@ -1,6 +1,6 @@
 /**
  * @entity notch-view-state
- * @holds What the MacBook notch shows at one moment: online and the activity (cold, dormant, smoulder (banked), erupt); the runs in the fire (at most 3), each with pipeline, mode, owned, its top-level steps and their status, the current stack's slices, progress, elapsed time, cost, commit count and newest short SHA, warning count and message count; the overflow count (+n); the ticker (the newest agent message, its run and time, or why there is none); the recent ended runs; today's cost; and the FORGED / CRACKED banner of a run that just ended.
+ * @holds What the MacBook notch shows at one moment: online and the activity (cold, dormant, smoulder (banked), erupt); the runs in the fire (at most 3), each with its scoping doc's name (absent without one), pipeline, mode, owned, its top-level steps and their status, the current stack's slices, progress, elapsed time, cost, commit count and newest short SHA, warning count and message count; the overflow count (+n); the ticker (the newest agent message, its run's doc name and pipeline and its time, or why there is none); the recent ended runs, each with its doc name and pipeline; today's cost; and the FORGED / CRACKED banner of a run that just ended.
  * @invariant At most 3 runs; the rest are counted in `overflow`.
  * @invariant `progress` stays within 0..1 and never drops while a run is in the fire, also when a stack expands its slices.
  * @invariant A banner lasts a few seconds after its run ended, then the run leaves the fire.
@@ -35,8 +35,12 @@ export interface NotchStack {
   readonly current: number;
 }
 
+/** A run's scoping doc name as the user wrote it (`checkout-v2`); null without one, and the pipeline names the run. */
+export type NotchDoc = string | null;
+
 export interface NotchRun {
   readonly id: string;
+  readonly doc: NotchDoc;
   readonly pipeline: string;
   readonly status: 'running' | 'paused' | 'succeeded' | 'failed';
   /** The stamp of a rerun; null for a fresh run. */
@@ -65,7 +69,7 @@ export interface NotchRun {
 
 /** The newest agent message of the runs in the fire, or why the ticker has none. */
 export type NotchTicker =
-  | { readonly kind: 'message'; readonly runId: string; readonly pipeline: string; readonly text: string; readonly ageMs: number }
+  | { readonly kind: 'message'; readonly runId: string; readonly doc: NotchDoc; readonly pipeline: string; readonly text: string; readonly ageMs: number }
   /** Every run in the fire was started elsewhere (the terminal): no agent messages reach this server. */
   | { readonly kind: 'foreign' }
   /** Runs that may speak, but nothing said yet. */
@@ -75,6 +79,7 @@ export type NotchTicker =
 
 export interface NotchRecent {
   readonly id: string;
+  readonly doc: NotchDoc;
   readonly pipeline: string;
   readonly ok: boolean;
   readonly costUsd: number;

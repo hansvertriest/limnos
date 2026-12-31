@@ -8,7 +8,7 @@ import type { NotchRun, NotchViewState } from './notch-view-state';
 
 function run(id: string, overrides: Partial<NotchRun> = {}): NotchRun {
   return {
-    id, pipeline: 'scope-to-pr', status: 'running', mode: null, owned: true,
+    id, doc: null, pipeline: 'scope-to-pr', status: 'running', mode: null, owned: true,
     steps: [
       { label: 'scope', status: 'done' }, { label: 'plan', status: 'reused' }, { label: 'build', status: 'running' },
       { label: 'review', status: 'pending' }, { label: 'pr', status: 'pending' },
@@ -20,14 +20,14 @@ function run(id: string, overrides: Partial<NotchRun> = {}): NotchRun {
 
 const idle: NotchViewState = {
   online: true, activity: 'smoulder', runs: [], overflow: 0, ticker: { kind: 'idle' },
-  recent: [{ id: 'r', pipeline: 'scope-to-pr', ok: true, costUsd: 0.8, durationMs: 600_000, agoMs: 3_600_000 }], todayCostUsd: 2.4, banner: null,
+  recent: [{ id: 'r', doc: null, pipeline: 'scope-to-pr', ok: true, costUsd: 0.8, durationMs: 600_000, agoMs: 3_600_000 }], todayCostUsd: 2.4, banner: null,
 };
 
 const STATES: Record<string, NotchViewState> = {
   offline: { ...idle, online: false, activity: 'cold', recent: [], todayCostUsd: 0 },
   dormant: { ...idle, activity: 'dormant', recent: [] },
   idle,
-  one: { ...idle, activity: 'erupt', runs: [run('a')], ticker: { kind: 'message', runId: 'a', pipeline: 'scope-to-pr', text: 'Reading packages/ui/src/server/ui-server.ts to see how static files are served', ageMs: 4000 } },
+  one: { ...idle, activity: 'erupt', runs: [run('a')], ticker: { kind: 'message', runId: 'a', doc: null, pipeline: 'scope-to-pr', text: 'Reading packages/ui/src/server/ui-server.ts to see how static files are served', ageMs: 4000 } },
   three: {
     ...idle, activity: 'erupt', overflow: 2, ticker: { kind: 'foreign' },
     runs: [run('a', { mode: 'patch' }), run('b', { status: 'paused', owned: false }), run('c', { mode: 'reforge', progress: 0.9 })],

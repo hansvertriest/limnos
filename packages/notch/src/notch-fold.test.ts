@@ -96,7 +96,7 @@ describe('notch-fold', () => {
       frame('b', event('b', NOW - 3000, { type: 'Message', path: 'fix', role: 'assistant', text: '\n  Edit   src/auth/api.ts\nmore' })),
     );
     const state = fold.project(model, NOW);
-    expect(state.ticker).toEqual({ kind: 'message', runId: 'b', pipeline: 'scope-to-pr', text: 'Edit src/auth/api.ts', ageMs: 3000 });
+    expect(state.ticker).toEqual({ kind: 'message', runId: 'b', doc: null, pipeline: 'scope-to-pr', text: 'Edit src/auth/api.ts', ageMs: 3000 });
     expect(state.runs.find(r => r.id === 'a')?.messages).toBe(1);
   });
 
@@ -163,5 +163,27 @@ describe('notch-fold', () => {
   it('projects a run without a snapshot yet from its summary', () => {
     const state = fold.project(apply(list([summary('a', { costUsd: 0.3, stepWarnings: 2 })])), NOW);
     expect(state.runs[0]).toMatchObject({ id: 'a', steps: [], progress: 0, costUsd: 0.3, warnings: 2, elapsedMs: 60_000 });
+  });
+
+  it('names each run by its scoping doc from the list: in the fire, in the ticker, in the banner and in the recent runs', () => {
+    const model = apply(
+      list([summary('a', { scopingDoc: 'checkout-v2' }), summary('r', { status: 'succeeded', scopingDoc: 'Auth Plan', startedAt: iso(NOW - 600_000) })]),
+      frame('a', { type: 'snapshot', seq: 1, view: view('a', [node('plan', 0, { status: 'running' })]) }),
+      frame('a', event('a', NOW - 1000, { type: 'Message', path: 'plan', role: 'assistant', text: 'Planning' })),
+    );
+    const state = fold.project(model, NOW);
+    expect(state.runs[0]).toMatchObject({ doc: 'checkout-v2', pipeline: 'scope-to-pr' });
+    expect(state.ticker).toMatchObject({ kind: 'message', doc: 'checkout-v2', pipeline: 'scope-to-pr' });
+    expect(state.recent[0]).toMatchObject({ id: 'r', doc: 'Auth Plan' });
+    const ended = fold.reduce(model, frame('a', event('a', NOW, { type: 'RunFinished', durationMs: 1000, costUsd: 1 })));
+    expect(fold.project(ended, NOW + 10).banner?.run.doc).toBe('checkout-v2');
+  });
+
+  it('leaves the doc out for a run without a file input, before and after its snapshot', () => {
+    const before = apply(list([summary('a'), summary('r', { status: 'failed' })]));
+    expect(fold.project(before, NOW).runs[0]?.doc).toBeNull();
+    expect(fold.project(before, NOW).recent[0]?.doc).toBeNull();
+    const after = fold.reduce(before, frame('a', { type: 'snapshot', seq: 1, view: view('a', [node('fix', 0, { status: 'running' })]) }));
+    expect(fold.project(after, NOW).runs[0]?.doc).toBeNull();
   });
 });

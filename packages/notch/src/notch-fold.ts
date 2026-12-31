@@ -1,7 +1,7 @@
 /**
  * @mechanic notch-fold
  * @responsibility Fold the run list and the live frames of the runs in the fire into the notch model, and project that model at a moment in time into notch-view-state.
- * @hides A pure reducer plus a projection. Which runs are in the fire (running or paused, newest first, 3 shown, the rest +n); that each run's frames go through run-view-store's reducer; the latest message per run for the ticker, and the "no messages" case of a run this server doesn't own; progress (each top-level step counts 1, a stack the share of its slices that are done, never dropping); the current stack's slices; commit count and newest SHA across repos, the mode stamp and the warning count; keeping a just-ended run for its banner; recent runs; today's cost (the runs started on today's local date, a followed run at its live cost); the activity, mapped as on the homepage.
+ * @hides A pure reducer plus a projection. Which runs are in the fire (running or paused, newest first, 3 shown, the rest +n); each run's scoping doc name, taken from its list summary (the engine names it); that each run's frames go through run-view-store's reducer; the latest message per run for the ticker, and the "no messages" case of a run this server doesn't own; progress (each top-level step counts 1, a stack the share of its slices that are done, never dropping); the current stack's slices; commit count and newest SHA across repos, the mode stamp and the warning count; keeping a just-ended run for its banner; recent runs; today's cost (the runs started on today's local date, a followed run at its live cost); the activity, mapped as on the homepage.
  * @interface NotchFold: initial(); reduce(model, action) with the actions runs-list, run-frame, run-closed and online-changed; project(model, now) → notch-view-state; followed(model) → the run ids whose run topic to follow.
  * @dependsOn ui-browser-kit, run-view-store, run-view-state, ui-api-contract, notch-view-state
  * @rejected A second switch over engine events in the notch: status, reuse, patch and commits would be decoded twice and could disagree with the run page.
@@ -76,7 +76,7 @@ export class NotchFold {
     const fire = inFire(model);
     const shown = fire.slice(0, SHOWN_RUNS).map(summary => {
       const view = model.views[summary.id];
-      return view === undefined ? fromSummary(summary, now, model.peaks[summary.id] ?? 0) : fromView(view, now, model.peaks[summary.id] ?? 0);
+      return view === undefined ? fromSummary(summary, now, model.peaks[summary.id] ?? 0) : fromView(view, docOf(model, summary.id), now, model.peaks[summary.id] ?? 0);
     });
     return {
       online: model.online,
@@ -295,7 +295,12 @@ function clamp01(value: number): number {
   return Math.min(1, Math.max(0, value));
 }
 
-function fromView(view: RunViewState, now: number, peak: number): NotchRun {
+/** The scoping doc name of a run, from its list summary. */
+function docOf(model: NotchModel, id: string): string | null {
+  return model.runs?.find(run => run.id === id)?.scopingDoc ?? null;
+}
+
+function fromView(view: RunViewState, doc: string | null, now: number, peak: number): NotchRun {
   const steps = stepsOf(view);
   const current = currentOf(steps);
   const leaves = view.nodes.filter(node => node.kind !== 'stack' && node.status !== 'reused');
@@ -306,6 +311,7 @@ function fromView(view: RunViewState, now: number, peak: number): NotchRun {
   const status = run.status === 'paused' || run.status === 'succeeded' || run.status === 'failed' ? run.status : 'running';
   return {
     id: run.id,
+    doc,
     pipeline: run.pipeline,
     status,
     mode: run.parent !== undefined ? run.mode ?? 'reforge' : null,
@@ -328,6 +334,7 @@ function fromView(view: RunViewState, now: number, peak: number): NotchRun {
 function fromSummary(summary: RunSummary, now: number, peak: number): NotchRun {
   return {
     id: summary.id,
+    doc: summary.scopingDoc ?? null,
     pipeline: summary.pipeline,
     status: summary.status === 'paused' ? 'paused' : 'running',
     mode: summary.parent !== undefined ? summary.mode ?? 'reforge' : null,
@@ -383,7 +390,7 @@ function tickerOf(model: NotchModel, shown: readonly NotchRun[], now: number): N
     }
   }
   if (newest !== undefined) {
-    return { kind: 'message', runId: newest.run.id, pipeline: newest.run.pipeline, text: newest.heard.text, ageMs: Math.max(0, now - newest.heard.at) };
+    return { kind: 'message', runId: newest.run.id, doc: newest.run.doc, pipeline: newest.run.pipeline, text: newest.heard.text, ageMs: Math.max(0, now - newest.heard.at) };
   }
   return shown.every(run => !run.owned) ? { kind: 'foreign' } : { kind: 'waiting' };
 }
@@ -396,7 +403,7 @@ function recentOf(runs: readonly RunSummary[], now: number): readonly NotchRecen
     .map(run => {
       const durationMs = run.durationMs ?? 0;
       const start = Date.parse(run.startedAt);
-      return { id: run.id, pipeline: run.pipeline, ok: run.status === 'succeeded', costUsd: run.costUsd, durationMs, agoMs: Number.isNaN(start) ? 0 : Math.max(0, now - start - durationMs) };
+      return { id: run.id, doc: run.scopingDoc ?? null, pipeline: run.pipeline, ok: run.status === 'succeeded', costUsd: run.costUsd, durationMs, agoMs: Number.isNaN(start) ? 0 : Math.max(0, now - start - durationMs) };
     });
 }
 
@@ -425,7 +432,7 @@ function bannerOf(model: NotchModel, now: number): NotchBanner | null {
   if (newest === undefined || view === undefined) {
     return null;
   }
-  const run = fromView(view, now, model.peaks[newest.id] ?? 0);
+  const run = fromView(view, docOf(model, newest.id), now, model.peaks[newest.id] ?? 0);
   const ok = view.run.status === 'succeeded';
   const failed = run.steps.find(step => step.status === 'failed');
   return { kind: ok ? 'forged' : 'cracked', run, failedAt: ok ? null : failed?.label ?? null, ageMs: Math.max(0, now - newest.at) };
