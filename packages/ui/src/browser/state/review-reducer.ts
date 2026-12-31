@@ -248,6 +248,29 @@ export function neighbours(state: ReviewState): { readonly prev?: ReviewShown; r
   return { ...prev !== undefined ? { prev } : {}, ...next !== undefined ? { next } : {} };
 }
 
+/** The subjects before and after one of the same kind: a phone steps through the PRs, or through the outputs, never from one into the other. */
+export function siblings(state: ReviewState, shown: ReviewShown): { readonly prev?: ReviewShown; readonly next?: ReviewShown } {
+  const { prev, next } = neighbours({ ...state, shown });
+  return { ...prev?.kind === shown.kind ? { prev } : {}, ...next?.kind === shown.kind ? { next } : {} };
+}
+
+/**
+ * The subject a phone's route names, resolved against the lists (a bare `<repo>` is its first PR, a
+ * step without an output its first one), without {@link resolveShown}'s fallback to another subject:
+ * `loading` until its list is in, `missing` when the list doesn't have it (r49).
+ */
+export function askedSubject(state: Pick<ReviewState, 'list' | 'listError' | 'steps' | 'stepsError'>, asked: ReviewShown): ReviewShown | 'loading' | 'missing' {
+  if (asked.kind === 'pr' ? state.list === null && state.listError === null : state.steps === null && state.stepsError === null) {
+    return 'loading';
+  }
+  const found = resolveShown(state, asked);
+  if (asked.kind === 'pr') {
+    const pr = found?.kind === 'pr' ? state.list?.prs.find(candidate => candidate.id === found.pr) : undefined;
+    return found !== null && pr !== undefined && (pr.id === asked.pr || pr.repo === asked.pr) ? found : 'missing';
+  }
+  return found?.kind === 'step' && found.path === asked.path ? found : 'missing';
+}
+
 /** The picker's groups: one per repo, in the run's repo order, its PRs in stack order. */
 export function prGroups(review: RunReview): readonly { readonly repo: string; readonly prs: readonly PrSummary[] }[] {
   const groups: { repo: string; prs: PrSummary[] }[] = [];

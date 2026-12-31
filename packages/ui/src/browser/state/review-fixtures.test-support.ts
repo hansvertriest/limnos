@@ -1,4 +1,4 @@
-import type { BuddyView, PrReview, PrSummary, ReviewFile, ReviewFix, ReviewHunk, ReviewSymbol, RunReview, StepOutputEntry, StepReviewList, StepReviewNode } from '../../contract/ui-api-contract.js';
+import type { BuddyView, PrReview, PrSummary, ReviewFile, ReviewFix, ReviewHunk, ReviewSymbol, RunFixes, RunReview, StepOutputEntry, StepReviewList, StepReviewNode } from '../../contract/ui-api-contract.js';
 
 /** Test data: a backend PR made by two slices of a build step. */
 export function summary(overrides: { readonly [K in keyof PrSummary]?: PrSummary[K] | undefined } = {}): PrSummary {
@@ -104,4 +104,9 @@ export function stepList(overrides: Partial<StepReviewList> = {}): StepReviewLis
     progress: { viewed: 1, present: 4 },
     ...overrides,
   };
+}
+
+/** Test data: a run's fix lists, per PR id. */
+export function runFixes(prs: Readonly<Record<string, { readonly fixes: readonly ReviewFix[]; readonly done: boolean }>>, overrides: Partial<RunFixes> = {}): RunFixes {
+  return { runId: 'r', markdown: '', steps: [], prs: Object.entries(prs).map(([pr, list]) => ({ pr, repo: pr, title: pr, started: true, ...list })), ...overrides };
 }

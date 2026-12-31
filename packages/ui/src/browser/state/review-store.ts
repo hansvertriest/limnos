@@ -2,7 +2,7 @@
  * @mechanic review-store
  * @responsibility Hold one run's review in the browser: its Steps group and its PRs, and the subject shown (a step's output or a PR), the one the Review Buddy and the content pane follow.
  * @hides A reducer behind a small reactive store (Preact signals). Hides loading the PR list for the review base asked for (none: the server's default, then the base it answered; a base the run no longer offers, a 422, falls back to the default) and the step list, reloading the PR list when the base is switched while keeping the subject shown, polling the PR list while checks index or the run still commits, reloading the step list when the run's stream reports a node finished, reused or failed, and resolving the subject asked for (a bare `<repo>` finds the repo's first PR, a step-path with an output name finds that output, an unknown one falls back to the first PR with changes, else the first step output).
- * @interface open(runId, subject?, output?, base?) → the `state` signal; select(subject, output?); setBase(base); applyStepReview(review); applyStepFixes(runId, path, count); reload(); close(). For the screen: reviewLink(state, shown?, view?, base?), a review link that keeps the base asked for, and urlBaseStale(urlBase, state), whether the URL names a base the store fell back from.
+ * @interface open(runId, subject?, output?, base?) → the `state` signal; select(subject, output?); setBase(base); applyStepReview(review); applyStepFixes(runId, path, count); reload(); update(); close(). For the screen: reviewLink(state, shown?, view?, base?), a review link that keeps the base asked for, and urlBaseStale(urlBase, state), whether the URL names a base the store fell back from; for the phone, askedSubject(state, shown) → the subject its route names, or that it is loading or missing, and siblings(state, shown), the ones next to it of its kind.
  * @dependsOn ui-api-client, ui-api-contract, review-state, review-subject, review-base
  * @rejected The review screen loading and polling with useResource: the buddy and the run header read the same PR list.
  * @rejected Loading each PR's review data in the browser: dyffle's own pages in the frame show the PR, so the browser needs only the list.
@@ -96,6 +96,16 @@ export class ReviewStore {
     const url = state.shown === null ? undefined : shownToUrl(state.shown);
     this.close();
     this.open(state.runId, url?.subject, url?.output, state.base ?? undefined);
+  }
+
+  /** Asks for both lists again while what is shown stays: after a poll that failed, which ends the polling. */
+  public update(): void {
+    if (this.poll !== undefined) {
+      this.timer.clear(this.poll);
+      this.poll = undefined;
+    }
+    void this.refresh(this.generation);
+    void this.loadSteps(this.generation);
   }
 
   /**

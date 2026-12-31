@@ -1,13 +1,13 @@
 /**
  * @mechanic review-presentation
- * @responsibility Decide how a run's review is shown: the picker's groups, names and states for PRs and step outputs, the checks wording, the summary strip, the outputs progress, the review base toggle and a PR's base fallback note.
- * @hides How a PR is named in the picker (`PR 2 of 3 · title`), how a step output is named (`build › 02 auth-api › implement › summary`) with its type, viewed tick (or its size when it is too large to show) and fix count, the Steps group above the PRs (and the `Steps` optgroup of the phone's select), which checks state a PR shows and its words, summing the strip over the PRs with changes, and the outputs progress (`outputs 3/9 viewed`), kept apart from the reviewed badge; whether the run-wide base toggle shows and how its options read (the parent as "vs patch branch" or "vs parent run" by the parent's mode, the run base as "vs <base ref>", or "vs run base" when the repos start from different refs), and the note of a PR whose parent base fell back.
- * @interface Pure functions over ui-api-contract review shapes: prName, prState, checksView, reviewSummary, summaryParts, reviewButtonLabel, prCounts, noChangesReason, plural, stepOutputName, stepGroups, outputsProgress, baseToggle, baseFallbackNote.
+ * @responsibility Decide how a run's review is shown: the picker's groups, names and states for PRs and step outputs, the checks wording, the summary strip, the outputs progress, the phone overview's progress, the review base toggle and a PR's base fallback note.
+ * @hides How a PR is named in the picker (`PR 2 of 3 · title`), how a step output is named (`build › 02 auth-api › implement › summary`) with its type, viewed tick (or its size when it is too large to show) and fix count, the Steps group above the PRs (and the `Steps` optgroup of the phone's select), which checks state a PR shows and its words, summing the strip over the PRs with changes, and the outputs progress (`outputs 3/9 viewed`), kept apart from the reviewed badge; the phone overview's progress, per PR its fix count and whether its review is finished (both from the run's fixes: a PR not in them has no fixes and isn't finished, and until they are loaded both read as unknown, never as none) and over the run the PRs finished and the outputs viewed; and what Continue opens (the first PR in stack order that has changes and whose review isn't finished, then the first output in run order that can be shown and isn't viewed, else none; none while a PR has changes and the run's fixes are unknown); whether the run-wide base toggle shows and how its options read (the parent as "vs patch branch" or "vs parent run" by the parent's mode, the run base as "vs <base ref>", or "vs run base" when the repos start from different refs), and the note of a PR whose parent base fell back.
+ * @interface Pure functions over ui-api-contract review shapes: prName, prState, checksView, reviewSummary, summaryParts, reviewButtonLabel, prCounts, noChangesReason, plural, stepOutputName, stepGroups, outputsProgress, overviewProgress(run review, step review list, run fixes or none yet) → { prs (per PR its fixes and finished, or unknown), finished of total, outputs viewed of present }, continueSubject(run review, step review list, run fixes or none yet) → a PR, a step output or none, baseToggle, baseFallbackNote.
  * @dependsOn ui-api-contract, output-presentation
  * @rejected Deciding this inside the review components: the summary strip and the review screen word the same counts, and only pure functions are tested without a browser.
  */
 import { formatSize } from './output-presentation';
-import type { PrSummary, ReviewBase, ReviewChecks, RunReview, StepOutputEntry, StepOutputType, StepReviewList, StepReviewNode } from '../../contract/ui-api-contract';
+import type { PrSummary, ReviewBase, ReviewChecks, RunFixes, RunReview, StepOutputEntry, StepOutputType, StepReviewList, StepReviewNode } from '../../contract/ui-api-contract';
 
 /** `1 fix`, `2 fixes`, `0 files`: a count with its noun in the right number (`many` defaults to `one` + s). */
 export function plural(count: number, one: string, many = `${one}s`): string {
@@ -304,4 +304,100 @@ export function baseFallbackNote(pr: Pick<PrSummary, 'resolvedBase'>): string | 
     return "couldn't replay the parent's slice: vs parent's slice tip";
   }
   return resolved.fallback === 'parent-gone' ? `parent's commit is gone: ${resolved.label}` : `new in this run: ${resolved.label}`;
+}
+
+// ---- the phone's review -----------------------------------------------------------------------
+
+/** A PR's title where its repo and place are said next to it: `2 · Auth API` for a slice's PR, else its repo. */
+export function prTitle(pr: PrSummary): string {
+  return pr.slice === undefined ? pr.repo : `${pr.slice.index} · ${pr.slice.title ?? pr.slice.id}`;
+}
+
+/** What dyffle's checks say of a PR in two or three words: `4 need a look`, `checks ready`, `indexing`, `plain diff`. */
+export function prChecks(pr: PrSummary): { readonly kind: ChecksView['kind'] | 'look'; readonly label: string } {
+  const look = pr.counts?.needsLook ?? 0;
+  return pr.checks.status === 'ready' && look > 0 ? { kind: 'look', label: `${look} need${look === 1 ? 's' : ''} a look` } : prState(pr);
+}
+
+/**
+ * The quiet line under an open PR's title, the first that applies: why it isn't shown against the
+ * parent, how far its checks are (`hot`: worth noticing), else its repo and place in the stack.
+ */
+export function prLine(pr: PrSummary, total: number): { readonly text: string; readonly hot: boolean } {
+  const note = baseFallbackNote(pr);
+  if (note !== undefined) {
+    return { text: note, hot: true };
+  }
+  if (pr.files === 0) {
+    return { text: `${pr.repo} · no changes`, hot: false };
+  }
+  if (pr.checks.status === 'indexing') {
+    const { done, total: files } = pr.checks.progress ?? {};
+    return { text: done !== undefined && files !== undefined && files > 0 ? `checks indexing, ${done} of ${files} files` : 'checks indexing', hot: true };
+  }
+  const place = pr.slice === undefined ? 'whole run' : `${pr.repo} · PR ${pr.slice.index} of ${Math.max(total, pr.slice.index)}`;
+  return { text: pr.checks.status === 'ready' ? place : `${place} · plain diff`, hot: false };
+}
+
+/** How far one PR's review is, on the phone's overview; without `fixes` and `finished` while they are unknown. */
+export interface PrProgress {
+  readonly pr: string;
+  readonly fixes?: number;
+  readonly finished?: boolean;
+}
+
+/** How far a run's review is: per PR, the PRs with changes that are finished, and the outputs viewed. */
+export interface OverviewProgress {
+  readonly prs: readonly PrProgress[];
+  /** The finished PRs of `total`; undefined until the run's fixes are known. */
+  readonly finished: number | undefined;
+  /** The PRs with changes: one without has nothing to finish. */
+  readonly total: number;
+  readonly outputs: { readonly viewed: number; readonly present: number };
+}
+
+/**
+ * The phone overview's progress. A PR the run's fixes don't name has no fixes and isn't finished;
+ * without the fixes (not read yet) every PR is unknown, never "no fixes".
+ */
+export function overviewProgress(review: RunReview | null, steps: StepReviewList | null, fixes: RunFixes | undefined): OverviewProgress {
+  const prs = (review?.prs ?? []).map((pr): PrProgress => {
+    if (fixes === undefined) {
+      return { pr: pr.id };
+    }
+    const own = fixes.prs.find(candidate => candidate.pr === pr.id);
+    return { pr: pr.id, fixes: own?.fixes.length ?? 0, finished: own?.done ?? false };
+  });
+  const changed = new Set((review?.prs ?? []).filter(pr => pr.files > 0).map(pr => pr.id));
+  return {
+    prs,
+    finished: fixes === undefined ? undefined : prs.filter(pr => changed.has(pr.pr) && pr.finished === true).length,
+    total: changed.size,
+    outputs: steps?.progress ?? { viewed: 0, present: 0 },
+  };
+}
+
+/** A PR, or one output of a step, as the review shows it. */
+export type ContinueSubject =
+  | { readonly kind: 'pr'; readonly pr: string }
+  | { readonly kind: 'step'; readonly path: string; readonly output: string };
+
+/**
+ * What Continue opens: the first PR in stack order that has changes and isn't finished, then the
+ * first output that isn't viewed and can be shown. None when nothing is left, or while a PR has
+ * changes and the run's fixes are unknown: which comes first isn't known then.
+ */
+export function continueSubject(review: RunReview | null, steps: StepReviewList | null, fixes: RunFixes | undefined): ContinueSubject | undefined {
+  const progress = overviewProgress(review, steps, fixes);
+  if (progress.total > 0 && fixes === undefined) {
+    return undefined;
+  }
+  const pr = review?.prs.find((candidate, i) => candidate.files > 0 && progress.prs[i]?.finished !== true);
+  if (pr !== undefined) {
+    return { kind: 'pr', pr: pr.id };
+  }
+  const output = steps === null
+    ? undefined
+    : stepGroups(steps).find((row): row is StepOutputRow => row.type === 'output' && row.exists && !row.tooLarge && !row.viewed);
+  return output === undefined ? undefined : { kind: 'step', path: output.path, output: output.output };
 }

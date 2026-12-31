@@ -35,6 +35,8 @@ class FakeApi {
   public bases: (ReviewBase | undefined)[] = [];
   /** Bases the run doesn't offer: asking for one fails with 422. */
   public unoffered = new Set<ReviewBase>();
+  /** The server is out of reach. */
+  public down = false;
   public stepCalls = 0;
   public streams = 0;
   private onFrame: ((frame: RunStreamFrame) => void) | undefined;
@@ -42,6 +44,9 @@ class FakeApi {
   public getReview(_runId: string, base?: ReviewBase): Promise<RunReview> {
     this.calls += 1;
     this.bases.push(base);
+    if (this.down) {
+      return Promise.reject(new Error('offline'));
+    }
     if (base !== undefined && this.unoffered.has(base)) {
       return Promise.reject(new ApiFailure(422, `run r doesn't offer the ${base} base`));
     }
@@ -97,6 +102,28 @@ describe('review-store', () => {
     expect(api.calls).toBe(3);
     expect(timer.pending).toBeUndefined();
     store.close();
+  });
+
+  it('asks again after a failed poll without dropping what is shown, and polls on', async () => {
+    const api = new FakeApi();
+    api.list = runReview([summary({ checks: { status: 'indexing' } })]);
+    const timer = new ManualTimer();
+    const store = new ReviewStore(api, timer);
+    store.open('r');
+    await settle();
+    api.down = true;
+    timer.fire();
+    await settle();
+    expect(store.state.value?.listError?.message).toBe('offline');
+    expect(store.state.value?.list).not.toBeNull();
+    expect(timer.pending).toBeUndefined();
+
+    api.down = false;
+    store.update();
+    expect(store.state.value?.list).not.toBeNull();
+    await settle();
+    expect(store.state.value?.listError).toBeNull();
+    expect(timer.pending).toBeDefined();
   });
 
   it('shows the PR picked, and keeps it through a reload', async () => {

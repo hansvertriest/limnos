@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { baseFallbackNote, baseToggle, checksView, noChangesReason, outputsProgress, plural, prCounts, prName, prState, reviewButtonLabel, reviewSummary, stepGroups, stepOutputName, summaryParts } from './review-presentation';
-import { runReview, stepList, stepNode, stepOutput, summary } from '../state/review-fixtures.test-support';
+import {
+  baseFallbackNote, baseToggle, checksView, continueSubject, noChangesReason, outputsProgress, overviewProgress, plural, prChecks, prCounts, prLine, prName, prState, prTitle,
+  reviewButtonLabel, reviewSummary, stepGroups, stepOutputName, summaryParts,
+} from './review-presentation';
+import { reviewFix, runFixes, runReview, stepList, stepNode, stepOutput, summary } from '../state/review-fixtures.test-support';
 
 describe('review-presentation', () => {
   it('words counts in the right number', () => {
@@ -134,5 +137,47 @@ describe('review-presentation', () => {
       const conflict = summary({ resolvedBase: { asked: 'parent', used: 'parent', sha: 'p', label: 'vs patch branch', fallback: 'parent-conflict' } });
       expect(baseFallbackNote(conflict)).toBe("couldn't replay the parent's slice: vs parent's slice tip");
     });
+  });
+
+  it('says a PR in a phone\'s top bar: the fallback, then the checks still indexing, then its place', () => {
+    const slice = { index: 2, key: '02-api', id: 'api', title: 'Auth API' };
+    const pr = summary({ id: 'backend:2', slice });
+    expect(prTitle(pr)).toBe('2 · Auth API');
+    expect(prTitle(summary())).toBe('backend');
+    expect(prLine(pr, 3)).toEqual({ text: 'backend · PR 2 of 3', hot: false });
+    expect(prLine(summary({ checks: { status: 'unsupported' } }), 1)).toEqual({ text: 'whole run · plain diff', hot: false });
+    const indexing = summary({ slice, checks: { status: 'indexing', progress: { phase: 'base', done: 42, total: 118 } } });
+    expect(prLine(indexing, 3)).toEqual({ text: 'checks indexing, 42 of 118 files', hot: true });
+    expect(prLine(summary({ checks: { status: 'indexing' } }), 1).text).toBe('checks indexing');
+    const fallback = { asked: 'parent', used: 'run', sha: 'b'.repeat(40), label: 'vs main', fallback: 'new-slice' } as const;
+    expect(prLine({ ...indexing, resolvedBase: fallback }, 3)).toEqual({ text: 'new in this run: vs main', hot: true });
+    expect(prLine(summary({ files: 0 }), 1)).toEqual({ text: 'backend · no changes', hot: false });
+    expect(prChecks(summary())).toEqual({ kind: 'look', label: '2 need a look' });
+    expect(prChecks(summary({ checks: { status: 'indexing' } })).label).toBe('indexing');
+  });
+
+  it('counts how far a review is, and says nothing of the PRs until the fixes are in', () => {
+    const review = runReview([summary({ id: 'a:1' }), summary({ id: 'a:2' }), summary({ id: 'b', files: 0 })]);
+    expect(overviewProgress(review, stepList(), undefined)).toEqual({
+      prs: [{ pr: 'a:1' }, { pr: 'a:2' }, { pr: 'b' }], finished: undefined, total: 2, outputs: { viewed: 1, present: 4 },
+    });
+    // A PR the fixes don't name has none and isn't finished; one without changes doesn't count.
+    const known = overviewProgress(review, null, runFixes({ 'a:1': { fixes: [reviewFix('f1')], done: true }, 'b': { fixes: [], done: true } }));
+    expect(known.prs).toEqual([{ pr: 'a:1', fixes: 1, finished: true }, { pr: 'a:2', fixes: 0, finished: false }, { pr: 'b', fixes: 0, finished: true }]);
+    expect(known).toMatchObject({ finished: 1, total: 2, outputs: { viewed: 0, present: 0 } });
+  });
+
+  it('continues with the first unfinished PR with changes, then the first output to view', () => {
+    const review = runReview([summary({ id: 'n', files: 0 }), summary({ id: 'a:1' }), summary({ id: 'a:2' })]);
+    const done = { fixes: [], done: true };
+    expect(continueSubject(review, stepList(), undefined)).toBeUndefined();
+    expect(continueSubject(review, stepList(), runFixes({}))).toEqual({ kind: 'pr', pr: 'a:1' });
+    expect(continueSubject(review, stepList(), runFixes({ 'a:1': done }))).toEqual({ kind: 'pr', pr: 'a:2' });
+    const reviewed = runFixes({ 'a:1': done, 'a:2': done });
+    expect(continueSubject(review, stepList(), reviewed)).toEqual({ kind: 'step', path: 'scope', output: 'summary' });
+    // One too large to show, or never written, can't be viewed; the PRs that failed to load don't hold the outputs back.
+    const odd = stepList({ entries: [stepNode('dump', { outputs: [stepOutput('dump', { tooLarge: { bytes: 2e6, limit: 1e6 } }), stepOutput('gone', { exists: false }), stepOutput('log')] })] });
+    expect(continueSubject(null, odd, undefined)).toEqual({ kind: 'step', path: 'dump', output: 'log' });
+    expect(continueSubject(review, stepList({ entries: [] }), reviewed)).toBeUndefined();
   });
 });

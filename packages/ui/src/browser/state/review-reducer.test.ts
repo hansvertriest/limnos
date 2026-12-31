@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ReviewReducer, neighbours, nextPollMs, prGroups, reviewLink, selectedOutput, selectedPr, shownFromUrl, shownToUrl, stepNodes, urlBaseStale } from './review-reducer';
+import { ReviewReducer, askedSubject, neighbours, nextPollMs, prGroups, reviewLink, selectedOutput, selectedPr, shownFromUrl, shownToUrl, siblings, stepNodes, urlBaseStale } from './review-reducer';
 import type { ReviewAction } from './review-reducer';
 import type { ReviewShown, ReviewState } from './review-state';
 import { runReview, stepList, summary } from './review-fixtures.test-support';
@@ -170,5 +170,33 @@ describe('review links', () => {
     expect(urlBaseStale('parent', { base: null })).toBe(true);
     expect(urlBaseStale('parent', { base: 'parent' })).toBe(false);
     expect(urlBaseStale(undefined, { base: null })).toBe(false);
+  });
+});
+
+describe('a phone\'s route', () => {
+  const prs = runReview([summary({ id: 'backend:1', repo: 'backend' }), summary({ id: 'backend:2', repo: 'backend' })]);
+  const state: ReviewState = { ...reducer.initial('r'), list: prs, steps: stepList() };
+
+  it('finds what it names, a bare repo and a step without an output too, and never falls back to another subject', () => {
+    expect(askedSubject(state, { kind: 'pr', pr: 'backend:2' })).toEqual({ kind: 'pr', pr: 'backend:2' });
+    expect(askedSubject(state, { kind: 'pr', pr: 'backend' })).toEqual({ kind: 'pr', pr: 'backend:1' });
+    expect(askedSubject(state, { kind: 'step', path: 'scope' })).toEqual({ kind: 'step', path: 'scope', output: 'scope.md' });
+    expect(askedSubject(state, { kind: 'pr', pr: 'gone' })).toBe('missing');
+    expect(askedSubject(state, { kind: 'step', path: 'gone' })).toBe('missing');
+  });
+
+  it('waits for its own list only, and is missing when that failed', () => {
+    const steps = { ...state, list: null };
+    expect(askedSubject(steps, { kind: 'pr', pr: 'backend:2' })).toBe('loading');
+    expect(askedSubject(steps, { kind: 'step', path: 'scope', output: 'summary' })).toEqual({ kind: 'step', path: 'scope', output: 'summary' });
+    expect(askedSubject({ ...steps, listError: { message: 'x', missing: false } }, { kind: 'pr', pr: 'backend:2' })).toBe('missing');
+    expect(askedSubject({ ...state, steps: null }, { kind: 'step', path: 'scope' })).toBe('loading');
+  });
+
+  it('steps through the PRs or the outputs, never from one into the other', () => {
+    const last: ReviewShown = { kind: 'step', path: 'build/02-b/implement', output: 'summary' };
+    expect(neighbours({ ...state, shown: last }).next).toEqual({ kind: 'pr', pr: 'backend:1' });
+    expect(siblings(state, last)).toEqual({ prev: { kind: 'step', path: 'build/01-a/implement', output: 'summary' } });
+    expect(siblings(state, { kind: 'pr', pr: 'backend:1' })).toEqual({ next: { kind: 'pr', pr: 'backend:2' } });
   });
 });
