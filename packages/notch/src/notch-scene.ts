@@ -1,8 +1,8 @@
 /**
  * @mechanic notch-scene
  * @responsibility Turn notch-view-state, the notch's geometry, the expanded flag and a tick into one pixel-art notch-frame.
- * @hides A pure, seeded simulation and layout at 1 art pixel per pt. Collapsed: the lava lip below the notch with drifting crust, bubble pops when a run's message count rises, lava bombs over the menu bar and drifting ash on each burst of eruption-rhythm, drips over the rim (falling lava stays within a few pt under the lip, off the window below), a faint breathing crust when banked or dormant, the strata ear (one column per run, one layer per step: lava, obsidian or basalt) and the +n (legible, in lava) or banner word in the right ear. Panel: the header (the mark, LIMNOS, the status word, obsidian shards with a fissure for failed runs, the ash pile and today's cost) kept clear of a real notch; per run its name (the scoping doc, with the pipeline smaller in ash below it; the pipeline alone without a doc, as in the ended list and the ticker's speaker), the magma cone, numbered vents, lava tubes, the stats and the PATCH/REFORGE stamp; a +n strip beside the columns when more runs are in the fire; the ticker typing in lava and cooling to ash, or a forge line (`run ▸ step · erupting`) while no run has spoken. States: the offline and idle panels, the FORGED/CRACKED finale, the eruption on expand and the collapse back.
- * @interface new NotchScene(geometry, random); step(state, expanded) advances one tick (12 per second); frame() → notch-frame. bounds is the window the shell sizes once.
+ * @hides A pure, seeded simulation and layout at 1 art pixel per pt. Collapsed: the lava lip below the notch with drifting crust, bubble pops when a run's message count rises, lava bombs over the menu bar and drifting ash on each burst of eruption-rhythm, drips over the rim (falling lava stays within a few pt under the lip, off the window below), a faint breathing crust when banked or dormant, the strata ear (one column per run, one layer per step: lava, obsidian or basalt) and the +n (legible, in lava) or banner word in the right ear. Panel: the header (the mark, LIMNOS, the status word, obsidian shards with a fissure for failed runs, the ash pile and today's cost) kept clear of a real notch; per run its name (the scoping doc, with the pipeline smaller in ash below it; the pipeline alone without a doc, as in the ended list and the ticker's speaker), the magma cone, numbered vents, lava tubes, the stats and the PATCH/REFORGE stamp; a +n strip beside the columns when more runs are in the fire; the ticker typing in lava and cooling to ash, or a forge line (`run ▸ step · erupting`) while no run has spoken. States: the offline and idle panels, the FORGED/CRACKED finale, the eruption on expand and the collapse back. The run-start flare (IGNITED: breath in, blast with flame wings over the menu bar, the column flashing up, the name typed or scrolled in the ear; in the panel a crack, a fire pillar and the cone rising) is timed and drawn by its NotchIgnite part (`notch-ignite.ts`); the scene asks it for the lip, the tremble, a flaring run's column, cone and name, the ear's word (it wins over +n and the banner) and the ticker's IGNITED banner.
+ * @interface new NotchScene(geometry, random, { reducedMotion }); step(state, expanded) advances one tick (12 per second); frame() → notch-frame. bounds is the window the shell sizes once; holding says a reduced-motion flash should stay on screen a moment.
  * @dependsOn ui-browser-kit, eruption-rhythm, notch-view-state, notch-frame, notch-shell-protocol
  * @rejected Drawing straight from state in the page: it can't be unit-tested or seeded, and the renderer would have to know what a run is.
  */
@@ -11,6 +11,8 @@ import type { Random } from '@limnos/ui/browser-kit';
 import { ASH, ashPile, bomb, cone, mark, noise, Painter, rack, ramp, shard, slab, tube, vent } from './notch-art';
 import type { Bubble } from './notch-art';
 import { fitText, MONO_ADVANCE, NotchFrameBuilder, textWidth } from './notch-frame';
+import { NotchIgnite } from './notch-ignite';
+import type { Box } from './notch-ignite';
 import type { NotchBounds, NotchFrame, NotchTone } from './notch-frame';
 import { notchWindowSize } from './notch-shell-protocol';
 import type { NotchGeometry } from './notch-shell-protocol';
@@ -57,6 +59,7 @@ const WORDS = {
   banked: 'banked, waiting to resume',
   term: 'started in the terminal: no agent messages here',
   patch: 'PATCH',
+  ignited: 'IGNITED',
   reforge: 'REFORGE',
 } as const;
 
@@ -123,8 +126,10 @@ export class NotchScene {
   private bannerAt = 0;
   private tickerKey: string | null = null;
   private tickerAt = 0;
+  private readonly ignite: NotchIgnite;
+  private readonly reducedMotion: boolean;
 
-  constructor(private readonly geometry: NotchGeometry, private readonly random: Random) {
+  constructor(private readonly geometry: NotchGeometry, private readonly random: Random, options: { readonly reducedMotion?: boolean } = {}) {
     this.bounds = notchWindowSize(geometry);
     this.rhythm = new EruptionRhythm('smoulder', random, { jitter: 0.25 });
     this.cx = Math.round(this.bounds.width / 2);
@@ -137,6 +142,13 @@ export class NotchScene {
     this.ph = this.bounds.height;
     this.ox = this.cx - P_CX;
     this.oy = this.mb - P_MB;
+    this.reducedMotion = options.reducedMotion ?? false;
+    this.ignite = new NotchIgnite({ cx: this.cx, nx: this.nx, ne: this.ne, mb: this.mb, lb: this.lb, fall: FALL, real: geometry.real }, random, options.reducedMotion ?? false);
+  }
+
+  /** A reduced-motion flash of the run-start flare is on screen: the page keeps it a moment before it settles. */
+  public get holding(): boolean {
+    return this.ignite.holding;
   }
 
   /** Whether the panel is open or opening (for tests and the page's reduced-motion still). */
@@ -152,12 +164,14 @@ export class NotchScene {
     this.rhythm.setActivity(state.activity);
     const beat = this.rhythm.step();
     this.react(state);
+    this.ignite.step(state, this.t);
     const n = state.runs.length;
-    // The ears grow toward what they hold, 8 pt a tick.
-    const toward = (a: number, b: number): number => (a < b ? Math.min(b, a + 8) : Math.max(b, a - 8));
+    // The ears grow toward what they hold, 8 pt a tick (at once under reduced motion).
+    const toward = (a: number, b: number): number => (this.reducedMotion ? b : a < b ? Math.min(b, a + 8) : Math.max(b, a - 8));
     this.wl = toward(this.wl, n > 0 ? 6 + Math.min(3, n) * 11 : 0);
     const label = this.earLabel(state);
-    this.wr = toward(this.wr, label === null ? 0 : textWidth(label.text, 'block', label.size) + 10);
+    const word = this.ignite.earWidth() ?? (label === null ? null : textWidth(label.text, 'block', label.size));
+    this.wr = toward(this.wr, word === null ? 0 : word + 10);
     this.open = expanded ? Math.min(1, this.open + 0.25) : Math.max(0, this.open - 0.34);
     this.cast = this.open >= 1 ? this.cast + 1 : 0;
 
@@ -435,9 +449,11 @@ export class NotchScene {
   /* ---------- collapsed ---------- */
 
   private collapsed(p: Painter, state: NotchViewState): void {
-    const dx = this.shake > 0 ? (this.shake % 2 === 1 ? 1 : -1) : 0;
+    const dx = this.shake > 0 ? (this.shake % 2 === 1 ? 1 : -1) : this.ignite.shakeX();
     this.shape(p, this.nx - this.wl, this.ne + this.wr, this.lb);
     this.camera(p);
+    this.ignite.drawWings(p, dx);
+    const flare = this.ignite.lip();
     const mode = this.panelMode(state);
     const lb = this.lb;
     const grey = mode === 'offline' || (mode === 'after' && state.banner?.kind === 'cracked');
@@ -459,9 +475,9 @@ export class NotchScene {
         continue;
       }
       const crust = ((x - Math.floor(this.t * 0.35)) % 23 + 23) % 23 < 6 || ((x + Math.floor(this.t * 0.22)) % 37 + 37) % 37 < 4;
-      const hot = (this.heat + (this.flash > 0 ? 0.5 : 0) + (this.burst > 0 ? 0.2 : 0)) * (0.55 + 0.5 * nz);
+      const hot = (this.heat + (this.flash > 0 ? 0.5 : 0) + (this.burst > 0 ? 0.2 : 0)) * (0.55 + 0.5 * nz) + flare.boost * (0.6 + 0.4 * nz);
       // Banked or dormant, the lip still shows a faint glowing crust, so the notch reads as alive.
-      const v = mode === 'idle' ? Math.max(hot, 0.3 + 0.22 * nz + 0.05 * Math.sin(this.t / 9)) : hot;
+      const v = (mode === 'idle' ? Math.max(hot, 0.3 + 0.22 * nz + 0.05 * Math.sin(this.t / 9)) : hot) * (1 - flare.dark);
       [1, 0.85, 0.62, 0.38, 0.18].forEach((k, j) => {
         let c = ramp(v * k);
         if (crust && j < 2 && v < 1.1) {
@@ -518,8 +534,13 @@ export class NotchScene {
       p.px(d.x + dx, d.y - 1, a < 7 ? 'ember' : 'char');
     }
     this.drawBombsAndAsh(p, dx);
+    this.ignite.drawParticles(p);
     const label = this.earLabel(state);
-    if (label !== null && this.wr > 10) {
+    if (this.ignite.earWidth() !== null) {
+      if (this.wr > 10) {
+        this.ignite.drawEar(p, this.ne + 5, Math.round((this.mb - 10) / 2));
+      }
+    } else if (label !== null && this.wr > 10) {
       const h = 5 * label.size;
       p.block(label.text, this.ne + 5, Math.round((this.mb - h) / 2), label.tone, label.size);
     }
@@ -556,16 +577,29 @@ export class NotchScene {
       const n = run.steps.length;
       const pitch = n === 0 ? 4 : Math.max(2, Math.min(4, Math.floor((this.lb - 8) / n)));
       const flash = this.strataFlash.get(run.id) ?? 0;
-      run.steps.forEach((step, k) => {
-        const y = this.lb - 5 - k * pitch;
+      const layerAt = (k: number, pitchOf: number) => (top: NotchTone, body: NotchTone, low: NotchTone): void => {
+        const y = this.lb - 5 - k * pitchOf;
         const sh = ((k * 5 + i) % 3) - 1;
-        const layer = (top: NotchTone, body: NotchTone, low: NotchTone): void => {
-          if (pitch >= 3) {
-            p.rect(x + 1 + Math.max(0, sh) + dx, y, 8 - Math.abs(sh), 1, top);
-          }
-          p.rect(x + dx, y + 1, 9, 1, body);
-          p.rect(x + (sh < 0 ? 1 : 0) + dx, y + 2, 9 - (sh !== 0 ? 1 : 0), 1, low);
-        };
+        if (pitchOf >= 3) {
+          p.rect(x + 1 + Math.max(0, sh) + dx, y, 8 - Math.abs(sh), 1, top);
+        }
+        p.rect(x + dx, y + 1, 9, 1, body);
+        p.rect(x + (sh < 0 ? 1 : 0) + dx, y + 2, 9 - (sh !== 0 ? 1 : 0), 1, low);
+      };
+      // A run that just went into the fire: its column flashes up layer by layer.
+      const igniting = this.ignite.column(run.id, n);
+      if (igniting !== null && (igniting.flash || igniting.count === 0)) {
+        for (let k = 0; k < igniting.count; k++) {
+          layerAt(k, n === 0 ? 4 : pitch)('glow', 'lava', 'ember');
+        }
+        return;
+      }
+      run.steps.forEach((step, k) => {
+        if (igniting !== null && k >= igniting.count) {
+          return;
+        }
+        const y = this.lb - 5 - k * pitch;
+        const layer = layerAt(k, pitch);
         switch (step.status) {
           case 'pending':
             p.px(x + dx, y + 2, 'rock-shadow');
@@ -686,7 +720,7 @@ export class NotchScene {
     } else {
       // Set: the content, glowing as it cools over 9 ticks.
       b.heat = Math.max(0, 1 - (this.cast - 5) / 9);
-      this.content(new Painter(b, this.ox, this.oy), state);
+      this.content(new Painter(b, this.ox + this.ignite.shakeX(), this.oy), state);
       if (b.heat > 0.15) {
         for (let i = 0; i < 12; i++) {
           if ((i + this.cast) % 3 === 0) {
@@ -819,7 +853,12 @@ export class NotchScene {
     const ok = finale && run.status === 'succeeded';
     const cracked = finale && !ok;
     const coneState = ok ? 'forged' : cracked ? 'cracked' : 'run';
-    const marks = cone(p, 12, 54, 54, 40, ok ? 0.9 : cracked ? 0.55 : Math.max(0.08, run.progress), coneState, t, this.bubblesOf(run.id));
+    const box: Box = { x: 12, y: 54, w: 54, h: 40 };
+    const flaring = finale ? null : this.ignite.cone(run.id, run.steps.length);
+    const marks = this.flaringCone(p, run.id, flaring, box, ok ? 0.9 : cracked ? 0.55 : Math.max(0.08, run.progress), coneState);
+    if (!finale) {
+      this.ignite.drawPanel(p, run.id, box, P_MB + 3);
+    }
     const counted = run.steps.filter(s => s.status !== 'skipped').length;
     const done = run.steps.filter(s => s.status === 'done' || s.status === 'reused').length;
     if (counted > 0) {
@@ -838,18 +877,25 @@ export class NotchScene {
       }
       this.channel(p, marks.spoutX, 418, 96, curX, coneState === 'run', ok);
       run.steps.forEach((step, k) => {
+        if (flaring !== null && k >= flaring.vents) {
+          return;
+        }
         const x = mx + k * (cw + gap);
         vent(p, x, 78, cw, 15, step.status, k, t, this.flareOf(this.flares, run.id, k), 2);
         const tone = statusTone(step.status);
         p.mono(fitText(step.label, cw + gap, 8), x + cw / 2, 100, tone, 8, { bold: step.status === 'running', align: 'center' });
       });
     }
-    p.mono(fitText(runName(run), 200, 12), mx, 40, 'ink', 12, { bold: true });
-    if (run.doc !== null) {
-      p.mono(fitText(run.pipeline, 200, 8), mx, 53, 'ash', 8);
+    const fullName = fitText(runName(run), 200, 12);
+    const typed = finale ? null : this.ignite.name(run.id, fullName);
+    p.mono(typed?.text ?? fullName, mx, 40, typed?.tone ?? 'ink', 12, { bold: true });
+    if (typed === null || typed.rest) {
+      if (run.doc !== null) {
+        p.mono(fitText(run.pipeline, 200, 8), mx, 53, 'ash', 8);
+      }
+      this.meta(p, run, mx, 64, 9, 250);
+      this.stamps(p, run, 418, 46);
     }
-    this.meta(p, run, mx, 64, 9, 250);
-    this.stamps(p, run, 418, 46);
     if (run.stack !== null) {
       let x = mx;
       x += p.mono(WORDS.slices, x, 114, 'ink-dim', 8) + 6;
@@ -864,9 +910,38 @@ export class NotchScene {
     }
     if (finale && state.banner !== null) {
       this.finale(p, run, state.banner.failedAt);
-    } else {
+    } else if (!this.ignitedRow(p)) {
       this.ticker(p, state, 12, 138, 406, null);
     }
+  }
+
+  /** A cone, or a flaring run's cone rising out of its crack (hidden below it before the rise). */
+  private flaringCone(p: Painter, runId: string, flaring: ReturnType<NotchIgnite['cone']>, box: Box, level: number, state: 'run' | 'forged' | 'cracked'): ReturnType<typeof cone> {
+    if (flaring === null) {
+      return cone(p, box.x, box.y, box.w, box.h, level, state, this.t, this.bubblesOf(runId));
+    }
+    p.b.clip({ x: this.px0, y: 0, w: this.px1 - this.px0, h: box.y + box.h + p.oy });
+    const marks = cone(p, box.x, box.y + Math.round((1 - flaring.rise) * box.h), box.w, box.h, flaring.level, 'run', this.t);
+    p.b.clip({ x: this.px0, y: 0, w: this.px1 - this.px0, h: this.ph });
+    return marks;
+  }
+
+  /** The ticker row as an IGNITED banner while a run-start flare plays, like the FORGED finale row; false when none plays. */
+  private ignitedRow(p: Painter): boolean {
+    const banner = this.ignite.banner();
+    if (banner === null) {
+      return false;
+    }
+    const { event, age } = banner;
+    p.rect(12, 138, 406, 22, 'slot');
+    let x = 20;
+    x += p.block(WORDS.ignited, x, 142, age < 6 && this.t % 2 === 1 ? 'glow' : 'lava', 3) + 12;
+    const name = fitText(runName(event), 418 - x - 8 - (event.doc === null ? 0 : 70), 12);
+    x += p.mono(name, x, 143, age < 8 ? 'glow' : age < 20 ? 'lava' : 'ink', 12, { bold: true }) + 8;
+    if (event.doc !== null) {
+      p.mono(fitText(`· ${event.pipeline}`, 418 - x - 6, 9), x, 146, 'ash', 9);
+    }
+    return true;
   }
 
   private finale(p: Painter, run: NotchRun, failedAt: string | null): void {
@@ -944,10 +1019,18 @@ export class NotchScene {
           p.px(x0 - 4, y, 'rock-shadow');
         }
       }
-      cone(p, x0 + 4, 50, 30, 24, Math.max(0.08, run.progress), 'run', t, this.bubblesOf(run.id));
+      const box: Box = { x: x0 + 4, y: 50, w: 30, h: 24 };
+      const flaring = this.ignite.cone(run.id, run.steps.length);
+      this.flaringCone(p, run.id, flaring, box, Math.max(0.08, run.progress), 'run');
+      this.ignite.drawPanel(p, run.id, box, P_MB + 3);
       const tx = x0 + 40;
       const tw = width - 42;
-      p.mono(fitText(runName(run), tw, 10), tx, 44, 'ink', 10, { bold: true });
+      const fullName = fitText(runName(run), tw, 10);
+      const typed = this.ignite.name(run.id, fullName);
+      p.mono(typed?.text ?? fullName, tx, 44, typed?.tone ?? 'ink', 10, { bold: true });
+      if (typed !== null && !typed.rest) {
+        return;
+      }
       if (run.doc !== null) {
         p.mono(fitText(run.pipeline, tw, 8), tx, 55, 'ash', 8);
       }
@@ -962,7 +1045,11 @@ export class NotchScene {
       const steps = run.steps.length;
       if (steps > 0) {
         const cv = Math.min(18, Math.floor((width - 8 - 2 * (steps - 1)) / steps));
-        run.steps.forEach((step, k) => vent(p, x0 + 4 + k * (cv + 2), 88, cv, 11, step.status, k, t, this.flareOf(this.flares, run.id, k), 1));
+        run.steps.forEach((step, k) => {
+          if (flaring === null || k < flaring.vents) {
+            vent(p, x0 + 4 + k * (cv + 2), 88, cv, 11, step.status, k, t, this.flareOf(this.flares, run.id, k), 1);
+          }
+        });
         const on = run.steps[Math.min(run.current, steps - 1)]?.label ?? '';
         const slice = run.stack?.slices[run.stack.current]?.label;
         const label = slice === undefined ? on : `${on} · ${slice}`;
@@ -980,7 +1067,9 @@ export class NotchScene {
     });
     const ticker = state.ticker;
     const speaker = ticker.kind === 'message' ? runName(ticker) : ticker.kind === 'waiting' ? forgeLine(state)?.speaker ?? null : null;
-    this.ticker(p, state, 12, 138, 406, speaker === null ? null : `${fitText(speaker, 90, 9)} ▸`);
+    if (!this.ignitedRow(p)) {
+      this.ticker(p, state, 12, 138, 406, speaker === null ? null : `${fitText(speaker, 90, 9)} ▸`);
+    }
   }
 
   private idlePanel(p: Painter, state: NotchViewState): void {

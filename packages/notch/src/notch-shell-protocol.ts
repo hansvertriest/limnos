@@ -12,7 +12,7 @@ export const NOTCH_PAGE = 'notch.html';
 export const NOTCH_PANEL = { width: 440, height: 176 } as const;
 
 /** Room on each side of the notch for the ears (the strata, the +n and the banner word). */
-const EAR_ROOM = 96;
+export const EAR_ROOM = 96;
 /** Rows of the panel below the notch. */
 const PANEL_BELOW = NOTCH_PANEL.height - 37;
 

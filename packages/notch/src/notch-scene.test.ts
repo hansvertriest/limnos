@@ -193,3 +193,177 @@ describe('notch-scene', () => {
     expect(lowest).toBeLessThan(DEFAULT_GEOMETRY.notchHeight + 6 + 16);
   });
 });
+
+describe('notch-scene: the run-start flare', () => {
+  const ignite = (doc: string | null, overrides: Partial<NotchViewState['ignites'][number]> = {}): NotchViewState['ignites'][number] => ({
+    runId: 'n', doc, pipeline: 'forge-std', startedAt: '2026-12-30T13:12:00.000Z', ageMs: 0, queued: false, ...overrides,
+  });
+  const flaring = (doc: string | null = 'Auth api'): NotchViewState => ({
+    ...idle, activity: 'erupt', ticker: { kind: 'waiting' },
+    runs: [run('n', { doc, pipeline: 'forge-std', steps: [{ label: 'scope', status: 'running' }, { label: 'build', status: 'pending' }], current: 0, progress: 0 }), run('a')],
+    ignites: [ignite(doc)],
+  });
+
+  /** Every frame of a flare from its start, collapsed or expanded (opened before it starts). */
+  function flare(geometry: NotchGeometry, state: NotchViewState, expanded: boolean, ticks = 60, options = {}): NotchFrame[] {
+    const scene = new NotchScene(geometry, seededRandom(4), options);
+    const before = { ...state, ignites: [] };
+    for (let t = 0; t < 12; t++) {
+      scene.step(before, expanded);
+    }
+    const frames: NotchFrame[] = [];
+    for (let t = 0; t < ticks; t++) {
+      scene.step(state, expanded);
+      frames.push(scene.frame());
+    }
+    return frames;
+  }
+
+  /** Single block glyphs drawn in the right ear, with their x. */
+  function ear(frame: NotchFrame, geometry: NotchGeometry): { text: string; x: number }[] {
+    const ne = Math.round(frame.bounds.width / 2) - Math.round(geometry.notchWidth / 2) + geometry.notchWidth;
+    return frame.primitives.flatMap(p => (p.kind === 'text' && p.face === 'block' && p.x > ne ? [{ text: p.text, x: p.x }] : []));
+  }
+
+  for (const [geometryName, geometry] of Object.entries(GEOMETRIES)) {
+    for (const expanded of [false, true]) {
+      it(`draws every phase within the window: ${geometryName} notch, ${expanded ? 'expanded' : 'collapsed'}`, () => {
+        const frames = flare(geometry, flaring(), expanded);
+        for (const frame of frames) {
+          expect(frame.primitives.filter(p => outside(frame, p))).toEqual([]);
+        }
+        if (!expanded) {
+          let lowest = 0;
+          for (const p of frames.flatMap(f => f.primitives)) {
+            if (p.kind === 'pixels') {
+              for (let i = 1; i < p.points.length; i += 2) {
+                lowest = Math.max(lowest, p.points[i] ?? 0);
+              }
+            }
+          }
+          // The jet and the bombs stay within the fall zone under the lip.
+          expect(lowest).toBeLessThan(geometry.notchHeight + 6 + 16);
+        }
+      });
+    }
+  }
+
+  it('flares up over the menu bar: fire in both ears, above the lip, during the blast', () => {
+    const geometry = GEOMETRIES['real'] ?? DEFAULT_GEOMETRY;
+    const frame = flare(geometry, flaring(), false, 7).at(-1);
+    const cx = Math.round((frame?.bounds.width ?? 0) / 2);
+    const fire = (frame?.primitives ?? []).flatMap(p => (p.kind === 'pixels' && ['glow', 'lava', 'ember', 'magma'].includes(p.tone) ? pairs(p.points) : []));
+    const high = fire.filter(([, y]) => y < geometry.notchHeight - 6);
+    expect(high.some(([x]) => x < cx - geometry.notchWidth / 2)).toBe(true);
+    expect(high.some(([x]) => x > cx + geometry.notchWidth / 2)).toBe(true);
+  });
+
+  it('draws nothing inside a real notch through the whole flare', () => {
+    for (const geometry of [GEOMETRIES['real'], GEOMETRIES['wide']]) {
+      const g = geometry ?? DEFAULT_GEOMETRY;
+      for (const frame of flare(g, flaring(), false)) {
+        const nx = Math.round(frame.bounds.width / 2) - Math.round(g.notchWidth / 2);
+        const inside = (x: number, y: number): boolean => x >= nx && x < nx + g.notchWidth && y < g.notchHeight;
+        const stray = frame.primitives.filter(p => {
+          if (p.tone === 'void') {
+            return false;
+          }
+          if (p.kind === 'pixels') {
+            return pairs(p.points).some(([x, y]) => inside(x, y));
+          }
+          return p.kind === 'rect' ? p.x < nx + g.notchWidth && p.x + p.w > nx && p.y < g.notchHeight : inside(p.x, p.y);
+        });
+        expect(stray).toEqual([]);
+      }
+    }
+  });
+
+  it('says IGNITED in the right ear, then types a name that fits', () => {
+    const frames = flare(DEFAULT_GEOMETRY, flaring('Auth api'), false);
+    const words = frames.map(f => ear(f, DEFAULT_GEOMETRY).map(g => g.text).join(''));
+    expect(words.at(2)).toBe('');
+    expect(words.at(8)).toBe('IGNITED');
+    const typing = words.slice(13, 20);
+    expect(typing.some(w => w.length > 0 && w.length < 'AUTHAPI'.length)).toBe(true);
+    expect(words.at(30)).toBe('AUTHAPI');
+    // Held, then gone after the 2.5 s hold.
+    expect(words.at(50)).toBe('AUTHAPI');
+    expect(flare(DEFAULT_GEOMETRY, flaring('Auth api'), false, 70).at(-1) && ear(flare(DEFAULT_GEOMETRY, flaring('Auth api'), false, 70).at(-1) as NotchFrame, DEFAULT_GEOMETRY)).toEqual([]);
+  });
+
+  it('scrolls a name wider than the ear as a marquee, inside the ear', () => {
+    const frames = flare(DEFAULT_GEOMETRY, flaring('Checkout v2'), false).slice(16, 50);
+    const ne = Math.round((frames[0]?.bounds.width ?? 0) / 2) - Math.round(DEFAULT_GEOMETRY.notchWidth / 2) + DEFAULT_GEOMETRY.notchWidth;
+    const firsts = new Set<number>();
+    for (const frame of frames) {
+      const glyphs = ear(frame, DEFAULT_GEOMETRY);
+      for (const g of glyphs) {
+        expect(g.x).toBeGreaterThanOrEqual(ne + 5);
+        expect(g.x + (g.text === 'K' ? 10 : 6)).toBeLessThanOrEqual(ne + 5 + 86);
+      }
+      if (glyphs[0] !== undefined) {
+        firsts.add(glyphs[0].x);
+      }
+    }
+    expect(firsts.size).toBeGreaterThan(3);
+  });
+
+  it('turns the expanded ticker into an IGNITED banner with the doc and pipeline, and types the name in hot', () => {
+    const frames = flare(DEFAULT_GEOMETRY, flaring('Auth api'), true);
+    const row = frames.slice(10, 40).flatMap(texts);
+    expect(row).toContain('IGNITED');
+    expect(row).toContain('· forge-std');
+    const names = frames.slice(15, 24).flatMap(f => f.primitives).filter(p => p.kind === 'text' && p.face === 'mono' && p.size === 10 && 'Auth api'.startsWith(p.text));
+    expect(names.some(p => p.kind === 'text' && p.text.length < 'Auth api'.length && p.tone === 'glow')).toBe(true);
+    // Settled, the ticker is back.
+    const settled = flare(DEFAULT_GEOMETRY, flaring('Auth api'), true, 62).at(-1);
+    expect(texts(settled as NotchFrame)).not.toContain('IGNITED');
+  });
+
+  it('plays a queued start after the first reaches its queue point, and the ear shows the newest name', () => {
+    const state: NotchViewState = { ...flaring('Auth api'), ignites: [ignite('Auth api'), ignite('Billing', { runId: 'b', ageMs: -1200, queued: true })] };
+    const words = flare(DEFAULT_GEOMETRY, state, false).map(f => ear(f, DEFAULT_GEOMETRY).map(g => g.text).join(''));
+    expect(words.at(10)).toBe('IGNITED');
+    // The queued flare starts at its blast: IGNITED again at once, then its own name.
+    expect(words.slice(15, 20)).toContain('IGNITED');
+    expect(words.at(40)).toBe('BILLING');
+  });
+
+  it('plays the flare for a run beyond the 3 shown: no column, the ear still says IGNITED', () => {
+    const state: NotchViewState = { ...flaring(), ignites: [ignite('Late one', { runId: 'beyond' })], overflow: 1 };
+    const words = flare(DEFAULT_GEOMETRY, state, false).map(f => ear(f, DEFAULT_GEOMETRY).map(g => g.text).join(''));
+    expect(words.at(8)).toBe('IGNITED');
+    expect(words.at(55)).toBe('+1');
+  });
+
+  it('under reduced motion: one flash of the lip, then the settled state with the name held', () => {
+    const scene = new NotchScene(DEFAULT_GEOMETRY, seededRandom(4), { reducedMotion: true });
+    const state = flaring('Auth api');
+    scene.step({ ...state, ignites: [] }, false);
+    const quiet = scene.frame();
+    scene.step(state, false);
+    expect(scene.holding).toBe(true);
+    const flash = scene.frame();
+    const hot = (f: NotchFrame): number => f.primitives.filter(p => p.kind === 'pixels' && p.tone === 'glow').reduce((n, p) => n + (p.kind === 'pixels' ? p.points.length : 0), 0);
+    expect(hot(flash)).toBeGreaterThan(hot(quiet));
+    expect(ear(flash, DEFAULT_GEOMETRY).map(g => g.text).join('')).toBe('AUTHAPI');
+    let holding = 0;
+    for (let t = 0; t < 120; t++) {
+      scene.step(state, false);
+      holding += scene.holding ? 1 : 0;
+    }
+    expect(holding).toBeLessThan(6);
+    // Still held while the state lists the ignite, gone once it doesn't.
+    expect(ear(scene.frame(), DEFAULT_GEOMETRY).map(g => g.text).join('')).toBe('AUTHAPI');
+    scene.step({ ...state, ignites: [] }, false);
+    expect(ear(scene.frame(), DEFAULT_GEOMETRY)).toEqual([]);
+  });
+});
+
+function pairs(points: readonly number[]): [number, number][] {
+  const out: [number, number][] = [];
+  for (let i = 0; i < points.length; i += 2) {
+    out.push([points[i] ?? 0, points[i + 1] ?? 0]);
+  }
+  return out;
+}
