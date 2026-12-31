@@ -75,6 +75,8 @@ an **Enter the forge →** button to the live run view. Below it, **Forged** (su
   (`GET /api/runs/:id`, the route the run screen loads) and picks the node with `crackTarget` in
   `node-presentation`. If that fetch fails, it opens the plain run; the href is the plain run too,
   for a new tab.
+- **Live cards**, here and in Runs, are read again every 5 seconds while a run is in the fire and the
+  page is visible, so the steps done and the current step keep up (`RunsListStore`).
 - The volcano shows the forge's state: it erupts in bursts, every few seconds while runs are in
   the fire (the channel flows then) and about half as often when nothing is running ("The fire is
   banked"). With no runs it lies dormant ("The forge is cold", **Light the forge →** to `#/new`).

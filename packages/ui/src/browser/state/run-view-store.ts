@@ -1,8 +1,8 @@
 /**
  * @mechanic run-view-store
  * @responsibility Fold a run's snapshot and live events into the one state every part of the run view reads.
- * @hides A reducer behind a small reactive store (Preact signals). Hides how each engine-event changes nodes (status, run order of new sub-nodes, live message count and elapsed time while a step runs, StepReused, patch marks, warnings, commits per repo, the pending pause request: plain or a target chosen at launch), applying a fresh snapshot over the state, the selected node and tab, and follow mode: the selection follows the running node until the user clicks another node.
- * @interface open(runId, selection) → the `state` and `phase` signals; select(path, tab?), setTab(tab), setFollow(on); close(). RunsListStore holds the run list, the live cards' views, and the views of paused and failed runs a card asked for: needDetail(run id) reads one once and keeps it until the run runs again or its status changes (a failed read asks again only with the next needDetail), in the `details` signal.
+ * @hides A reducer behind a small reactive store (Preact signals). Hides how each engine-event changes nodes (status, run order of new sub-nodes, live message count and elapsed time while a step runs, StepReused, patch marks, warnings, commits per repo, the pending pause request: plain or a target chosen at launch), applying a fresh snapshot over the state, the selected node and tab, and follow mode: the selection follows the running node until the user clicks another node. Hides how the live cards keep up: the list stream says only that a run started or changed status, so the running runs are read again every 5 seconds while there are any, the server is online and the page is visible, and at once when it becomes visible again; one read at a time, so no older answer replaces a newer one, and a run whose read fails keeps its last view.
+ * @interface open(runId, selection) → the `state` and `phase` signals; select(path, tab?), setTab(tab), setFollow(on); close(). RunsListStore holds the run list, the live cards' views, and the views of paused and failed runs a card asked for: needDetail(run id) reads one once and keeps it until the run runs again or its status changes (a failed read asks again only with the next needDetail), in the `details` signal. Its `live` views refresh by themselves between start() and stop().
  * @dependsOn ui-api-client, ui-api-contract, run-view-state, node-presentation
  * @rejected Each component (timeline, header, detail, strata) subscribing to events and updating itself: event knowledge is copied into four places and they disagree mid-run.
  */
@@ -167,7 +167,33 @@ function detailStamp(run: RunSummary): string {
 }
 
 /** What the run list reads from the server (a slice of ui-api-client). */
-export type RunsGateway = Pick<UiApiClient, 'getRun' | 'streamRuns'>;
+export type RunsGateway = Pick<UiApiClient, 'getRun' | 'streamRuns' | 'online'>;
+
+/** Whether the user can see the page, and when they see it again. */
+export interface PageVisibility {
+  visible(): boolean;
+  onVisible(callback: () => void): Unsubscribe;
+}
+
+/** The {@link PageVisibility} of a browser document. */
+export function pageVisibility(page: Document): PageVisibility {
+  const visible = (): boolean => page.visibilityState !== 'hidden';
+  return {
+    visible,
+    onVisible: callback => {
+      const changed = (): void => {
+        if (visible()) {
+          callback();
+        }
+      };
+      page.addEventListener('visibilitychange', changed);
+      return () => page.removeEventListener('visibilitychange', changed);
+    },
+  };
+}
+
+/** How often the running runs are read again. */
+export const LIVE_REFRESH_MS = 5000;
 
 /**
  * The run list, live from the server's list stream, plus a run view for each running run so the
@@ -181,8 +207,15 @@ export class RunsListStore {
   /** The stamp each kept detail, and each one being read, was asked for. */
   private readonly asked = new Map<string, string>();
   private unsubscribe: Unsubscribe | undefined;
+  private timer: ReturnType<typeof setTimeout> | undefined;
+  /** A read of the running runs is on its way: there is never a second one next to it. */
+  private reading = false;
+  /** What was asked for while a read was on its way; it is read when that one is over. */
+  private readAgain = false;
+  /** Counts the stops, so an answer to a read from before one is dropped. */
+  private session = 0;
 
-  constructor(private readonly api: RunsGateway) {}
+  constructor(private readonly api: RunsGateway, private readonly page: PageVisibility) {}
 
   /** Null until the first list arrives. */
   public get runs(): ReadonlySignal<readonly RunSummary[] | null> {
@@ -225,16 +258,25 @@ export class RunsListStore {
     if (this.unsubscribe !== undefined) {
       return;
     }
-    this.unsubscribe = this.api.streamRuns(frame => {
+    const leaveList = this.api.streamRuns(frame => {
       this.runsState.value = frame.runs;
       this.dropStaleDetails(frame.runs);
-      void this.refreshLive(frame.runs);
+      void this.refreshLive();
     });
+    const leavePage = this.page.onVisible(() => this.poll());
+    this.unsubscribe = () => {
+      leaveList();
+      leavePage();
+    };
+    this.schedule();
   }
 
   public stop(): void {
     this.unsubscribe?.();
     this.unsubscribe = undefined;
+    this.session += 1;
+    this.readAgain = false;
+    clearTimeout(this.timer);
   }
 
   /** Forgets the details of runs that ran again, changed status or are gone. */
@@ -248,15 +290,49 @@ export class RunsListStore {
     this.detailState.value = Object.fromEntries(Object.entries(this.detailState.peek()).filter(([id]) => !stale.includes(id)));
   }
 
-  private async refreshLive(runs: readonly RunSummary[]): Promise<void> {
-    const running = runs.filter(run => run.status === 'running');
-    const views = await Promise.all(running.map(run => this.api.getRun(run.id).catch(() => undefined)));
-    const live: Record<string, RunView> = {};
-    for (const view of views) {
-      if (view !== undefined) {
-        live[view.run.id] = view;
-      }
+  private running(): readonly RunSummary[] {
+    return this.runsState.peek()?.filter(run => run.status === 'running') ?? [];
+  }
+
+  /** The next poll, from now; none when nothing runs (the list stream says when something does). */
+  private schedule(): void {
+    clearTimeout(this.timer);
+    if (this.unsubscribe !== undefined && this.running().length > 0) {
+      this.timer = setTimeout(() => this.poll(), LIVE_REFRESH_MS);
     }
-    this.liveState.value = live;
+  }
+
+  private poll(): void {
+    if (this.page.visible() && this.api.online.peek()) {
+      void this.refreshLive();
+    } else {
+      this.schedule();
+    }
+  }
+
+  private async refreshLive(): Promise<void> {
+    if (this.reading) {
+      this.readAgain = true;
+      return;
+    }
+    this.reading = true;
+    clearTimeout(this.timer);
+    const session = this.session;
+    const views = await Promise.all(this.running().map(run => this.api.getRun(run.id).catch(() => undefined)));
+    this.reading = false;
+    if (session === this.session) {
+      const read = new Map(views.flatMap(view => view === undefined ? [] : [[view.run.id, view] as const]));
+      const last = this.liveState.peek();
+      this.liveState.value = Object.fromEntries(this.running().flatMap(({ id }) => {
+        const view = read.get(id) ?? last[id];
+        return view === undefined ? [] : [[id, view] as const];
+      }));
+    }
+    if (this.readAgain) {
+      this.readAgain = false;
+      void this.refreshLive();
+    } else {
+      this.schedule();
+    }
   }
 }

@@ -9,7 +9,7 @@ import { BuddyStore } from './state/buddy-store';
 import { FixNoteHandoff } from './state/fix-rerun';
 import { OutputViewStore } from './state/output-view-store';
 import { ReviewStore } from './state/review-store';
-import { RunsListStore, RunViewStore } from './state/run-view-store';
+import { pageVisibility, RunsListStore, RunViewStore } from './state/run-view-store';
 import { ViewerBridge } from './state/viewer-bridge';
 import { storedModePreference, VoiceStore } from './state/voice-store';
 import { phoneSignal } from './ui/phone/phone-media';
@@ -20,7 +20,7 @@ import { TalkControl } from './voice/talk-control';
 import { browserMic, VoiceListener } from './voice/voice-listener';
 
 export const router = new UiRouter();
-export const runsList = new RunsListStore(api);
+export const runsList = new RunsListStore(api, pageVisibility(document));
 export const runView = new RunViewStore(api);
 export const theme = new Theme();
 /** Whether the UI shows as a phone: the one switch (r47). */
