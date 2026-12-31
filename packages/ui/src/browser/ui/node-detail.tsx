@@ -53,7 +53,7 @@ export function Detail({ state }: { readonly state: RunViewState }) {
         ))}
       </div>
       <div class="dc">
-        <TabBody state={state} node={node} tab={tab} outputs={declaredOutputs(stepDefinition(pipeline, node.path))} pipelineLoaded={pipeline !== undefined} />
+        <TabBody state={state} node={node} tab={tab} outputs={declaredOutputs(stepDefinition(pipeline, node.path))} pipelineLoaded={pipeline !== undefined} onTab={id => runView.setTab(id)} />
       </div>
     </div>
   );
@@ -136,16 +136,21 @@ function notRun(node: LiveNode, state: RunViewState, what: string): ComponentChi
   return undefined;
 }
 
-function TabBody({ state, node, tab, outputs, pipelineLoaded }: {
+/** What a node's tab shows. */
+export function TabBody({ state, node, tab, outputs, pipelineLoaded, onTab, errorsFirst = false }: {
   readonly state: RunViewState;
   readonly node: LiveNode;
   readonly tab: string;
   readonly outputs: readonly OutputDef[];
   readonly pipelineLoaded: boolean;
+  /** Opens another of the node's tabs. */
+  readonly onTab: (tab: string) => void;
+  /** Logs open on stderr when something was written to it. */
+  readonly errorsFirst?: boolean;
 }) {
   switch (tab) {
     case 'out':
-      return notRun(node, state, 'Outputs') ?? <OutputsTab state={state} node={node} outputs={outputs} pipelineLoaded={pipelineLoaded} />;
+      return notRun(node, state, 'Outputs') ?? <OutputsTab state={state} node={node} outputs={outputs} pipelineLoaded={pipelineLoaded} onTab={onTab} />;
     case 'tx':
       return notRun(node, state, 'Transcript lines') ?? <TranscriptTab state={state} node={node} />;
     case 'ctx':
@@ -155,7 +160,7 @@ function TabBody({ state, node, tab, outputs, pipelineLoaded }: {
     case 'fp':
       return notRun(node, state, 'The fingerprint') ?? <FingerprintTab state={state} node={node} />;
     case 'logs':
-      return notRun(node, state, 'Logs') ?? <LogsTab state={state} node={node} />;
+      return notRun(node, state, 'Logs') ?? <LogsTab state={state} node={node} errorsFirst={errorsFirst} />;
     case 'br':
       return <Strata state={state} stack={node.path} />;
     case 'sl':
@@ -177,19 +182,19 @@ function Loading<T>({ resource, children }: { readonly resource: Resource<T>; re
 
 // ---- outputs --------------------------------------------------------------------------------
 
-function OutputsTab({ state, node, outputs, pipelineLoaded }: { readonly state: RunViewState; readonly node: LiveNode; readonly outputs: readonly OutputDef[]; readonly pipelineLoaded: boolean }) {
+function OutputsTab({ state, node, outputs, pipelineLoaded, onTab }: { readonly state: RunViewState; readonly node: LiveNode; readonly outputs: readonly OutputDef[]; readonly pipelineLoaded: boolean; readonly onTab: (tab: string) => void }) {
   const status = displayNode(node).status;
   const names = Object.keys(node.outputs);
   const [picked, setPicked] = useState<string | null>(null);
   if (status === 'running') {
-    return <Empty title="Forging">Outputs are written when the step finishes. {node.kind === 'agent' && <>Watch the <button class="lnk" onClick={() => runView.setTab('tx')}>transcript</button> meanwhile.</>}</Empty>;
+    return <Empty title="Forging">Outputs are written when the step finishes. {node.kind === 'agent' && <>Watch the <button class="lnk" onClick={() => onTab('tx')}>transcript</button> meanwhile.</>}</Empty>;
   }
   if (status === 'cancelled') {
     return <Empty title="Cancelled">The step was stopped before it wrote its outputs.</Empty>;
   }
   if (names.length === 0) {
     if (node.kind === 'command' && outputs.length === 0) {
-      return <Empty>This step declares no outputs. Its result is its exit code and its <button class="lnk" onClick={() => runView.setTab('logs')}>logs</button>.</Empty>;
+      return <Empty>This step declares no outputs. Its result is its exit code and its <button class="lnk" onClick={() => onTab('logs')}>logs</button>.</Empty>;
     }
     return <Empty>No outputs were recorded{node.status === 'failed' ? ': the step failed' : ''}.{!pipelineLoaded && ' '}</Empty>;
   }
@@ -232,7 +237,7 @@ function RenderedOutput({ text, type }: { readonly text: string; readonly type: 
     if (slices !== undefined) {
       return (
         <>
-          <table>
+          <table class="tsl">
             <thead><tr><th>#</th><th>id</th><th>title</th><th>repos</th><th>dependsOn</th></tr></thead>
             <tbody>
               {slices.map((s, i) => (
@@ -326,8 +331,8 @@ function TranscriptTab({ state, node }: { readonly state: RunViewState; readonly
   );
 }
 
-function LogsTab({ state, node }: { readonly state: RunViewState; readonly node: LiveNode }) {
-  const [stream, setStream] = useState<LogStream>('stdout');
+function LogsTab({ state, node, errorsFirst }: { readonly state: RunViewState; readonly node: LiveNode; readonly errorsFirst: boolean }) {
+  const [picked, setStream] = useState<LogStream | null>(null);
   const key = `log:${state.run.id}:${node.path}:${node.status}`;
   const seenSeq = useMemo(() => state.lastSeq, [key]);
   const stdout = useResource(`${key}:stdout`, () => api.readLog(state.run.id, node.path, 'stdout'));
@@ -340,6 +345,8 @@ function LogsTab({ state, node }: { readonly state: RunViewState; readonly node:
   };
   const out = textOf('stdout', stdout);
   const err = textOf('stderr', stderr);
+  const hasErrors = err !== '' || (stderr.kind === 'ready' && stderr.value.tooLarge !== undefined);
+  const stream = picked ?? (errorsFirst && hasErrors ? 'stderr' : 'stdout');
   const shown = stream === 'stdout' ? out : err;
   const resource = stream === 'stdout' ? stdout : stderr;
   return (
@@ -487,7 +494,7 @@ function CommitsTab({ state, node }: { readonly state: RunViewState; readonly no
   }
   return (
     <>
-      <table>
+      <table class="tcm">
         <thead><tr><th>Repo</th><th>Branch</th><th>SHA</th><th></th></tr></thead>
         <tbody>
           {commits.map(([repo, sha]) => (
@@ -603,16 +610,7 @@ function SliceDetail({ state, slicePath }: { readonly state: RunViewState; reado
       <div class="tabs"><span class="tab on">Slice</span></div>
       <div class="dc">
         {slices.kind === 'loading' ? <Skeleton lines={3} full /> : slice !== undefined ? (
-          <div class="md">
-            <div class="h">{slice.title}</div>
-            <Markdown text={slice.description} />
-            {(slice.acceptance ?? []).length > 0 && (
-              <>
-                <div class="h2">Acceptance</div>
-                <ul>{(slice.acceptance ?? []).map((a, i) => <li key={i}>{a}</li>)}</ul>
-              </>
-            )}
-          </div>
+          <SliceText slice={slice} />
         ) : <div class="mut">{state.sliceTitles[slicePath] ?? 'The slice list is not readable.'}</div>}
         <div class="fsec" style={{ marginTop: '20px' }}>Sub-steps</div>
         {nodes.map(n => <SubStepRow key={n.path} state={state} node={n} />)}
@@ -620,6 +618,22 @@ function SliceDetail({ state, slicePath }: { readonly state: RunViewState; reado
         <Strata state={state} stack={parts.step} highlight={key} />
         <div class="note">From the slice list and the run's branch refs.</div>
       </div>
+    </div>
+  );
+}
+
+/** A slice as its list describes it: title, description and acceptance. */
+export function SliceText({ slice }: { readonly slice: Slice }) {
+  return (
+    <div class="md">
+      <div class="h">{slice.title}</div>
+      <Markdown text={slice.description} />
+      {(slice.acceptance ?? []).length > 0 && (
+        <>
+          <div class="h2">Acceptance</div>
+          <ul>{(slice.acceptance ?? []).map((a, i) => <li key={i}>{a}</li>)}</ul>
+        </>
+      )}
     </div>
   );
 }
