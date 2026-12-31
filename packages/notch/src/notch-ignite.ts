@@ -15,6 +15,7 @@ import { noise, ramp } from './notch-art';
 import type { Painter } from './notch-art';
 import { isWideGlyph, textWidth } from './notch-frame';
 import type { NotchTone } from './notch-frame';
+import { EAR_ROOM } from './notch-shell-protocol';
 import type { NotchIgnite as IgniteEvent, NotchViewState } from './notch-view-state';
 
 /** Ticks per second, as the scene steps. */
@@ -29,8 +30,8 @@ const BEAT = { blast: 0.15, column: 0.45, name: 0.55, panelName: 0.6 } as const;
 const SKIP = BEAT.blast;
 /** Ticks the lip flashes under reduced motion. */
 const FLASH_TICKS = 6;
-/** The ear's room for a word, in pt: the window's ear room less its padding. */
-export const EAR_WORD = 86;
+/** The ear's room for a word, in pt (86): the window's ear room less its padding. */
+export const EAR_WORD = EAR_ROOM - 10;
 /** The block size of the ear's word, as FORGED's. */
 const EAR_SIZE = 2;
 const WORD = 'IGNITED';
@@ -114,11 +115,6 @@ export class NotchIgnite {
   private readonly aims = new Map<string, { readonly box: Box; readonly top: number }>();
 
   constructor(private readonly layout: IgniteLayout, private readonly random: Random, private readonly reducedMotion: boolean) {}
-
-  /** Whether a flare is playing or holding its name. */
-  public get active(): boolean {
-    return this.flares.some(f => this.u(f) >= 0);
-  }
 
   /** A reduced-motion flash is on screen: the page shows it a moment before it settles. */
   public get holding(): boolean {
