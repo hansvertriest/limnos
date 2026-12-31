@@ -13,7 +13,8 @@
 // 3. Starts `limnos ui --no-open --port <free>` against the project, and a second one against a
 //    project with no runs, for home's empty state.
 // 4. Opens every screen with Playwright at desktop (1440×900) and phone (390×844), in dark and
-//    light, and saves screenshots to check-output/. Prints the console errors, page errors and
+//    light, and saves screenshots to check-output/. A phone's screens are also held to its other sizes
+//    (320, 360 and 430 px, and on its side) and, once built for it, to 44 px tap targets. Prints the console errors, page errors and
 //    failed requests per screen, and exits 1 if there were any.
 //    Then checks that home installs as an app: the manifest and its icons load, and the service
 //    worker registers, controls the page and leaves `/api` to the network (`--only install-pwa`).
@@ -652,7 +653,7 @@ function screens(runs) {
           scroller.scrollTop = scroller.scrollHeight;
           const inner = [...main.querySelectorAll('*')].filter(scrolls).map(el => `${el.tagName.toLowerCase()}.${el.className}`);
           const tabs = document.querySelector('#lm .tabs')?.getBoundingClientRect();
-          const top = document.querySelector('#lm .top').getBoundingClientRect();
+          const top = document.querySelector('#lm :is(.top, .p-top)').getBoundingClientRect();
           return { inner, tabsTop: tabs?.top, barBottom: top.bottom, scrolled: scroller.scrollTop };
         });
         /* eslint-enable no-undef */
@@ -1478,6 +1479,64 @@ const VIEWPORTS = [
 ];
 const THEMES = [{ name: 'dark', stored: 'basalt' }, { name: 'light', stored: 'ash' }];
 
+/** The other phone sizes the layout is held to, next to 390 px: small, common, large and on its side. */
+const PHONE_SIZES = [{ width: 320, height: 700 }, { width: 360, height: 740 }, { width: 430, height: 932 }, { width: 844, height: 390 }];
+
+/** The screens built for the phone, whose buttons, links and fields are held to 44 px. Add a screen when it gets its phone version. */
+const TAP_SCREENS = new Set([]);
+
+/**
+ * What sticks out sideways. The page itself is held to the viewport's configured width, because a
+ * phone's `innerWidth` grows with a page that is too wide. `main` clips or scrolls what is wider
+ * than itself, which hides it from the page's width, so its own content width counts too. A box that
+ * scrolls sideways on purpose inside it (tabs, chips) is as wide as its parent, so it passes.
+ */
+async function overflowProblems(page) {
+  /* eslint-disable no-undef -- runs in the browser */
+  return page.evaluate(width => {
+    const found = [];
+    const main = document.querySelector('#lm main');
+    const wider = (what, over) => over > 1 && found.push(`layout: at ${width}px ${what} is ${Math.round(over)}px too wide`);
+    wider('the page', document.documentElement.scrollWidth - width);
+    if (main !== null) {
+      wider('the content of main', main.scrollWidth - main.clientWidth);
+      if (found.length > 0) {
+        const edge = main.getBoundingClientRect().left + main.clientWidth;
+        const outside = [...main.querySelectorAll('*')].filter(el => el.getBoundingClientRect().right > edge + 1);
+        const names = outside.map(el => `${el.tagName.toLowerCase()}${typeof el.className === 'string' && el.className !== '' ? `.${el.className.trim().replace(/\s+/g, '.')}` : ''}`);
+        found.push(`layout: outside it: ${[...new Set(names)].slice(0, 6).join(', ')}`);
+      }
+    }
+    return found;
+  }, page.viewportSize().width);
+  /* eslint-enable no-undef */
+}
+
+/** What is too small to tap: a button, link or field under 44 px high (a checkbox counts with its label). */
+async function tapProblems(page) {
+  /* eslint-disable no-undef -- runs in the browser */
+  return page.evaluate(() => [...document.querySelectorAll('#lm :is(a, button, select, summary, textarea, input:not([type=file]))')]
+    .map(el => el.matches('input[type=checkbox], input[type=radio]') ? el.closest('label') ?? el : el)
+    .filter(el => el.checkVisibility() && el.getBoundingClientRect().height < 43.5)
+    .map(el => `taps: ${el.tagName.toLowerCase()}.${el.className} "${(el.textContent ?? '').trim().slice(0, 30)}" is ${Math.round(el.getBoundingClientRect().height)}px high`));
+  /* eslint-enable no-undef */
+}
+
+/** The phone's own rules: the tap targets of the screens built for it, and (in one theme) no overflow at its other sizes. */
+async function phoneProblems(page, name, viewport, sizes) {
+  const found = TAP_SCREENS.has(name) ? await tapProblems(page) : [];
+  if (sizes) {
+    for (const size of PHONE_SIZES) {
+      await page.setViewportSize(size);
+      await page.waitForTimeout(150);
+      found.push(...await overflowProblems(page));
+    }
+    await page.setViewportSize(viewport);
+    await page.waitForTimeout(150);
+  }
+  return found;
+}
+
 async function shoot(url, list) {
   const browser = await chromium.launch();
   const problems = [];
@@ -1533,18 +1592,9 @@ async function shoot(url, list) {
               await screen.act(page);
               await page.waitForTimeout(500);
             }
-            // eslint-disable-next-line no-undef -- runs in the browser
-            const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
-            if (overflow > 1) {
-              found.push(`layout: the page is ${overflow}px wider than the viewport`);
-            }
-            // A table that scrolls inside its own container hides its overflow from the check above.
+            found.push(...await overflowProblems(page));
             if (vp.name === 'phone') {
-              // eslint-disable-next-line no-undef -- runs in the browser
-              const wide = await page.evaluate(() => [...document.querySelectorAll('#lm table.runs')].map(t => t.scrollWidth - (t.parentElement?.clientWidth ?? t.scrollWidth)).filter(d => d > 1));
-              for (const d of wide) {
-                found.push(`layout: the runs table is ${d}px wider than its container`);
-              }
+              found.push(...await phoneProblems(page, screen.name, vp.viewport, theme === THEMES[0]));
             }
           } catch (error) {
             found.push(`check: ${error instanceof Error ? error.message.split('\n')[0] : String(error)}`);
