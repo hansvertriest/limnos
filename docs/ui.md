@@ -111,11 +111,13 @@ no other code or stylesheet asks for the width. `App` renders `PhoneShell` or th
   are folded at the end. There are no time bars, branch strata or follow mode.
 - **The run's actions** are in the bottom bar (`runActions` in `run-companion`), the rest under **⋯**:
   Reforge or patch, Copy id (over plain http too) and Cancel. A call that fails shows above the bar.
+  Once a cancel is accepted, a strip says the step is being stopped until the run ends, Pause is gone and
+  **⋯** offers Force cancel.
 
   | Run | Main | Next to it |
   |---|---|---|
   | Running | Review so far | Pause, or Pause now when it will pause after a chosen step |
-  | Pausing | Review so far | |
+  | Pausing, cancelling | Review so far | |
   | Paused | Resume | Review |
   | Failed, cancelled | Reforge…, from the step it stopped at | Review |
   | Succeeded | Review changes, or outputs | |

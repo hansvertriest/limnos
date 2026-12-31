@@ -14,6 +14,7 @@ import { now } from '../clock';
 import { Glyph, PatchTag, Skeleton } from '../glyph';
 import { useRunReview } from '../review-entry';
 import { useResource } from '../use-resource';
+import { isCancelled, markCancelled } from './cancelled';
 import { foldsOf } from './folds';
 import { PhoneScreen } from './phone-screen';
 import { RunAbout } from './run-about';
@@ -59,7 +60,9 @@ function RunPage({ state }: { readonly state: RunViewState }) {
   const [problem, setProblem] = useState<string | null>(null);
   const [sheet, setSheet] = useState(false);
   const review = useRunReview(run);
-  const pause = pauseAction(run, state.pauseRequested, nodes, state.pauseAfter);
+  // Accepted, and the step is still stopping: there is nothing left to pause.
+  const cancelling = run.status === 'running' && isCancelled(run.id);
+  const pause = cancelling ? { kind: 'none' } as const : pauseAction(run, state.pauseRequested, nodes, state.pauseAfter);
   const actions = runActions(run.status, pause);
   const point = pointOf(rerunFrom(run, nodes));
   const rerun = router.href({ screen: 'rerun', runId: run.id, from: point, mode: 'reforge' });
@@ -74,6 +77,10 @@ function RunPage({ state }: { readonly state: RunViewState }) {
       setBusy(false);
     }
   };
+  const cancel = async (force: boolean): Promise<void> => {
+    await api.cancel(run.id, { force });
+    markCancelled(run.id);
+  };
   const reviewLink = (label: string, cls: string) => <a class={cls} href={router.href({ screen: 'review', runId: run.id })}>{label}</a>;
   const undo = <button type="button" class="p-lnk" disabled={busy} onClick={() => void call(() => api.pause(run.id, { cancel: true }))}>Undo</button>;
   return (
@@ -82,7 +89,7 @@ function RunPage({ state }: { readonly state: RunViewState }) {
       subtitle={run.pipeline}
       onRetry={() => runView.reload()}
       notice={problem === null ? undefined : <><span class="p-m">{problem}</span><button type="button" class="p-ib" aria-label="Dismiss" onClick={() => setProblem(null)}>✕</button></>}
-      sheet={sheet && <RunSheet run={run} cancel={cancelAction(run, state.owned)} rerun={rerun} onCancel={force => void call(() => api.cancel(run.id, { force }))} onClose={() => setSheet(false)} />}
+      sheet={sheet && <RunSheet run={run} cancel={cancelAction(run, state.owned)} cancelling={cancelling} rerun={rerun} onCancel={force => void call(() => cancel(force))} onClose={() => setSheet(false)} />}
       actions={(
         <>
           {actions.main === 'review' && reviewLink(reviewButtonLabel(run.status, Object.keys(run.repos).length > 0, review === null ? null : reviewSummary(review)).replace(' ▸', ''), 'p-b go grow')}
@@ -97,6 +104,9 @@ function RunPage({ state }: { readonly state: RunViewState }) {
       )}
     >
       <Head state={state} />
+      {cancelling && (
+        <Strip tone="h"><span role="status">Cancelling… the current step is being stopped</span><br /><span class="mut">If it doesn't stop, ⋯ has Force cancel.</span></Strip>
+      )}
       {pause.kind === 'pausing' && (
         <Strip tone="h" aside={undo}>Pausing after {pause.after === undefined ? 'the current step' : <span class="mono">{pause.after}</span>}<br /><span class="mut">The step finishes first.</span></Strip>
       )}
