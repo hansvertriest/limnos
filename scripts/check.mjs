@@ -490,6 +490,8 @@ async function phoneShell(page, runId) {
   const scrollTop = () => page.locator('.p-ct').evaluate(scroller => scroller.scrollTop);
   const row = page.locator(`.p-row.forged a[href="#/run/${runId}"]`);
   await row.scrollIntoViewIfNeeded();
+  // The failed rows on the way read their run when they come into view, which moves what is under them.
+  await page.waitForTimeout(500);
   const left = await scrollTop();
   if (left === 0) {
     throw new Error('Runs did not scroll');
