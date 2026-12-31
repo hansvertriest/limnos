@@ -157,6 +157,10 @@ export function summaryParts(summary: ReviewSummary): string[] {
 
 /** Why a PR has nothing to review. */
 export function noChangesReason(summary: PrSummary): string {
+  if (summary.resolvedBase.used === 'parent') {
+    const parent = summary.resolvedBase.label === 'vs patch branch' ? 'the patch branch' : 'the parent run';
+    return `No change against ${parent}: this PR's code is the same as ${parent}'s${summary.partial ? ' so far' : ''}.`;
+  }
   if (summary.partial) {
     return `Nothing is committed to ${summary.repo} yet. The review fills in as steps commit.`;
   }

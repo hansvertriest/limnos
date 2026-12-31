@@ -114,7 +114,8 @@ export async function startUiServer(options: UiServerOptions): Promise<UiServer>
   const runPipelines = new RunPipelines(engine);
   const logs = new FileBuddyLogStore(join(options.config.projectRoot, REVIEWS_DIR));
   // A run's PRs with the nodes that made them, so a step's provenance names the PRs its readers changed.
-  const prSteps = async (runId: string) => (await reviews.list(runId))?.prs.map(pr => ({ id: pr.id, steps: pr.steps })) ?? [];
+  // Always against the run base: provenance is who made what, not what differs from the parent.
+  const prSteps = async (runId: string) => (await reviews.list(runId, 'run'))?.prs.map(pr => ({ id: pr.id, steps: pr.steps })) ?? [];
   // Every file a view shows goes through the shown-file guard: one over the limit is never read.
   const nodeTexts = new NodeTexts(engine);
   const stepReview = new StepReview(engine, runPipelines, { prSteps }, nodeTexts);

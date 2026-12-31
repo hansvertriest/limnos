@@ -55,6 +55,10 @@ describe('review-presentation', () => {
   it('says why a PR has no changes', () => {
     expect(noChangesReason(summary({ files: 0, commits: 0 }))).toContain('no step committed');
     expect(noChangesReason(summary({ files: 0, partial: true }))).toContain('Nothing is committed');
+    // Against the parent, nothing changed is no news about commits: the code is the parent's.
+    const parent = (label: string, partial = false) => summary({ files: 0, commits: 0, partial, resolvedBase: { asked: 'parent', used: 'parent', sha: 'p', label } });
+    expect(noChangesReason(parent('vs patch branch'))).toBe("No change against the patch branch: this PR's code is the same as the patch branch's.");
+    expect(noChangesReason(parent('vs parent run', true))).toBe("No change against the parent run: this PR's code is the same as the parent run's so far.");
   });
 
   it('names a step output by its step, and inside a stack by its slice and sub-step', () => {
