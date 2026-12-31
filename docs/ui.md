@@ -136,7 +136,8 @@ no other code or stylesheet asks for the width. `App` renders `PhoneShell` or th
   loads the page anew, since dyffle's own link switches without telling Limnos), the checks, the
   branches and **Finish review**. Line comments are made in the Classic map: dyffle's Diff view has none.
 - **A step output** is rendered as on the desktop. A tap on a line opens a sheet to comment on it, a tap
-  on a comment to change or remove it; **Save and ask buddy** also sends it. A table of four columns or
+  on a comment to change or remove it; **Save and ask buddy** also sends it. What is typed
+  stays when the sheet closes, until it is saved (`Drafts` in `state/drafts.ts`). A table of four columns or
   more scrolls inside itself. The bottom bar marks it viewed and leads to the next output.
 - **The Buddy** is a sheet over the whole screen. The screens only follow their subject
   (`BuddyStore.follow`): opening the sheet, or sending a comment, is what starts an agent turn, and

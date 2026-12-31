@@ -6,6 +6,7 @@ import { parseSubjectKey } from '../contract/ui-api-contract';
 import { api } from './api/ui-api-client';
 import { UiRouter } from './router/ui-router';
 import { BuddyStore } from './state/buddy-store';
+import { Drafts } from './state/drafts';
 import { FixNoteHandoff } from './state/fix-rerun';
 import { OutputViewStore } from './state/output-view-store';
 import { ReviewStore } from './state/review-store';
@@ -43,6 +44,8 @@ effect(() => {
 export const viewerBridge = new ViewerBridge(api, window);
 /** An edited fix list on its way from the Rerun with fixes panel to the full Reforge / Patch form. */
 export const fixNotes = new FixNoteHandoff();
+/** Line comments on step outputs that were typed but not saved. */
+export const commentDrafts = new Drafts<string>();
 export { api };
 /** The buddy's voice: push to talk (or hands-free) in, its replies read aloud out. */
 export const voice = new VoiceStore({

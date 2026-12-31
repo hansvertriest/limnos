@@ -2,7 +2,8 @@ import { useEffect, useState } from 'preact/hooks';
 import type { OutputLineComment, StepOutputEntry, StepReviewNode } from '../../../contract/ui-api-contract';
 import { subjectKey } from '../../../contract/ui-api-contract';
 import { outputFacts } from '../../presentation/output-presentation';
-import { buddy, outputView, review } from '../../services';
+import { buddy, commentDrafts, outputView, review } from '../../services';
+import { commentKey } from '../../state/drafts';
 import type { OutputViewState } from '../../state/output-view-state';
 import type { ReviewState } from '../../state/review-state';
 import { Skeleton } from '../glyph';
@@ -85,10 +86,11 @@ export function OutputScreen({ state, node, output }: { readonly state: ReviewSt
   );
 }
 
-/** Writes or changes one line comment. Save and ask buddy also sends it, before the Buddy opens and greets over it. */
+/** Writes or changes one line comment; what is typed stays when the sheet closes, until it is saved. Save and ask buddy also sends it, before the Buddy opens and greets over it. */
 function CommentSheet({ view, writing, onClose, onAsk }: { readonly view: OutputViewState; readonly writing: Writing; readonly onClose: () => void; readonly onAsk: () => void }) {
   const { line, comment } = writing;
-  const [text, setText] = useState(comment?.text ?? '');
+  const draft = commentKey(view.runId, view.path, view.output, line, comment?.id);
+  const [text, setText] = useState(commentDrafts.get(draft) ?? comment?.text ?? '');
   const [busy, setBusy] = useState(false);
   const source = view.content?.text?.split('\n')[line - 1]?.trim() ?? '';
   const run = (work: () => Promise<boolean>, then: () => void): void => {
@@ -96,10 +98,20 @@ function CommentSheet({ view, writing, onClose, onAsk }: { readonly view: Output
     void work().then(ok => ok && then()).finally(() => setBusy(false));
   };
   const save = async (): Promise<boolean> => {
-    if (comment === undefined) {
-      return outputView.saveComment(text);
+    const saved = comment === undefined
+      ? await outputView.saveComment(text)
+      : text.trim() === comment.text || await outputView.editComment(comment.id, text);
+    if (saved) {
+      commentDrafts.drop(draft, text);
     }
-    return text.trim() === comment.text || outputView.editComment(comment.id, text);
+    return saved;
+  };
+  const remove = async (id: string): Promise<boolean> => {
+    const removed = await outputView.removeComment(id);
+    if (removed) {
+      commentDrafts.drop(draft);
+    }
+    return removed;
   };
   const saveAndAsk = async (): Promise<boolean> => {
     if (!await save()) {
@@ -115,7 +127,7 @@ function CommentSheet({ view, writing, onClose, onAsk }: { readonly view: Output
       onClose={onClose}
       actions={(
         <>
-          {comment !== undefined && <button type="button" class="p-b bad" disabled={busy} onClick={() => run(() => outputView.removeComment(comment.id), onClose)}>Remove</button>}
+          {comment !== undefined && <button type="button" class="p-b bad" disabled={busy} onClick={() => run(() => remove(comment.id), onClose)}>Remove</button>}
           <button type="button" class="p-b grow" disabled={off} onClick={() => run(saveAndAsk, onAsk)}>Save and ask buddy</button>
           <button type="button" class="p-b go" disabled={off} onClick={() => run(save, onClose)}>Save</button>
         </>
@@ -123,16 +135,24 @@ function CommentSheet({ view, writing, onClose, onAsk }: { readonly view: Output
     >
       {view.error !== null && <div class="p-strip e"><div class="p-m">{view.error}</div></div>}
       <div class="p-quote mono">{source}</div>
-      <textarea class="p-text" rows={4} aria-label={`Comment on line ${line}`} placeholder="What should change here?" value={text} onInput={event => setText(event.currentTarget.value)} />
+      <textarea class="p-text" rows={4} aria-label={`Comment on line ${line}`} placeholder="What should change here?" value={text} onInput={event => {
+        setText(event.currentTarget.value);
+        commentDrafts.set(draft, event.currentTarget.value);
+      }} />
     </Sheet>
   );
 }
 
 /** Sends the comment as a message; what was being typed to the buddy stays, and a message that didn't go out waits in its field. */
 async function askAbout(about: { readonly output?: string; readonly line: number }, text: string): Promise<void> {
-  const draft = buddy.state.value?.compose ?? '';
+  const asked = buddy.state.value;
+  const draft = asked?.compose ?? '';
   buddy.ask(about);
   const sent = await buddy.send(text);
+  const now = buddy.state.value;
+  if (now?.runId !== asked?.runId || now?.subject !== asked?.subject) {
+    return;
+  }
   if (draft !== '' || !sent) {
     buddy.compose(sent || draft !== '' ? draft : text);
   }
