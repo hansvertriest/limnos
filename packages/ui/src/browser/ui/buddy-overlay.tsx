@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
-import type { BuddyEntry, FixDraft, FixPriority, ReviewFix } from '../../contract/ui-api-contract';
+import type { BuddyEntry, FixPriority, ReviewFix } from '../../contract/ui-api-contract';
 import { api, buddy, fixDrafts, talk, voice } from '../services';
-import { aboutText, buddyContext, buddyPhase, commentsNote, declined, fixNumber, isBusy, isStepSubject } from '../state/buddy-reducer';
+import { aboutText, buddyContext, buddyPhase, commentsNote, declined, fixNumber, fixPlace, isBusy, isStepSubject } from '../state/buddy-reducer';
 import type { BuddyState } from '../state/buddy-state';
 import { fixKey, fixPatch, fixText } from '../state/drafts';
 import type { FixText } from '../state/drafts';
@@ -113,7 +113,7 @@ export function Entry({ entry, state }: { readonly entry: BuddyEntry; readonly s
       return (
         <div class="bddone">
           <div class="bdm b"><Markdown text={entry.summary} /></div>
-          {state.view?.entries.findLast(e => e.kind === 'done')?.id === entry.id && <FixTable fixes={state.view.fixes} />}
+          {state.view?.entries.findLast(e => e.kind === 'done')?.id === entry.id && <FixTable fixes={state.view.fixes} ofStep={isStepSubject(state)} />}
         </div>
       );
   }
@@ -135,7 +135,7 @@ function ProposalCard({ entry, state }: { readonly entry: BuddyEntry & { kind: '
       <div class="bdch">
         <span class={`bdpr ${entry.draft.priority}`}>{entry.draft.priority}</span>
         {entry.draft.pipeline !== undefined && <span class="bdkd">pipeline</span>}
-        <span class="mono">{where(entry.draft)}</span>
+        <span class="mono">{fixPlace(entry.draft, isStepSubject(state))}</span>
       </div>
       <div class="bdcp">{entry.draft.problem}</div>
       <div class="bdcf">→ {entry.draft.fix}</div>
@@ -349,18 +349,18 @@ export function FixList({ state }: { readonly state: BuddyState }) {
   return (
     <>
       {fixes.length === 0 && <div class="kd">No fixes yet. They appear here as you agree on them with the buddy.</div>}
-      {fixes.map((fix, index) => fix.pipeline === undefined && <FixRow key={fix.id} fix={fix} draft={fixKey(state.runId, state.subject, fix.id)} number={index + 1} />)}
+      {fixes.map((fix, index) => fix.pipeline === undefined && <FixRow key={fix.id} fix={fix} draft={fixKey(state.runId, state.subject, fix.id)} number={index + 1} ofStep={isStepSubject(state)} />)}
       {fixes.some(fix => fix.pipeline !== undefined) && (
         <>
           <div class="bdsh">Pipeline fixes</div>
           <div class="kd">A rerun with these is a Reforge with the suggested pipeline: the run's pipeline with them applied.</div>
-          {fixes.map((fix, index) => fix.pipeline !== undefined && <FixRow key={fix.id} fix={fix} draft={fixKey(state.runId, state.subject, fix.id)} number={index + 1} />)}
+          {fixes.map((fix, index) => fix.pipeline !== undefined && <FixRow key={fix.id} fix={fix} draft={fixKey(state.runId, state.subject, fix.id)} number={index + 1} ofStep={isStepSubject(state)} />)}
         </>
       )}
       {decided.length > 0 && (
         <>
           <div class="bdsh">Decided, no change</div>
-          {decided.map(entry => <div key={entry.id} class="kd bddec">✓ {where(entry.draft)}: {entry.draft.problem}</div>)}
+          {decided.map(entry => <div key={entry.id} class="kd bddec">✓ {fixPlace(entry.draft, isStepSubject(state))}: {entry.draft.problem}</div>)}
         </>
       )}
     </>
@@ -375,7 +375,7 @@ export async function finishReview(): Promise<void> {
 }
 
 /** A fix with edit and remove. One that is being edited (`draft`, its key) opens in its editor again, as it was left. */
-function FixRow({ fix, draft, number }: { readonly fix: ReviewFix; readonly draft: string; readonly number: number }) {
+function FixRow({ fix, draft, number, ofStep }: { readonly fix: ReviewFix; readonly draft: string; readonly number: number; readonly ofStep: boolean }) {
   const [editing, setEditing] = useState(fixDrafts.get(draft) !== undefined);
   const remove = async (): Promise<void> => {
     if (await buddy.removeFix(fix.id)) {
@@ -390,7 +390,7 @@ function FixRow({ fix, draft, number }: { readonly fix: ReviewFix; readonly draf
       <div class="bdch">
         <span class="kd">#{number}</span>
         <span class={`bdpr ${fix.priority}`}>{fix.priority}</span>
-        <span class="mono">{where(fix)}</span>
+        <span class="mono">{fixPlace(fix, ofStep)}</span>
         <span class="sp" />
         <button class="kd" onClick={() => setEditing(true)}>edit</button>
         <button class="kd" onClick={() => void remove()}>remove</button>
@@ -477,7 +477,7 @@ function FixEditor({ fix, draft, onDone }: { readonly fix: ReviewFix; readonly d
 }
 
 /** The whole fix list, as the buddy's last word when the review is done. */
-function FixTable({ fixes }: { readonly fixes: readonly ReviewFix[] }) {
+function FixTable({ fixes, ofStep }: { readonly fixes: readonly ReviewFix[]; readonly ofStep: boolean }) {
   if (fixes.length === 0) {
     return <div class="kd">No fixes were logged.</div>;
   }
@@ -485,7 +485,7 @@ function FixTable({ fixes }: { readonly fixes: readonly ReviewFix[] }) {
     <div class="bdft">
       {fixes.map((fix, index) => (
         <div key={fix.id} class="bdfx">
-          <div class="bdch"><span class="kd">#{index + 1}</span><span class={`bdpr ${fix.priority}`}>{fix.priority}</span><span class="mono">{where(fix)}</span></div>
+          <div class="bdch"><span class="kd">#{index + 1}</span><span class={`bdpr ${fix.priority}`}>{fix.priority}</span><span class="mono">{fixPlace(fix, ofStep)}</span></div>
           <div class="bdcp">{fix.problem}</div>
           <div class="bdcf">→ {fix.fix}</div>
           {fix.steps.length > 0 && <div class="kd">made by <span class="mono">{fix.steps.map(step => step.label).join(', ')}</span></div>}
@@ -494,18 +494,4 @@ function FixTable({ fixes }: { readonly fixes: readonly ReviewFix[] }) {
       ))}
     </div>
   );
-}
-
-function where(fix: Pick<FixDraft, 'file' | 'symbol' | 'line' | 'pipeline'>): string {
-  if (fix.pipeline !== undefined) {
-    return `${fix.pipeline.target} · step ${fix.pipeline.step}`;
-  }
-  const parts: string[] = [];
-  if (fix.file !== undefined) {
-    parts.push(`${fix.file.split('/').at(-1) ?? fix.file}${fix.line !== undefined ? `:${fix.line}` : ''}`);
-  }
-  if (fix.symbol !== undefined) {
-    parts.push(fix.symbol);
-  }
-  return parts.length > 0 ? parts.join(' · ') : 'whole PR';
 }

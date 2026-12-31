@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { BuddyFrame } from '../../contract/ui-api-contract';
-import { BuddyReducer, aboutText, buddyContext, buddyPhase, commentsNote, isBusy, isStepSubject, reviewDone } from './buddy-reducer';
+import { BuddyReducer, aboutText, buddyContext, buddyPhase, commentsNote, fixPlace, isBusy, isStepSubject, reviewDone } from './buddy-reducer';
 import type { BuddyState } from './buddy-state';
 import { buddyView, reviewFix } from './review-fixtures.test-support';
 
@@ -112,5 +112,14 @@ describe('buddy-reducer selectors', () => {
     expect(buddyContext({ ...step, about: { output: 'scope', line: 42 } })).toEqual({ output: 'scope', line: 42 });
     expect(aboutText({ output: 'scope', line: 42 })).toBe('scope:42');
     expect(aboutText({ output: 'scope', comment: 'oc1' })).toBe('scope · comment oc1');
+  });
+
+  it('says where a fix points: code, a step\'s output, the pipeline, or the whole subject', () => {
+    expect(fixPlace({ file: 'src/a/b.ts', symbol: 'B.run', line: 6 }, false)).toBe('b.ts:6 · B.run');
+    expect(fixPlace({}, false)).toBe('whole PR');
+    expect(fixPlace({ output: 'scope', line: 3 }, true)).toBe('scope:3');
+    expect(fixPlace({ output: 'scope' }, true)).toBe('scope');
+    expect(fixPlace({}, true)).toBe('whole step');
+    expect(fixPlace({ pipeline: { target: 'pipeline.yaml', step: 'slice', diff: '' } }, true)).toBe('pipeline.yaml · step slice');
   });
 });

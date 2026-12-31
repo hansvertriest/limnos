@@ -1,6 +1,6 @@
 /** @mechanic buddy-view-store */
 import { parseSubjectKey } from '../../contract/ui-api-contract';
-import type { BuddyContext, BuddyEntry, BuddyFrame, BuddyView, ReviewFix } from '../../contract/ui-api-contract';
+import type { BuddyContext, BuddyEntry, BuddyFrame, BuddyView, FixDraft, ReviewFix } from '../../contract/ui-api-contract';
 import type { BuddyPhase, BuddyState } from './buddy-state';
 
 export type BuddyAction =
@@ -159,4 +159,22 @@ export function aboutText(context: BuddyContext | undefined): string | null {
     parts.push(context.finding);
   }
   return parts.join(' · ');
+}
+
+/** Where a fix points, in a few words: a pipeline file, an output and line of a step, or a place in the code; else the whole step or PR. */
+export function fixPlace(fix: Pick<FixDraft, 'file' | 'symbol' | 'line' | 'output' | 'pipeline'>, ofStep: boolean): string {
+  if (fix.pipeline !== undefined) {
+    return `${fix.pipeline.target} · step ${fix.pipeline.step}`;
+  }
+  const line = fix.line === undefined ? '' : `:${fix.line}`;
+  const parts: string[] = [];
+  if (fix.output !== undefined) {
+    parts.push(`${fix.output}${line}`);
+  } else if (fix.file !== undefined) {
+    parts.push(`${fix.file.split('/').at(-1) ?? fix.file}${line}`);
+  }
+  if (fix.symbol !== undefined) {
+    parts.push(fix.symbol);
+  }
+  return parts.length > 0 ? parts.join(' · ') : ofStep ? 'whole step' : 'whole PR';
 }
