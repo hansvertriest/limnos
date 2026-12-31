@@ -187,7 +187,7 @@ describe('buddy-store', () => {
     expect(store.state.value?.failure).toBe('it does not apply');
   });
 
-  it('sends the review base shown with a PR\'s start and messages, follows a switch without restarting, and none for a step', async () => {
+  it('sends the review base shown with a PR\'s start and messages, tells the server of a switch at once, and none for a step', async () => {
     const api = new FakeBuddyApi();
     const store = new BuddyStore(api, () => true);
     store.open('r', 'backend', 'parent');
@@ -195,8 +195,9 @@ describe('buddy-store', () => {
     store.setBase('run');
     store.open('r', 'backend', 'run');
     await store.send('second');
-    expect(api.starts).toEqual(['backend']);
-    expect(api.startBases).toEqual(['parent']);
+    // The switch is a start with the new base (the server greets once), so a fix card answered next reads it too.
+    expect(api.starts).toEqual(['backend', 'backend']);
+    expect(api.startBases).toEqual(['parent', 'run']);
     expect(api.sent.map(m => m.base)).toEqual(['parent', 'run']);
     store.open('r', '~steps/build');
     await store.send('a step');

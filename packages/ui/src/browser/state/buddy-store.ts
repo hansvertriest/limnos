@@ -2,7 +2,7 @@
  * @mechanic buddy-view-store
  * @responsibility Hold one review subject's Review Buddy in the browser (a PR's or a step's): follow its stream, start it when the subject opens, send messages (the subject is the context), answer fix cards, edit and remove fixes, and expose whether the review is done.
  * @hides A reducer behind a small reactive store (Preact signals). Hides the buddy stream by subject key (snapshot, entries, reply deltas, status, fixes), asking the server to greet once per subject, building the context of a message (the finding asked about for a PR; the output, line or output comment asked about for a step), the overlay's open/collapsed state (open by default only on a screen of at least 1280 px, then as the user left it) and tab, and turning failed calls into one message the overlay shows.
- * @interface open(runId, subject key, base?), close(); setBase(base) (the review base shown, sent with every start and message of a PR subject; the stream and the conversation stay); send(), stop(), finish(), decide(proposal, decision), updateFix(id, patch), removeFix(id), saveFixToProject(id) → the project file written; setOpen, setTab, compose(text), ask(finding or output context?); onStepReview(listener) hears a step's output review from its stream's `comments` frames; the `state`, `done` and `fixes` signals.
+ * @interface open(runId, subject key, base?), close(); setBase(base) (the review base shown, sent with every start and message of a PR subject, and on a switch at once as a start; the stream and the conversation stay); send(), stop(), finish(), decide(proposal, decision), updateFix(id, patch), removeFix(id), saveFixToProject(id) → the project file written; setOpen, setTab, compose(text), ask(finding or output context?); onStepReview(listener) hears a step's output review from its stream's `comments` frames; the `state`, `done` and `fixes` signals.
  * @dependsOn ui-api-client, ui-api-contract, buddy-view-state, review-subject, review-base
  * @rejected Reply text in component state: the review head (fix count, done) and the voice conversation read the same conversation.
  */
@@ -67,10 +67,14 @@ export class BuddyStore {
    * a no-op when it is already open, but for a new `base` (the review base the PR is shown against).
    */
   public open(runId: string, subject: string, base?: ReviewBase): void {
-    if (base !== undefined) {
-      this.setBase(base);
-    }
     const state = this.current.value;
+    if (base !== undefined) {
+      if (state?.runId === runId && state.subject === subject) {
+        this.setBase(base);
+      } else {
+        this.base = base;
+      }
+    }
     if (state?.runId === runId && state.subject === subject) {
       return;
     }
@@ -80,9 +84,21 @@ export class BuddyStore {
     void this.call(runId, subject, () => this.api.startBuddy(runId, subject, this.baseOf(subject)));
   }
 
-  /** The review base the PR is shown against: sent with its next message; the stream and the conversation stay. */
+  /**
+   * The review base the PR is shown against: sent with its every start and message; the stream and
+   * the conversation stay. A switch also tells the server at once (a start, which greets no one
+   * twice), so a fix card answered or a fix edited before the next message reads the PR as shown.
+   */
   public setBase(base: ReviewBase): void {
+    if (this.base === base) {
+      return;
+    }
     this.base = base;
+    const state = this.current.value;
+    if (state !== null && this.baseOf(state.subject) !== undefined) {
+      const { runId, subject } = state;
+      void this.call(runId, subject, () => this.api.startBuddy(runId, subject, base));
+    }
   }
 
   /** The base to send for a subject: a PR's, none for a step (it has no base). */
