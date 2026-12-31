@@ -7,7 +7,7 @@ import { Empty, Skeleton, Ticked } from './glyph';
 import { useResource } from './use-resource';
 
 /** What validating one path gave: the pipeline, or its errors. */
-type Checked =
+export type Checked =
   | { readonly kind: 'valid'; readonly entry: PipelineEntry }
   | { readonly kind: 'invalid'; readonly errors: readonly ValidationError[] };
 
@@ -74,7 +74,7 @@ function isSameFile(file: string, path: string): boolean {
   return a === b || a.endsWith(`/${b}`);
 }
 
-async function validate(path: string): Promise<Checked> {
+export async function validate(path: string): Promise<Checked> {
   try {
     return { kind: 'valid', entry: await api.validate(path) };
   } catch (error) {
@@ -85,7 +85,8 @@ async function validate(path: string): Promise<Checked> {
   }
 }
 
-function Result({ path, checked }: { readonly path: string; readonly checked: ReturnType<typeof useResource<Checked>> }) {
+/** What validating a path gave: its problems, each at its place in the YAML, or the steps and inputs it has. */
+export function Result({ path, checked }: { readonly path: string; readonly checked: ReturnType<typeof useResource<Checked>> }) {
   if (checked.kind === 'loading') {
     return <div style={{ paddingTop: '12px' }}><Skeleton lines={6} /></div>;
   }

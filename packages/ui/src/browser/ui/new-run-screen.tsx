@@ -8,19 +8,12 @@ import type { BranchChoices } from '../state/new-run-form';
 import { OfflineBanner } from './offline-banner';
 import { Empty, Skeleton, Ticked } from './glyph';
 import { useResource } from './use-resource';
+import type { Resource } from './use-resource';
 
 /** New run: pick a pipeline, fill its declared inputs, optionally stop after a step, start. */
 export function NewRunScreen({ pipeline }: { readonly pipeline?: string | undefined }) {
-  const form = useMemo(() => new NewRunForm(api), []);
-  const entries = useResource<PipelineEntry[]>('pipelines', () => api.listPipelines());
+  const { form, entries, list, start } = useNewRun(pipeline);
   const online = api.online.value;
-  const list = entries.kind === 'ready' ? entries.value : [];
-  useEffect(() => {
-    const wanted = list.find(e => e.path === pipeline && e.valid) ?? list.find(e => e.valid);
-    if (wanted !== undefined && form.entry.value === undefined) {
-      form.select(wanted);
-    }
-  }, [entries.kind, pipeline]);
 
   const head = <div class="ph"><div class="ttl">New run</div><span class="sp" /></div>;
   if (entries.kind === 'loading') {
@@ -37,12 +30,6 @@ export function NewRunScreen({ pipeline }: { readonly pipeline?: string | undefi
   const bases = form.bases.value;
   const errors = form.errors.value;
   const missing = new Set(form.missing().map(input => input.name));
-  const start = async (): Promise<void> => {
-    const runId = await form.start();
-    if (runId !== undefined) {
-      router.navigate({ screen: 'run', runId });
-    }
-  };
   return (
     <>
       {head}
@@ -68,38 +55,7 @@ export function NewRunScreen({ pipeline }: { readonly pipeline?: string | undefi
         </div>
         {entry !== undefined && (
           <>
-            <div class="fsec">Inputs</div>
-            {entry.inputs.length === 0 && <div class="fnt" style={{ padding: '12px 0' }}>This pipeline declares no inputs.</div>}
-            {entry.inputs.map(input => (
-              <Fragment key={input.name}>
-                <InputField input={input} value={values[input.name] ?? ''} base={bases[input.name] ?? ''} missing={missing.has(input.name)} errors={errors} onInput={v => form.setValue(input.name, v)} />
-                {input.type === 'git' && (
-                  <BaseField name={input.name} fallback={input.base} value={bases[input.name] ?? ''} choices={form.branchChoices(input.name)} errors={errors} onInput={v => form.setBase(input.name, v)} />
-                )}
-              </Fragment>
-            ))}
-            <div class="fld">
-              <div class="l">Stop after <small><code>to</code> · optional</small></div>
-              <div>
-                <select value={form.to.value} onChange={e => form.setTo((e.target as HTMLSelectElement).value)}>
-                  <option value="">— run every step</option>
-                  {entry.steps.map(step => <option key={step.id} value={step.id}>{step.id}</option>)}
-                </select>
-                <FieldError errors={errors} field="to" />
-              </div>
-            </div>
-            <div class="fld">
-              <div class="l">Pause after <small><code>pauseAfter</code> · optional</small></div>
-              <div>
-                <select value={form.pauseAfter.value} onChange={e => form.setPauseAfter((e.target as HTMLSelectElement).value)}>
-                  <option value="">— don't pause</option>
-                  {form.pauseChoices().map(step => <option key={step.id} value={step.id}>{step.kind === 'stack' ? `${step.id} (every slice)` : step.id}</option>)}
-                </select>
-                {form.pauseHint.value !== undefined && <div class="fnt" style={{ fontSize: '11px', marginTop: '5px' }}>{form.pauseHint.value}</div>}
-                {form.pauseAfter.value !== '' && <div class="fnt" style={{ fontSize: '11px', marginTop: '5px' }}>The run pauses once <code>{form.pauseAfter.value}</code> has finished; Resume continues it.</div>}
-                <FieldError errors={errors} field="pauseAfter" />
-              </div>
-            </div>
+            <NewRunFields form={form} entry={entry} />
             <div class="cli"><b>limnos run</b> {cliLine(entry, values, form.to.value, form.pauseAfter.value, bases)}</div>
             {errors.general.map((message, i) => <div key={i} class="ferr"><Ticked text={message} /></div>)}
             <div class="act">
@@ -108,6 +64,75 @@ export function NewRunScreen({ pipeline }: { readonly pipeline?: string | undefi
             </div>
           </>
         )}
+      </div>
+    </>
+  );
+}
+
+/** The New run form's state: the project's pipelines, the form on the wanted one (else the first valid one), and starting it. */
+export function useNewRun(pipeline: string | undefined): {
+  readonly form: NewRunForm;
+  readonly entries: Resource<PipelineEntry[]>;
+  readonly list: readonly PipelineEntry[];
+  readonly start: () => Promise<void>;
+} {
+  const form = useMemo(() => new NewRunForm(api), []);
+  const entries = useResource<PipelineEntry[]>('pipelines', () => api.listPipelines());
+  const list = entries.kind === 'ready' ? entries.value : [];
+  useEffect(() => {
+    const wanted = list.find(e => e.path === pipeline && e.valid) ?? list.find(e => e.valid);
+    if (wanted !== undefined && form.entry.value === undefined) {
+      form.select(wanted);
+    }
+  }, [entries.kind, pipeline]);
+  const start = async (): Promise<void> => {
+    const runId = await form.start();
+    if (runId !== undefined) {
+      router.navigate({ screen: 'run', runId });
+    }
+  };
+  return { form, entries, list, start };
+}
+
+/** The fields of the picked pipeline: its inputs, a base per repo, where to stop and where to pause. */
+export function NewRunFields({ form, entry }: { readonly form: NewRunForm; readonly entry: PipelineEntry }) {
+  const values = form.values.value;
+  const bases = form.bases.value;
+  const errors = form.errors.value;
+  const missing = new Set(form.missing().map(input => input.name));
+  return (
+    <>
+      <div class="fsec">Inputs</div>
+      {entry.inputs.length === 0 && <div class="fnt" style={{ padding: '12px 0' }}>This pipeline declares no inputs.</div>}
+      {entry.inputs.map(input => (
+        <Fragment key={input.name}>
+          <InputField input={input} value={values[input.name] ?? ''} base={bases[input.name] ?? ''} missing={missing.has(input.name)} errors={errors} onInput={v => form.setValue(input.name, v)} />
+          {input.type === 'git' && (
+            <BaseField name={input.name} fallback={input.base} value={bases[input.name] ?? ''} choices={form.branchChoices(input.name)} errors={errors} onInput={v => form.setBase(input.name, v)} />
+          )}
+        </Fragment>
+      ))}
+      <div class="fld">
+        <div class="l">Stop after <small><code>to</code> · optional</small></div>
+        <div>
+          <select value={form.to.value} onChange={e => form.setTo((e.target as HTMLSelectElement).value)}>
+            <option value="">— run every step</option>
+            {entry.steps.map(step => <option key={step.id} value={step.id}>{step.id}</option>)}
+          </select>
+          <FieldError errors={errors} field="to" />
+        </div>
+      </div>
+      <div class="fld">
+        <div class="l">Pause after <small><code>pauseAfter</code> · optional</small></div>
+        <div>
+          <select value={form.pauseAfter.value} onChange={e => form.setPauseAfter((e.target as HTMLSelectElement).value)}>
+            <option value="">— don't pause</option>
+            {form.pauseChoices().map(step => <option key={step.id} value={step.id}>{step.kind === 'stack' ? `${step.id} (every slice)` : step.id}</option>)}
+          </select>
+          {form.pauseHint.value !== undefined && <div class="fnt" style={{ fontSize: '11px', marginTop: '5px' }}>{form.pauseHint.value}</div>}
+          {form.pauseAfter.value !== '' && <div class="fnt" style={{ fontSize: '11px', marginTop: '5px' }}>The run pauses once <code>{form.pauseAfter.value}</code> has finished; Resume continues it.</div>}
+          <FieldError errors={errors} field="pauseAfter" />
+        </div>
       </div>
     </>
   );

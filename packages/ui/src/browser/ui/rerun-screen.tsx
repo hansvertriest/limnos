@@ -14,7 +14,7 @@ import { FieldError } from './new-run-screen';
 import { pipelineOf, useRunPipeline } from './run-data';
 import { useResource } from './use-resource';
 
-interface RerunProps {
+export interface RerunProps {
   readonly runId: string;
   readonly from?: string | undefined;
   readonly mode?: RerunMode | undefined;
@@ -46,6 +46,30 @@ export function RerunScreen(props: RerunProps) {
 }
 
 function Form({ runId, from, mode, fixes, view, pipeline }: RerunProps & { readonly view: RunView; readonly pipeline: Pipeline | undefined }) {
+  const { form, draft, shown, choosePoint, chooseMode, launch, inputs } = useRerun({ runId, from, mode, fixes }, view, pipeline);
+  const patch = draft.mode === 'patch';
+  const errors = form.errors.value;
+  return (
+    <div class="rr2">
+      <Points view={view} current={draft.from} preview={shown} onPick={choosePoint} />
+      <div class="rrr">
+        <FieldError errors={errors} field="from" />
+        <RerunFields form={form} view={view} pipeline={pipeline} inputs={inputs} onMode={chooseMode} />
+        <div class="cli"><b>limnos rerun</b> {rerunCommandLine(runId, draft)}</div>
+        {errors.general.map((message, i) => <div key={i} class="ferr"><Ticked text={message} /></div>)}
+        <div class="act">
+          <button class="pri" disabled={!form.canLaunch || !api.online.value} onClick={() => void launch()}>
+            {form.launching.value ? 'Starting…' : `${patch ? 'Patch' : 'Reforge'} from ${draft.from}`}
+          </button>
+          <span class="fnt" style={{ fontSize: '12px' }}>Fingerprint warnings also stream in live once the run starts.</span>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** The Reforge / Patch form of a run: its state, and picking the point and the mode (both also in the URL) and launching. */
+export function useRerun({ runId, from, mode, fixes }: RerunProps, view: RunView, pipeline: Pipeline | undefined) {
   const inputs = pipeline === undefined ? [] : Object.values(pipeline.inputs);
   const form = useMemo(
     () => new RerunForm(api, runId, initialDraft(from ?? view.nodes[0]?.path ?? '', mode ?? 'reforge'), inputs.filter(i => i.type !== 'git').map(i => i.name)),
@@ -57,8 +81,7 @@ function Form({ runId, from, mode, fixes, view, pipeline }: RerunProps & { reado
   }, [form]);
   useFixListNote(form, runId, fixes);
   const draft = form.draft.value;
-  const preview = form.preview.value;
-  const shown = preview.kind === 'ready' ? preview.preview : preview.kind === 'loading' ? preview.last : undefined;
+  const shown = shownPreview(form.preview.value);
   const choosePoint = (point: string): void => {
     form.set('from', point);
     const steps = (pipeline?.steps ?? []).map(step => step.id);
@@ -77,55 +100,62 @@ function Form({ runId, from, mode, fixes, view, pipeline }: RerunProps & { reado
       router.navigate({ screen: 'run', runId: newRun });
     }
   };
+  return { form, draft, shown, choosePoint, chooseMode, launch, inputs };
+}
+
+/** The form's fields after the point: mode, extra context, pipeline, inputs, stop, pause, and the preview. */
+export function RerunFields({ form, view, pipeline, inputs, onMode }: {
+  readonly form: RerunForm;
+  readonly view: RunView;
+  readonly pipeline: Pipeline | undefined;
+  readonly inputs: readonly InputSpec[];
+  readonly onMode: (mode: RerunMode) => void;
+}) {
+  const draft = form.draft.value;
+  const preview = form.preview.value;
+  const shown = shownPreview(preview);
   const patch = draft.mode === 'patch';
   const errors = form.errors.value;
   return (
-    <div class="rr2">
-      <Points view={view} current={draft.from} preview={shown} onPick={choosePoint} />
-      <div class="rrr">
-        <FieldError errors={errors} field="from" />
-        <div class="fld">
-          <div class="l">2 · Mode<small>how the steps from the point on start</small></div>
-          <div>
-            <div class="modes">
-              <button class={`mode${patch ? '' : ' on'}`} onClick={() => chooseMode('reforge')}>
-                <span class="rad" />
-                <span><b>Reforge</b><small>Rebuild from here. The steps from the point on run again from scratch, on branches restored to just before the point.</small></span>
-              </button>
-              <button class={`mode${patch ? ' on' : ''}`} onClick={() => chooseMode('patch')}>
-                <span class="rad" />
-                <span><b><Hammer />Patch</b><small>Build on what exists. The steps from the point on start from the parent's code and outputs, and implement your extra context in them.</small></span>
-              </button>
-            </div>
-            <FieldError errors={errors} field="mode" />
+    <>
+      <div class="fld">
+        <div class="l">2 · Mode<small>how the steps from the point on start</small></div>
+        <div>
+          <div class="modes">
+            <button class={`mode${patch ? '' : ' on'}`} onClick={() => onMode('reforge')}>
+              <span class="rad" />
+              <span><b>Reforge</b><small>Rebuild from here. The steps from the point on run again from scratch, on branches restored to just before the point.</small></span>
+            </button>
+            <button class={`mode${patch ? ' on' : ''}`} onClick={() => onMode('patch')}>
+              <span class="rad" />
+              <span><b><Hammer />Patch</b><small>Build on what exists. The steps from the point on start from the parent's code and outputs, and implement your extra context in them.</small></span>
+            </button>
           </div>
-        </div>
-        <ExtraContext form={form} draft={draft} />
-        <Source form={form} draft={draft} view={view} pipeline={pipeline} />
-        <Inputs form={form} draft={draft} inputs={inputs} view={view} />
-        <div class="fld">
-          <div class="l">6 · Stop after<small><code>to</code> · optional</small></div>
-          <div>
-            <select value={draft.to} onChange={e => form.set('to', (e.target as HTMLSelectElement).value)}>
-              <option value="">— run every step</option>
-              {stepsFrom(pipeline, draft.from).map(step => <option key={step} value={step}>{step}</option>)}
-            </select>
-            <FieldError errors={errors} field="to" />
-          </div>
-        </div>
-        <PauseAfterField form={form} draft={draft} number={7} />
-        <Preview state={preview} shown={shown} draft={draft} number={8} />
-        <div class="cli"><b>limnos rerun</b> {rerunCommandLine(runId, draft)}</div>
-        {errors.general.map((message, i) => <div key={i} class="ferr"><Ticked text={message} /></div>)}
-        <div class="act">
-          <button class="pri" disabled={!form.canLaunch || !api.online.value} onClick={() => void launch()}>
-            {form.launching.value ? 'Starting…' : `${patch ? 'Patch' : 'Reforge'} from ${draft.from}`}
-          </button>
-          <span class="fnt" style={{ fontSize: '12px' }}>Fingerprint warnings also stream in live once the run starts.</span>
+          <FieldError errors={errors} field="mode" />
         </div>
       </div>
-    </div>
+      <ExtraContext form={form} draft={draft} />
+      <Source form={form} draft={draft} view={view} pipeline={pipeline} />
+      <Inputs form={form} draft={draft} inputs={inputs} view={view} />
+      <div class="fld">
+        <div class="l">6 · Stop after<small><code>to</code> · optional</small></div>
+        <div>
+          <select value={draft.to} onChange={e => form.set('to', (e.target as HTMLSelectElement).value)}>
+            <option value="">— run every step</option>
+            {stepsFrom(pipeline, draft.from).map(step => <option key={step} value={step}>{step}</option>)}
+          </select>
+          <FieldError errors={errors} field="to" />
+        </div>
+      </div>
+      <PauseAfterField form={form} draft={draft} number={7} />
+      <Preview state={preview} shown={shown} draft={draft} number={8} />
+    </>
   );
+}
+
+/** The preview to show: the latest answer, also while a newer one is on its way. */
+function shownPreview(preview: PreviewState): RerunPreview | undefined {
+  return preview.kind === 'ready' ? preview.preview : preview.kind === 'loading' ? preview.last : undefined;
 }
 
 /**
