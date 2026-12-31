@@ -1,4 +1,4 @@
-import { useState } from 'preact/hooks';
+import { useEffect, useState } from 'preact/hooks';
 import type { PrSummary, StepReviewList } from '../../../contract/ui-api-contract';
 import {
   baseFallbackNote, baseToggle, continueSubject, overviewProgress, plural, prChecks, prTitle, stepGroups,
@@ -6,9 +6,11 @@ import {
 import type { PrProgress, StepOutputRow } from '../../presentation/review-presentation';
 import { api, review, router, runView } from '../../services';
 import { rerunGate } from '../../state/fix-rerun';
+import type { FixRerun } from '../../state/fix-rerun';
 import { prGroups, reviewLink } from '../../state/review-reducer';
 import type { ReviewState } from '../../state/review-state';
 import { Skeleton } from '../glyph';
+import { newFixRerun } from '../fix-rerun-panel';
 import { useResource } from '../use-resource';
 import { foldsOf } from './folds';
 import type { Folds } from './folds';
@@ -24,7 +26,10 @@ import { Chevron, RunLabel } from './run-card';
  */
 export function Overview({ state }: { readonly state: ReviewState }) {
   const { runId, list, steps } = state;
+  // Made when its sheet first opens, and kept while the overview is: a closed sheet loses no note, point or mode.
+  const [panel, setPanel] = useState<FixRerun | null>(null);
   const [rerun, setRerun] = useState(false);
+  useEffect(() => () => panel?.dispose(), [panel]);
   const [tries, setTries] = useState(0);
   const run = runView.state.value;
   const status = run?.run.status ?? list?.runStatus;
@@ -47,13 +52,19 @@ export function Overview({ state }: { readonly state: ReviewState }) {
     review.update();
     setTries(n => n + 1);
   };
-  const first = withFixes[0];
+  const openRerun = (): void => {
+    const [first] = withFixes;
+    if (panel === null && first !== undefined) {
+      setPanel(newFixRerun(runId, first));
+    }
+    setRerun(true);
+  };
   return (
     <PhoneScreen
       title={status === 'running' ? 'Review so far' : 'Review'}
       subtitle={<RunLabel id={runId} />}
       onRetry={retry}
-      sheet={rerun && first !== undefined && <FixRerunSheet runId={runId} subject={first} onClose={() => setRerun(false)} />}
+      sheet={rerun && panel !== null && <FixRerunSheet panel={panel} onClose={() => setRerun(false)} />}
       actions={empty ? undefined : (
         <>
           {next !== undefined && (
@@ -61,7 +72,7 @@ export function Overview({ state }: { readonly state: ReviewState }) {
               Continue: {nextPr === undefined ? 'outputs' : nextPr.slice === undefined ? nextPr.repo : `PR ${nextPr.slice.index}`}
             </a>
           )}
-          <button type="button" class={`p-b${next === undefined ? ' go grow' : ''}`} disabled={!ready} aria-haspopup="dialog" onClick={() => setRerun(true)}>
+          <button type="button" class={`p-b${next === undefined ? ' go grow' : ''}`} disabled={!ready} aria-haspopup="dialog" onClick={openRerun}>
             {next !== undefined ? <>Rerun{count > 0 && <span class="p-n" aria-label={`with ${plural(count, 'fix', 'fixes')}`}>{count}</span>}</> : `Rerun with ${count === 0 ? 'fixes' : plural(count, 'fix', 'fixes')}`}
           </button>
         </>

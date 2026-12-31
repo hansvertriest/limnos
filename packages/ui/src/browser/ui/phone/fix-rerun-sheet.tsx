@@ -1,8 +1,8 @@
 import { useState } from 'preact/hooks';
 import type { ComponentChildren } from 'preact';
-import type { SubjectRef } from '../../../contract/ui-api-contract';
 import { plural } from '../../presentation/review-presentation';
 import { api } from '../../services';
+import type { FixRerun } from '../../state/fix-rerun';
 import { DiffBlock } from '../diff-block';
 import { FixModes, pointHint, useFixRerun } from '../fix-rerun-panel';
 import { Ticked } from '../glyph';
@@ -11,9 +11,9 @@ import { PauseAfterField, Preview } from '../rerun-screen';
 import { Chevron } from './run-card';
 import { Sheet } from './sheet';
 
-/** Rerun with fixes on a phone: the desktop panel's state, from what matters most to what is folded, and launch in the bottom bar. */
-export function FixRerunSheet({ runId, subject, onClose }: { readonly runId: string; readonly subject: SubjectRef; readonly onClose: () => void }) {
-  const { panel, choices, status, lists, launch, fullForm, fullFormHref } = useFixRerun(runId, subject, onClose);
+/** Rerun with fixes on a phone: the desktop panel's state (the overview's, so closing the sheet loses nothing), from what matters most to what is folded, and launch in the bottom bar. */
+export function FixRerunSheet({ panel, onClose }: { readonly panel: FixRerun; readonly onClose: () => void }) {
+  const { choices, status, lists, launch, fullForm, fullFormHref } = useFixRerun(panel, onClose);
   const load = panel.fixes.value;
   const mode = panel.mode.value;
   const form = panel.form.value;

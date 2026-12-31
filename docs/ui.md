@@ -147,7 +147,7 @@ no other code or stylesheet asks for the width. `App` renders `PhoneShell` or th
   why instead (`voiceProblem`); the same without speech to text or when the browser refused it.
 - **Rerun with fixes** is on the overview, on once the run has ended and any PR or step has a fix. It is
   the desktop panel's state in a sheet, without the command line; unfinished reviews are named, not in
-  the way.
+  the way. Closing the sheet keeps the note, the point and the mode for as long as the overview is open.
 - **New run**, **Validate** and **Reforge / Patch** are the desktop's forms stacked, with lists as
   selects, without the command line, and their button in the bottom bar.
 

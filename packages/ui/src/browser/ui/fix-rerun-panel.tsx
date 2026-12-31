@@ -1,6 +1,6 @@
 import { useEffect, useMemo } from 'preact/hooks';
 import { subjectKey } from '../../contract/ui-api-contract';
-import type { RerunMode, RunStatus, SubjectRef } from '../../contract/ui-api-contract';
+import type { RerunMode, ReviewFix, RunStatus, SubjectRef } from '../../contract/ui-api-contract';
 import { plural } from '../presentation/review-presentation';
 import { api, buddy, fixNotes, router, runView } from '../services';
 import { FixRerun, MODE_HINTS, defaultPoint, pointChoices } from '../state/fix-rerun';
@@ -22,7 +22,10 @@ export function FixRerunPanel({ runId, subject, onClose }: {
   readonly subject: SubjectRef;
   readonly onClose: () => void;
 }) {
-  const { panel, choices, status, lists, launch, fullForm, fullFormHref } = useFixRerun(runId, subject, onClose);
+  // The subject is parsed on every render: follow its key, not the object.
+  const panel = useMemo(() => newFixRerun(runId, subject), [runId, subjectKey(subject)]);
+  useEffect(() => () => panel.dispose(), [panel]);
+  const { choices, status, lists, launch, fullForm, fullFormHref } = useFixRerun(panel, onClose);
   useEffect(() => {
     const onKey = (event: KeyboardEvent): void => {
       if (event.key === 'Escape') {
@@ -154,25 +157,29 @@ export function FixRerunPanel({ runId, subject, onClose }: {
   );
 }
 
+/** The state of a run's Rerun with fixes, opened from a subject. Who makes it disposes it: the phone keeps it while its sheet is closed. */
+export function newFixRerun(runId: string, subject: SubjectRef): FixRerun {
+  const run = runView.state.peek();
+  const nodes = run?.nodes ?? [];
+  const suggest = (fixes: readonly ReviewFix[]): string | undefined => {
+    const latest = runView.state.value;
+    return defaultPoint(latest?.nodes ?? [], fixes, latest?.run.status, latest?.run.pausedBefore);
+  };
+  const point = defaultPoint(nodes, buddy.fixes.peek(), run?.run.status, run?.run.pausedBefore) ?? pointChoices(nodes)[0]?.point ?? '';
+  return new FixRerun(api, runId, subject, point, undefined, suggest);
+}
+
 /**
- * The Rerun with fixes of a run, as the desktop's panel and the phone's sheet both show it: its state,
- * loaded, the points to pick from, every reviewed subject's fix list, launching (then `onClose`, and on
+ * What the desktop's panel and the phone's sheet both show of a Rerun with fixes, its fix lists read as
+ * they open: the points to pick from, every reviewed subject's fix list, launching (then `onClose`, and on
  * to the new run) and going on in the full form with what is filled in here.
  */
-export function useFixRerun(runId: string, subject: SubjectRef, onClose: () => void) {
+export function useFixRerun(panel: FixRerun, onClose: () => void) {
   const view = runView.state.value;
   const nodes = view?.nodes ?? [];
   const status = view?.run.status;
   const choices = pointChoices(nodes);
-  const panel = useMemo(
-    () => new FixRerun(api, runId, subject, defaultPoint(nodes, buddy.fixes.value, status, view?.run.pausedBefore) ?? choices[0]?.point ?? '', undefined, all => defaultPoint(runView.state.value?.nodes ?? [], all, runView.state.value?.run.status, runView.state.value?.run.pausedBefore)),
-    // The subject is parsed on every render: follow its key, not the object.
-    [runId, subjectKey(subject)],
-  );
-  useEffect(() => {
-    void panel.load();
-    return () => panel.dispose();
-  }, [panel]);
+  useEffect(() => void panel.load(), [panel]);
   const load = panel.fixes.value;
   const lists = load.kind === 'ready'
     ? [...load.fixes.steps.map(s => ({ key: s.path, name: s.label, fixes: s.fixes })), ...load.fixes.prs.map(r => ({ key: r.pr, name: r.title, fixes: r.fixes }))]
@@ -185,12 +192,12 @@ export function useFixRerun(runId: string, subject: SubjectRef, onClose: () => v
     }
   };
   const mode = panel.mode.value;
-  const form = { screen: 'rerun', runId, from: panel.point.value, fixes: panel.subjectKey, ...mode !== null ? { mode } : {} } as const;
+  const form = { screen: 'rerun', runId: panel.runId, from: panel.point.value, fixes: panel.subjectKey, ...mode !== null ? { mode } : {} } as const;
   const fullForm = (): void => {
     panel.handOff(fixNotes);
     router.navigate(form);
   };
-  return { panel, choices, status, lists, launch, fullForm, fullFormHref: router.href(form) };
+  return { choices, status, lists, launch, fullForm, fullFormHref: router.href(form) };
 }
 
 /** Where the point came from: the fixes, or the user. */

@@ -224,6 +224,30 @@ describe('fix-rerun panel', () => {
     expect(gateway.launched).toEqual([{ from: 'build:01', mode: 'patch', snapshot: true, contextTexts: [MARKDOWN.markdown.trim()] }]);
   });
 
+  it('keeps the point, the mode and an edited note when the fix lists are read again', async () => {
+    const gateway = new FakeGateway();
+    const panel = new FixRerun(gateway, 'r1', BACKEND, 'build:02', undefined, all => defaultPoint(NODES, all, 'succeeded'));
+    await panel.load();
+    panel.setPoint('report');
+    panel.chooseMode('patch');
+    panel.setNote('only the first fix');
+    await panel.load();
+    expect([panel.point.value, panel.mode.value, panel.note.value]).toEqual(['report', 'patch', 'only the first fix']);
+    expect(panel.form.value?.draft.value).toMatchObject({ from: 'report', mode: 'patch', note: 'only the first fix' });
+  });
+
+  it('takes the new fix lists into a note nobody edited, and drops a suggested pipeline that is gone', async () => {
+    const gateway = new FakeGateway();
+    gateway.getRunFixes = () => Promise.resolve({ ...MARKDOWN, suggestedPipeline: SUGGESTED });
+    const panel = new FixRerun(gateway, 'r1', BACKEND, 'build:01');
+    await panel.load();
+    expect(panel.form.value?.draft.value.source).toBe('folder');
+    gateway.getRunFixes = () => Promise.resolve({ ...MARKDOWN, markdown: '# One more fix' });
+    await panel.load();
+    expect(panel.note.value).toBe('# One more fix');
+    expect(panel.form.value?.draft.value.source).toBe('snapshot');
+  });
+
   it('takes every PR\'s fixes: the point is the earliest step of all of them, and it says which reviews are unfinished', async () => {
     const panel = new FixRerun(new FakeGateway(), 'r1', BACKEND, 'build:02', undefined, all => defaultPoint(NODES, all, 'succeeded'));
     await panel.load();
