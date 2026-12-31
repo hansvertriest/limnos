@@ -85,8 +85,10 @@ export function PhoneScreen({ route = router.route.value, title, subtitle, mono 
 }
 
 /**
- * Opens each level at the top (or, `fromEnd`, at its end), and one gone back to where it was left. Its content may still be
- * loading then, so the place is put back as the page grows, until the user scrolls themselves.
+ * Opens each level at the top (or, `fromEnd`, at its end), and one gone back to where it was left. Its content may
+ * still be loading then, also above the place shown, so the place is put back at each change of the page's height
+ * until the user touches it. The browser's own correction (scroll anchoring) is off meanwhile: it would move the
+ * page along with what loads.
  */
 function useLevelScroll(route: Route, scroller: RefObject<HTMLElement | null>, content: RefObject<HTMLElement | null>, fromEnd: boolean): () => void {
   const waiting = useRef(false);
@@ -97,22 +99,21 @@ function useLevelScroll(route: Route, scroller: RefObject<HTMLElement | null>, c
       return undefined;
     }
     const toEnd = fromEnd && scrolled.untouched;
-    const place = (): boolean => {
+    const place = (): void => {
       element.scrollTop = toEnd ? element.scrollHeight : top;
-      return !toEnd && element.scrollTop >= top - 1;
     };
-    if (place()) {
+    if (!toEnd && top === 0) {
+      place();
       return undefined;
     }
     waiting.current = true;
-    const observer = new ResizeObserver(() => {
-      if (place()) {
-        stop();
-      }
-    });
+    element.style.overflowAnchor = 'none';
+    place();
+    const observer = new ResizeObserver(place);
     const gestures = ['pointerdown', 'wheel', 'keydown'] as const;
     const stop = (): void => {
       waiting.current = false;
+      element.style.overflowAnchor = '';
       observer.disconnect();
       gestures.forEach(type => element.removeEventListener(type, stop));
     };

@@ -94,7 +94,7 @@ no other code or stylesheet asks for the width. `App` renders `PhoneShell` or th
 - **Navigation.** The root screens have tabs at the bottom: Forge, Runs, New run and More (a sheet
   with the theme, Validate and the server's address). An opened run has **‹** to its parent
   (`parentOf` in `ui-router`), not to the last page. Each level is a page of its own (`levelKey`): a
-  new one opens at the top, going back finds the page where it was left.
+  new one opens at the top, going back finds the page where it was left, also while its content still loads.
 - **Offline** is a strip under the top bar with **Retry**, on every screen. What was loaded stays,
   dimmed, with its actions off.
 - **Forge** and **Runs** show each run as a `RunCard`: name and tag, pipeline, steps done, the step
