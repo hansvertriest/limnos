@@ -870,12 +870,14 @@ export class NotchScene {
       const gap = 4;
       const cw = Math.min(54, Math.floor((334 - gap * (n - 1)) / n));
       const curX = mx + Math.min(run.current, n - 1) * (cw + gap) + cw / 2;
-      if (coneState === 'run') {
+      if (coneState === 'run' && (flaring === null || flaring.rise >= 1)) {
         for (let y = marks.spoutY + 1; y <= 96; y++) {
           p.px(marks.spoutX, y, (y + t) % 3 !== 0 ? 'lava' : 'ember');
         }
       }
-      this.channel(p, marks.spoutX, 418, 96, curX, coneState === 'run', ok);
+      if (flaring === null || !flaring.hidden) {
+        this.channel(p, marks.spoutX, 418, 96, curX, coneState === 'run', ok);
+      }
       run.steps.forEach((step, k) => {
         if (flaring !== null && k >= flaring.vents) {
           return;

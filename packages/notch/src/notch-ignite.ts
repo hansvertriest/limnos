@@ -34,6 +34,10 @@ export const EAR_WORD = 86;
 /** The block size of the ear's word, as FORGED's. */
 const EAR_SIZE = 2;
 const WORD = 'IGNITED';
+/** Ticks a scrolling name rests on its start before it scrolls. */
+const MARQUEE_REST = 6;
+/** The gap between the end of a scrolling name and its start coming round again, in pt. */
+const MARQUEE_GAP = 24;
 
 /** Where the collapsed notch sits in the window. */
 export interface IgniteLayout {
@@ -221,18 +225,22 @@ export class NotchIgnite {
     if (word === null) {
       return;
     }
-    const full = textWidth(word.text, 'block', EAR_SIZE);
-    const offset = word.scroll === null ? 0 : EAR_WORD - ((word.scroll * 2) % (full + EAR_WORD));
-    let cx = x + offset;
-    [...word.text].forEach((ch, i) => {
-      const w = (isWideGlyph(ch) ? 5 : 3) * EAR_SIZE;
-      const tone = word.tone(i);
-      // A glyph shows only whole inside the ear: the marquee steps a letter in at a time.
-      if (tone !== null && ch !== ' ' && cx >= x && cx + w <= x + EAR_WORD) {
-        p.block(ch, cx, y, tone, EAR_SIZE);
-      }
-      cx += w + EAR_SIZE;
-    });
+    const loop = textWidth(word.text, 'block', EAR_SIZE) + MARQUEE_GAP;
+    // The marquee shows the name's start, rests, then scrolls left 2 pt a tick and comes round again.
+    const offset = word.scroll === null ? 0 : -((Math.max(0, word.scroll - MARQUEE_REST) * 2) % loop);
+    const copies = word.scroll === null ? [0] : [0, loop];
+    for (const copy of copies) {
+      let cx = x + offset + copy;
+      [...word.text].forEach((ch, i) => {
+        const w = (isWideGlyph(ch) ? 5 : 3) * EAR_SIZE;
+        const tone = word.tone(i);
+        // A glyph shows only whole inside the ear: the marquee steps a letter in at a time.
+        if (tone !== null && ch !== ' ' && cx >= x && cx + w <= x + EAR_WORD) {
+          p.block(ch, cx, y, tone, EAR_SIZE);
+        }
+        cx += w + EAR_SIZE;
+      });
+    }
   }
 
   /** The flame wings licking up both ears over the menu bar during the blast. */
