@@ -5,7 +5,8 @@
 //    command steps plus one slicer. Only agent steps may write a `slices` output, so the slicer is an
 //    agent step run by a stub executor that writes `slices.json` and a few transcript lines: no
 //    Agent SDK, no cost. The project also gets an invalid pipeline for the Validate screen.
-// 2. Makes one finished run and one rerun through the engine's public API (packages/engine/dist),
+// 2. Makes one finished run and three reruns (a reforge, a patch of the last slice and a reforge
+//    whose slice list adds a slice, for the review base screens) through the engine's public API (packages/engine/dist),
 //    plus a run that fails (a command that exits 1) and one left running (a slow command, cancelled
 //    once the screenshots are taken), so home shows Forged, Cracked and In the fire. `app` has a
 //    second branch, `feature-x`: the cracked run starts from it, and New run suggests it as a base.
@@ -38,7 +39,7 @@
 // on a `limnos ui` that is already running (a real buddy session: it costs, and is slow).
 import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readdir, realpath, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -229,14 +230,23 @@ const SLICES = {
   ],
 };
 
-/** Stub agent executor: writes the declared outputs, emits a short transcript, costs nothing. */
+/** The slice a rerun asks for with the extra context `ADD_SLICE`: its slice list gains it, so its PR has no parent slice. */
+const ADD_SLICE = 'Add a slice: audit-log.';
+const AUDIT_SLICE = { id: 'audit-log', title: 'Audit log', description: 'Log every login.', repos: ['app'], dependsOn: ['auth-api'] };
+
+/**
+ * Stub agent executor: writes the declared outputs, emits a short transcript, costs nothing. The
+ * slice list is `SLICES`, plus `AUDIT_SLICE` when the extra context says `ADD_SLICE`.
+ */
 const stubAgent = {
   async execute(invocation, sink) {
+    const extra = await Promise.all(invocation.context.filter(entry => entry.origin === 'extra-context').map(entry => readFile(entry.path, 'utf8')));
+    const slices = extra.some(text => text.includes(ADD_SLICE)) ? { slices: [...SLICES.slices, AUDIT_SLICE] } : SLICES;
     sink.message('assistant', 'I will read the scope and cut it into two stackable slices.');
     sink.message('tool', `Read ${invocation.context[0]?.path ?? 'scope.md'}`);
     sink.message('tool', `Write ${join(invocation.outputDir, 'slices.json')}`);
     for (const file of invocation.outputs) {
-      await writeFile(join(invocation.outputDir, file), file.endsWith('.json') ? JSON.stringify(SLICES, null, 2) : `# ${file}\n`);
+      await writeFile(join(invocation.outputDir, file), file.endsWith('.json') ? JSON.stringify(slices, null, 2) : `# ${file}\n`);
     }
     const finalMessage = 'Two slices: **auth-api**, then session-store on top of it.';
     sink.message('assistant', finalMessage);
@@ -323,6 +333,23 @@ async function makeRuns(root) {
     snapshot: true,
     extraContext: { texts: ['Sessions must be revocable per device.'] },
   }), 'the rerun');
+  // A patch rerun of the last slice: its review defaults to the parent base. (A patch from an earlier
+  // node can't finish here: `implement` appends to `src/app.service.ts`, so re-running it makes the
+  // next slice's replayed commit conflict, and a command step can't resolve a conflict.)
+  const patch = await finish(await engine.rerun({
+    parent: parent.id,
+    from: stepPathCodec.parse('build:session-store').value,
+    mode: 'patch',
+    extraContext: { texts: ['Sessions expire after an hour.'] },
+  }), 'the patch rerun');
+  // A reforge of the slicer that adds a third slice: against the parent, PR 3 (audit-log) falls back
+  // to the run base (`new-slice`).
+  const grown = await finish(await engine.rerun({
+    parent: parent.id,
+    from: stepPathCodec.parse('slice').value,
+    snapshot: true,
+    extraContext: { texts: [ADD_SLICE] },
+  }), 'the rerun with a new slice');
   const large = await finish(await engine.startRun({ pipeline: 'pipelines/check-large.yaml', repos: { notes: join(root, 'notes') } }), 'the large run');
   const cracked = await finish(await engine.startRun({ pipeline: 'pipelines/check-crack.yaml', repos: { app: join(root, 'app') }, bases: { app: 'feature-x' } }), 'the cracked run', 'failed');
   // Left running until the screenshots are taken; `stop` cancels it.
@@ -331,7 +358,7 @@ async function makeRuns(root) {
   const pausing = await pausingRun(engine, root);
   const target = await targetRun(engine, root);
   return {
-    parent: parent.id, rerun: rerun.id, large: large.id, paused: paused.id, pausing: pausing.runId, target: target.runId, cracked: cracked.id, fire: fire.runId,
+    parent: parent.id, rerun: rerun.id, patch: patch.id, grown: grown.id, large: large.id, paused: paused.id, pausing: pausing.runId, target: target.runId, cracked: cracked.id, fire: fire.runId,
     stop: async () => {
       await pausing.stop();
       await target.stop();
@@ -671,6 +698,7 @@ function screens(runs) {
     ...stepScreens(runs.parent, runs.paused, runs.large),
     ...pipelineScreens(runs.rerun),
     ...baseScreens(runs.rerun, runs.parent),
+    ...patchBaseScreens(runs.patch, runs.grown),
   ];
 }
 
@@ -718,6 +746,64 @@ function baseScreens(rerunId, parentId, pr = 'app:2', other = 'app:1') {
       });
       if (await page.locator(toggle).count() > 0) {
         throw new Error('a first run\'s review shows the review base toggle');
+      }
+    } },
+  ];
+}
+
+/**
+ * The review base on the patch rerun, whose default is the parent: opened with no `base`, the toggle
+ * has "vs patch branch" on and the frame shows the parent diff; "vs main" moves the frame to the run
+ * base and writes `base=run`. On the rerun whose slice list grew, PR 3 (audit-log) is a slice the
+ * parent doesn't have, so against the parent its header and picker row note the fallback to the run base.
+ */
+function patchBaseScreens(patchId, grownId, pr = 'app:2', added = 'app:3') {
+  const review = (query, runId = patchId) => `#/run/${runId}/review?${new URLSearchParams(query).toString()}`;
+  const toggle = '.rvfh .segb[aria-label="Review base"]';
+  const urlBase = () => new URLSearchParams(location.hash.split('?')[1] ?? '').get('base'); // eslint-disable-line no-undef -- runs in the browser
+  const srcEnds = end => `document.querySelector('iframe.rvf')?.getAttribute('src')?.endsWith(${JSON.stringify(end)}) === true`;
+  return [
+    { name: 'review-base-patch', hash: review({ subject: pr }), act: async page => {
+      await reviewReady(page, pr);
+      await page.waitForSelector(`${toggle}[data-base="parent"]`, { timeout: 10000 }).catch(() => {
+        throw new Error('a patch rerun\'s review, opened with no base, does not show the parent base');
+      });
+      const labels = await page.locator(`${toggle} a`).allTextContents();
+      const on = await page.locator(`${toggle} a.on`).allTextContents();
+      if (labels.join('|') !== 'vs patch branch|vs main' || on.join('|') !== 'vs patch branch') {
+        throw new Error(`the patch rerun's base toggle reads ${JSON.stringify(labels)} with ${JSON.stringify(on)} on, not "vs patch branch" on and "vs main"`);
+      }
+      const src = await page.locator('iframe.rvf').getAttribute('src');
+      if (!src?.endsWith('/parent/diff')) {
+        throw new Error(`the patch rerun's frame shows ${src}, not the parent diff`);
+      }
+      if (await page.evaluate(urlBase) !== null) {
+        throw new Error('opening the review wrote a base into the URL');
+      }
+    } },
+    { name: 'review-base-patch-main', hash: review({ subject: pr }), act: async page => {
+      await reviewReady(page, pr);
+      await collapseBuddy(page);
+      await page.locator(`${toggle} a`, { hasText: 'vs main' }).click();
+      await page.waitForFunction(`(${urlBase.toString()})() === 'run'`, undefined, { timeout: 5000 }).catch(() => {
+        throw new Error('picking "vs main" did not write base=run');
+      });
+      await page.waitForFunction(srcEnds('/run/diff'), undefined, { timeout: 10000 }).catch(async () => {
+        throw new Error(`after "vs main" the frame shows ${await page.locator('iframe.rvf').getAttribute('src')}, not the run diff`);
+      });
+      await page.waitForSelector(`${toggle}[data-base="run"]`, { timeout: 10000 });
+    } },
+    { name: 'review-base-new-slice', hash: review({ subject: added, base: 'parent' }, grownId), act: async page => {
+      await reviewReady(page, added);
+      await collapseBuddy(page);
+      await page.waitForSelector('.rvfh .bfn', { timeout: 10000 }).catch(() => {
+        throw new Error('a new slice\'s PR header has no fallback note under the parent base');
+      });
+      if (await page.locator(`.rvk .rvki[data-pr="${added}"] .bfn`).count() === 0) {
+        throw new Error('a new slice\'s picker row has no fallback note');
+      }
+      if (await page.locator(`.rvk .rvki[data-pr="${pr}"] .bfn`).count() > 0) {
+        throw new Error('a slice the parent has shows a fallback note');
       }
     } },
   ];
