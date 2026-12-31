@@ -174,6 +174,40 @@ export function shownToUrl(shown: ReviewShown): { readonly subject: string; read
   return { subject: subjectOf(shown), ...output !== undefined ? { output } : {} };
 }
 
+/** A review route as review links write it: the router's review route, spelled out so state stays free of the router. */
+export interface ReviewLink {
+  readonly screen: 'review';
+  readonly runId: string;
+  readonly subject?: string;
+  readonly output?: string;
+  readonly view?: 'diff' | 'classic';
+  readonly base?: ReviewBase;
+}
+
+/**
+ * Where a pick in the review goes: the same review with another subject (none: the default), a PR in
+ * another dyffle `view` (a step has none), and the base asked for kept, so a pick doesn't reset it to
+ * the default. `base` overrides it: the toggle's pick, or null to drop it.
+ */
+export function reviewLink(state: Pick<ReviewState, 'runId' | 'base'>, shown?: ReviewShown, view?: 'diff' | 'classic', base?: ReviewBase | null): ReviewLink {
+  const asked = base === undefined ? state.base : base;
+  return {
+    screen: 'review',
+    runId: state.runId,
+    ...shown !== undefined ? shownToUrl(shown) : {},
+    ...view === 'classic' && shown?.kind !== 'step' ? { view } : {},
+    ...asked !== null ? { base: asked } : {},
+  };
+}
+
+/**
+ * The URL names a base the store dropped: a 422 (the run offers no parent) fell back to the default,
+ * so the URL, the source of truth, has to stop saying it. Read after the store took the URL's base.
+ */
+export function urlBaseStale(urlBase: ReviewBase | undefined, state: Pick<ReviewState, 'base'>): boolean {
+  return urlBase !== undefined && state.base === null;
+}
+
 /** Every listed node of the Steps group in run order, a stack's sub-steps slice by slice. */
 export function stepNodes(list: StepReviewList | null): readonly StepReviewNode[] {
   return (list?.entries ?? []).flatMap(entry => entry.type === 'node' ? [entry] : entry.slices.flatMap(slice => slice.nodes));

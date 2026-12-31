@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ReviewReducer, neighbours, nextPollMs, prGroups, selectedOutput, selectedPr, shownFromUrl, shownToUrl, stepNodes } from './review-reducer';
+import { ReviewReducer, neighbours, nextPollMs, prGroups, reviewLink, selectedOutput, selectedPr, shownFromUrl, shownToUrl, stepNodes, urlBaseStale } from './review-reducer';
 import type { ReviewAction } from './review-reducer';
 import type { ReviewShown, ReviewState } from './review-state';
 import { runReview, stepList, summary } from './review-fixtures.test-support';
@@ -147,5 +147,28 @@ describe('step-fixes', () => {
     expect(fold(state, { type: 'step-fixes', path: 'scope', count: 1 }).steps).toBe(state.steps);
     expect(fold(state, { type: 'step-fixes', path: 'gone', count: 4 }).steps).toBe(state.steps);
     expect(fold(reducer.initial('r'), { type: 'step-fixes', path: 'scope', count: 4 }).steps).toBeNull();
+  });
+});
+
+describe('review links', () => {
+  const pr: ReviewShown = { kind: 'pr', pr: 'backend:2' };
+  const step: ReviewShown = { kind: 'step', path: 'scope', output: 'scope' };
+
+  it('keeps the base asked for in every pick, so a picker click does not reset it', () => {
+    expect(reviewLink({ runId: 'r', base: 'parent' }, pr)).toEqual({ screen: 'review', runId: 'r', subject: 'backend:2', base: 'parent' });
+    expect(reviewLink({ runId: 'r', base: 'run' }, step, 'classic')).toEqual({ screen: 'review', runId: 'r', subject: '~steps/scope', output: 'scope', base: 'run' });
+    expect(reviewLink({ runId: 'r', base: 'parent' }, pr, 'classic')).toMatchObject({ view: 'classic', base: 'parent' });
+  });
+
+  it('writes no base while the default is shown, and lets the toggle set or drop one', () => {
+    expect(reviewLink({ runId: 'r', base: null }, pr)).not.toHaveProperty('base');
+    expect(reviewLink({ runId: 'r', base: null }, pr, undefined, 'run')).toMatchObject({ base: 'run' });
+    expect(reviewLink({ runId: 'r', base: 'parent' }, pr, undefined, null)).not.toHaveProperty('base');
+  });
+
+  it('says the URL is stale when it names a base the store fell back from', () => {
+    expect(urlBaseStale('parent', { base: null })).toBe(true);
+    expect(urlBaseStale('parent', { base: 'parent' })).toBe(false);
+    expect(urlBaseStale(undefined, { base: null })).toBe(false);
   });
 });

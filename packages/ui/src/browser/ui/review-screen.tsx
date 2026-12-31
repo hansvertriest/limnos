@@ -2,11 +2,10 @@ import { useCallback, useEffect, useRef, useState } from 'preact/hooks';
 import { parseSubjectKey } from '../../contract/ui-api-contract';
 import type { PrSummary, ReviewBase } from '../../contract/ui-api-contract';
 import { displayNode, displayRun, runName } from '../presentation/node-presentation';
-import { checksView, noChangesReason, outputsProgress, plural, prCounts, prName, prState, stepGroups, stepOutputName } from '../presentation/review-presentation';
-import type { Route } from '../router/ui-router';
+import { baseFallbackNote, baseToggle, checksView, noChangesReason, outputsProgress, plural, prCounts, prName, prState, stepGroups, stepOutputName } from '../presentation/review-presentation';
 import { api, buddy, review, router, runView, viewerBridge } from '../services';
 import { rerunGate } from '../state/fix-rerun';
-import { neighbours, prGroups, selectedPr, shownToUrl, subjectOf } from '../state/review-reducer';
+import { neighbours, prGroups, reviewLink, selectedPr, subjectOf, urlBaseStale } from '../state/review-reducer';
 import type { ReviewShown, ReviewState } from '../state/review-state';
 import { BuddyOverlay } from './buddy-overlay';
 import { now } from './clock';
@@ -17,31 +16,23 @@ import { OutputPane } from './output-pane';
 
 type View = 'diff' | 'classic';
 
-/** Where a pick in the review goes: the same screen with another subject, or a PR in another dyffle page. */
-function to(runId: string, shown: ReviewShown | undefined, view: View | undefined): Route {
-  return {
-    screen: 'review',
-    runId,
-    ...shown !== undefined ? shownToUrl(shown) : {},
-    ...view === 'classic' && shown?.kind !== 'step' ? { view } : {},
-  };
-}
-
 const prShown = (pr: string): ReviewShown => ({ kind: 'pr', pr });
 
 /**
  * The review of a run, one subject at a time: the picker (the Steps group in run order, then the PRs
  * per repo in stack order) and, for a PR, dyffle's own page in a sandboxed frame with the Review
- * Buddy of that PR over it.
+ * Buddy of that PR over it. In a rerun's review, a run-wide toggle shows every PR against the parent
+ * run's result or against the run base; the URL's `base` is the source of truth (r45).
  */
-export function ReviewScreen({ runId, subject, output, view }: {
+export function ReviewScreen({ runId, subject, output, view, base }: {
   readonly runId: string;
   readonly subject?: string | undefined;
   readonly output?: string | undefined;
   readonly view?: View | undefined;
+  readonly base?: ReviewBase | undefined;
 }) {
   useEffect(() => {
-    review.open(runId, subject, output);
+    review.open(runId, subject, output, base);
     runView.open(runId);
     // Opened once per run; the effect below keeps the URL and the store in step.
   }, [runId]);
@@ -54,17 +45,31 @@ export function ReviewScreen({ runId, subject, output, view }: {
   useEffect(() => {
     review.select(subject, output);
   }, [subject, output]);
+  // URL → store: the toggle, a link or back/forward picked another base (none: the run's default).
+  useEffect(() => {
+    review.setBase(base ?? null);
+  }, [base]);
+  // Store → URL: a base the run doesn't offer (422) fell back to the default; the URL stops naming it.
+  const askedBase = review.state.value?.base;
+  useEffect(() => {
+    const latest = review.state.peek();
+    if (latest !== null && urlBaseStale(base, latest)) {
+      router.navigate({ screen: 'review', runId, ...subject !== undefined ? { subject } : {}, ...output !== undefined ? { output } : {}, ...view !== undefined ? { view } : {} }, { replace: true });
+    }
+  }, [base, askedBase]);
   // One buddy per subject: it follows the PR or the step shown, and greets when it opens (once per
   // subject). It waits for the subject's list, so a subject the URL asked for is resolved first.
   const current = review.state.value;
   const shown = current?.shown === null || current?.shown === undefined || (current.shown.kind === 'pr' ? current.list : current.steps) === null
     ? null
     : subjectOf(current.shown);
+  // The buddy reads a PR against the base its PRs are shown against.
+  const shownBase = current?.list?.base.shown;
   useEffect(() => {
     if (shown !== null) {
-      buddy.open(runId, shown);
+      buddy.open(runId, shown, shownBase);
     }
-  }, [runId, shown]);
+  }, [runId, shown, shownBase]);
 
   const state = review.state.value;
   const online = api.online.value;
@@ -229,7 +234,7 @@ function Picker({ state, view }: { readonly state: ReviewState; readonly view: V
   const { prev, next } = neighbours(state);
   const groups = list === null ? [] : prGroups(list);
   const step = (target: ReviewShown | undefined, label: string, rel: string) => target !== undefined
-    ? <a class="sec" rel={rel} href={router.href(to(state.runId, target, view))} title={shownName(state, target)}>{label}</a>
+    ? <a class="sec" rel={rel} href={router.href(reviewLink(state, target, view))} title={shownName(state, target)}>{label}</a>
     : <span class="sec" aria-disabled="true">{label}</span>;
   const rows = state.steps === null ? [] : stepGroups(state.steps);
   // The phone's select: every subject, by its place in this list.
@@ -247,7 +252,7 @@ function Picker({ state, view }: { readonly state: ReviewState; readonly view: V
         {step(prev, '‹ prev', 'prev')}
         {step(next, 'next ›', 'next')}
       </div>
-      <select aria-label="Subject" value={selected < 0 ? '' : String(selected)} onChange={e => router.navigate(to(state.runId, options[Number((e.target as HTMLSelectElement).value)], view))}>
+      <select aria-label="Subject" value={selected < 0 ? '' : String(selected)} onChange={e => router.navigate(reviewLink(state, options[Number((e.target as HTMLSelectElement).value)], view))}>
         {stepOptions.length > 0 && (
           <optgroup label="Steps">
             {stepOptions.map((option, i) => <option key={`s${i}`} value={String(i)}>{shownName(state, option)}</option>)}
@@ -283,11 +288,13 @@ function Picker({ state, view }: { readonly state: ReviewState; readonly view: V
               const status = prState(pr);
               const by = madeBy(pr);
               const on = isShown(state, prShown(pr.id));
+              const note = baseFallbackNote(pr);
               return (
-                <a key={pr.id} class={`rvki${on ? ' on' : ''}`} data-pr={pr.id} href={router.href(to(state.runId, prShown(pr.id), view))} aria-current={on ? 'page' : undefined}>
+                <a key={pr.id} class={`rvki${on ? ' on' : ''}`} data-pr={pr.id} href={router.href(reviewLink(state, prShown(pr.id), view))} aria-current={on ? 'page' : undefined}>
                   <span class="nm">{prName(pr, group.prs.length)}</span>
                   <span class="mx"><span class={`ck ${status.kind}`}>{status.label}</span><span>{prCounts(pr)}</span></span>
                   {by.length > 0 && <span class="by mono">{by.join(', ')}</span>}
+                  {note !== undefined && <span class="bfn" title={`Shown against the run base: ${note}`}>{note}</span>}
                 </a>
               );
             })}
@@ -328,7 +335,7 @@ function StepsGroup({ state, view }: { readonly state: ReviewState; readonly vie
               <a
                 key={`o:${row.path}:${row.output}`}
                 class={`oi${row.nested ? ' d2' : ''}${on ? ' on' : ''}${row.viewed ? ' vw' : ''}${row.tooLarge ? ' big' : ''}${row.exists ? '' : row.ran ? ' gone' : ' nr'}`}
-                href={router.href(to(state.runId, target, view))}
+                href={router.href(reviewLink(state, target, view))}
                 aria-current={on ? 'page' : undefined}
                 title={row.tooLarge ? `${stepOutputName(row.path, row.output)}: too large to show (${row.size ?? ''}), opens with Open raw` : row.exists ? stepOutputName(row.path, row.output) : `${stepOutputName(row.path, row.output)}: ${row.ran ? 'not written' : "the step didn't run"}`}
               >
@@ -359,6 +366,7 @@ function PrFrame({ state, view }: { readonly state: ReviewState; readonly view: 
   }
   const total = state.list?.prs.filter(p => p.repo === pr.repo).length ?? 1;
   const checks = checksView(pr.repo, pr.checks);
+  const note = baseFallbackNote(pr);
   return (
     <div class="rvm">
       <div class="rvfh">
@@ -366,10 +374,12 @@ function PrFrame({ state, view }: { readonly state: ReviewState; readonly view: 
         <span class="fnt mono">{pr.base} ← {pr.headBranch}</span>
         <span class="mx"><span class="ad">+{pr.additions}</span> <span class="de">−{pr.deletions}</span></span>
         {checks.kind !== 'ready' && <span class="fnt" title={checks.text}>{prState(pr).label}</span>}
+        {note !== undefined && <span class="bfn" title={`This PR is shown against the run base: ${note}`}>{note}</span>}
         <span class="sp" />
+        <BaseToggle state={state} pr={pr.id} view={view} />
         <div class="segb" role="group" aria-label="dyffle view">
-          <a class={view === 'diff' ? 'on' : ''} href={router.href(to(state.runId, prShown(pr.id), 'diff'))}>Diff view</a>
-          <a class={view === 'classic' ? 'on' : ''} href={router.href(to(state.runId, prShown(pr.id), 'classic'))}>Classic map</a>
+          <a class={view === 'diff' ? 'on' : ''} href={router.href(reviewLink(state, prShown(pr.id), 'diff'))}>Diff view</a>
+          <a class={view === 'classic' ? 'on' : ''} href={router.href(reviewLink(state, prShown(pr.id), 'classic'))}>Classic map</a>
         </div>
       </div>
       {pr.files === 0
@@ -386,6 +396,37 @@ function PrFrame({ state, view }: { readonly state: ReviewState; readonly view: 
               src={view === 'diff' ? pr.viewer.diff : pr.viewer.classic}
             />
           )}
+    </div>
+  );
+}
+
+/**
+ * The run-wide review base toggle, only in a rerun's review that offers the parent base: "vs patch
+ * branch" (or "vs parent run") and "vs <base ref>". Each option is a link that writes `base`, so the
+ * pick survives a reload and every other review link keeps it.
+ */
+function BaseToggle({ state, pr, view }: { readonly state: ReviewState; readonly pr: string; readonly view: View }) {
+  const list = state.list;
+  if (list === null) {
+    return null;
+  }
+  const options = baseToggle(list, Object.values(runView.state.value?.run.repos ?? {}).map(repo => repo.base));
+  if (options === null) {
+    return null;
+  }
+  return (
+    <div class="segb" role="group" aria-label="Review base" data-base={list.base.shown}>
+      {options.map(option => (
+        <a
+          key={option.base}
+          class={option.on ? 'on' : ''}
+          data-base={option.base}
+          aria-current={option.on ? 'true' : undefined}
+          href={router.href(reviewLink(state, prShown(pr), view, option.base))}
+        >
+          {option.label}
+        </a>
+      ))}
     </div>
   );
 }

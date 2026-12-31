@@ -292,13 +292,8 @@ export function baseToggle(review: Pick<RunReview, 'base'>, runBases: readonly s
  */
 export function baseFallbackNote(pr: Pick<PrSummary, 'resolvedBase'>): string | undefined {
   const resolved = pr.resolvedBase;
-  switch (resolved.fallback) {
-    case undefined:
-      return undefined;
-    case 'new-slice':
-    case 'new-repo':
-      return `new in this run: ${resolved.label}`;
-    case 'parent-gone':
-      return `parent's commit is gone: ${resolved.label}`;
+  if (resolved.fallback === undefined) {
+    return undefined;
   }
+  return resolved.fallback === 'parent-gone' ? `parent's commit is gone: ${resolved.label}` : `new in this run: ${resolved.label}`;
 }

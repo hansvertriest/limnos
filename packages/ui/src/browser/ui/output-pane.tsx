@@ -7,16 +7,16 @@ import { inlineSpans, outputFacts, provenanceSections } from '../presentation/ou
 import type { InlineSpan, JsonNode, MarkdownRow, OutputPlan, ProvenanceSection, SliceCard } from '../presentation/output-presentation';
 import { plural, prName, stepOutputName } from '../presentation/review-presentation';
 import { outputView, router } from '../services';
-import { selectedOutput, shownToUrl, stepNodes } from '../state/review-reducer';
+import { reviewLink, selectedOutput, stepNodes } from '../state/review-reducer';
 import type { ReviewShown, ReviewState } from '../state/review-state';
 import { canComment, commentsByLine, takesOutputComments } from '../state/output-view-reducer';
 import type { OutputViewState } from '../state/output-view-state';
 import { Empty, Skeleton } from './glyph';
 import { TooLargeNote } from './too-large';
 
-/** A subject of the same review, as a link. */
-function reviewHref(runId: string, shown: ReviewShown): string {
-  return router.href({ screen: 'review', runId, ...shownToUrl(shown) });
+/** A subject of the same review, as a link that keeps the review base asked for. */
+function reviewHref(state: ReviewState, shown: ReviewShown): string {
+  return router.href(reviewLink(state, shown));
 }
 
 /**
@@ -497,7 +497,7 @@ function Readers({ state, outputs }: { readonly state: ReviewState; readonly out
             {output.readers.map(reader => (
               <li key={reader.path}>
                 {listed.has(reader.path)
-                  ? <a class="mono" href={reviewHref(state.runId, { kind: 'step', path: reader.path })}>{reader.label}</a>
+                  ? <a class="mono" href={reviewHref(state, { kind: 'step', path: reader.path })}>{reader.label}</a>
                   : <span class="mono">{reader.label}</span>}
                 <span class="fnt"> {reader.how}</span>
                 {reader.prs.length > 0 && (
@@ -506,7 +506,7 @@ function Readers({ state, outputs }: { readonly state: ReviewState; readonly out
                     {reader.prs.map((id, i) => {
                       const pr = prs.find(p => p.id === id);
                       const name = pr === undefined ? id : `${pr.repo} · ${prName(pr, prs.filter(p => p.repo === pr.repo).length)}`;
-                      return <span key={id}>{i > 0 && ', '}<a class="lnk" data-pr={id} href={reviewHref(state.runId, { kind: 'pr', pr: id })}>{name}</a></span>;
+                      return <span key={id}>{i > 0 && ', '}<a class="lnk" data-pr={id} href={reviewHref(state, { kind: 'pr', pr: id })}>{name}</a></span>;
                     })}
                   </span>
                 )}

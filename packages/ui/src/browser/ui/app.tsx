@@ -63,7 +63,7 @@ function Screen({ route }: { readonly route: Route }) {
     case 'rerun':
       return <RerunScreen key={route.runId} runId={route.runId} from={route.from} mode={route.mode} fixes={route.fixes} />;
     case 'review':
-      return <ReviewScreen runId={route.runId} subject={route.subject} output={route.output} view={route.view} />;
+      return <ReviewScreen runId={route.runId} subject={route.subject} output={route.output} view={route.view} base={route.base} />;
     case 'new':
       return <NewRunScreen pipeline={route.pipeline} />;
     case 'validate':

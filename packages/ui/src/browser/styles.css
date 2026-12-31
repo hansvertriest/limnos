@@ -366,6 +366,8 @@ font-family:var(--sans);font-size:13px;line-height:1.4;color:var(--tx);backgroun
 #lm .rvm{flex:1;min-width:0;display:flex;flex-direction:column;min-height:0}
 #lm .rvfh{display:flex;gap:10px;align-items:center;padding:8px 14px;border-bottom:1px solid var(--ln);flex-wrap:wrap;font-size:12px}
 #lm .rvfh .ttl{font-weight:600;font-size:13px}
+#lm .bfn{font-size:11px;color:var(--em);border:1px dashed var(--ln2);border-radius:5px;padding:1px 6px;white-space:nowrap}
+#lm .rvki .bfn{display:inline-block;margin-top:3px}
 #lm .rvf{flex:1;width:100%;min-height:0;border:0;background:var(--bg)}
 #lm .ad{color:var(--ok)}
 #lm .de{color:var(--fl)}
