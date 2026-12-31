@@ -8,7 +8,7 @@ function summary(id: string, overrides: Partial<RunSummary> = {}): RunSummary {
 }
 
 /** A store fed by hand, with a `getRun` whose answers the test settles. */
-function setUp() {
+function setUp({ watched = false } = {}) {
   let push: (frame: RunListFrame) => void = () => undefined;
   const reads: { readonly id: string; readonly resolve: (view: RunView) => void; readonly reject: (error: Error) => void }[] = [];
   const getRun = vi.fn((id: string) => new Promise<RunView>((resolve, reject) => {
@@ -36,7 +36,8 @@ function setUp() {
     },
   });
   store.start();
-  return { store, online, page, getRun, reads, list: (...runs: RunSummary[]) => push({ type: 'runs', runs }) };
+  const leave = watched ? store.watchLive() : undefined;
+  return { store, leave, online, page, getRun, reads, list: (...runs: RunSummary[]) => push({ type: 'runs', runs }) };
 }
 
 const view = (id: string): RunView => ({ run: { id }, nodes: [] }) as unknown as RunView;
@@ -107,7 +108,7 @@ describe('run-view-store: live cards', () => {
   const flush = (): Promise<unknown> => vi.advanceTimersByTimeAsync(0);
 
   it('reads the running runs again every 5 seconds, while there are any', async () => {
-    const { store, getRun, reads, list } = setUp();
+    const { store, getRun, reads, list } = setUp({ watched: true });
     list(running('a'), summary('b'));
     expect(getRun.mock.calls).toEqual([['a']]);
     reads[0]?.resolve(at('a', 'one'));
@@ -126,7 +127,7 @@ describe('run-view-store: live cards', () => {
   });
 
   it('never reads twice at a time: what is asked meanwhile is read after, so the newest answer stays', async () => {
-    const { store, getRun, reads, list } = setUp();
+    const { store, getRun, reads, list } = setUp({ watched: true });
     list(running('a'));
     await vi.advanceTimersByTimeAsync(LIVE_REFRESH_MS * 3);
     list(running('a'));
@@ -142,7 +143,7 @@ describe('run-view-store: live cards', () => {
   });
 
   it('waits while the page is hidden or the server is offline, and reads at once when the page shows again', async () => {
-    const { getRun, reads, list, page, online } = setUp();
+    const { getRun, reads, list, page, online } = setUp({ watched: true });
     list(running('a'));
     reads[0]?.resolve(at('a', 'one'));
     await flush();
@@ -162,7 +163,7 @@ describe('run-view-store: live cards', () => {
   });
 
   it('keeps the last view of a run whose read fails', async () => {
-    const { store, reads, list } = setUp();
+    const { store, reads, list } = setUp({ watched: true });
     list(running('a'));
     reads[0]?.resolve(at('a', 'one'));
     await vi.advanceTimersByTimeAsync(LIVE_REFRESH_MS);
@@ -172,7 +173,7 @@ describe('run-view-store: live cards', () => {
   });
 
   it('stops with the store, an answer still on its way included', async () => {
-    const { store, getRun, reads, list, page } = setUp();
+    const { store, getRun, reads, list, page } = setUp({ watched: true });
     list(running('a'));
     store.stop();
     reads[0]?.resolve(at('a', 'one'));
@@ -183,7 +184,7 @@ describe('run-view-store: live cards', () => {
   });
 
   it('reads anew after a restart, once the read from before the stop is over', async () => {
-    const { store, getRun, reads, list } = setUp();
+    const { store, getRun, reads, list } = setUp({ watched: true });
     list(running('a'));
     store.stop();
     store.start();
@@ -195,5 +196,38 @@ describe('run-view-store: live cards', () => {
     reads[1]?.resolve(at('a', 'new'));
     await flush();
     expect(store.live.value['a']?.nodes[0]?.path).toBe('new');
+  });
+
+  it('reads nothing while no screen shows the cards, and at once when one opens', async () => {
+    const { store, getRun, reads, list, page } = setUp();
+    list(running('a'));
+    page.show();
+    await vi.advanceTimersByTimeAsync(LIVE_REFRESH_MS * 3);
+    expect(getRun).not.toHaveBeenCalled();
+    const leaveForge = store.watchLive();
+    expect(getRun).toHaveBeenCalledTimes(1);
+    reads[0]?.resolve(at('a', 'one'));
+    await flush();
+    expect(store.live.value['a']?.nodes[0]?.path).toBe('one');
+    // From the Forge to Runs: one screen closes, the next opens.
+    leaveForge();
+    const leaveRuns = store.watchLive();
+    expect(getRun).toHaveBeenCalledTimes(2);
+    reads[1]?.resolve(at('a', 'two'));
+    await flush();
+    leaveRuns();
+    list(running('a'));
+    await vi.advanceTimersByTimeAsync(LIVE_REFRESH_MS * 3);
+    expect(getRun).toHaveBeenCalledTimes(2);
+  });
+
+  it('polls no more when the screen closes while a read is on its way', async () => {
+    const { leave, getRun, reads, list } = setUp({ watched: true });
+    list(running('a'));
+    list(running('a'));
+    leave?.();
+    reads[0]?.resolve(at('a', 'one'));
+    await vi.advanceTimersByTimeAsync(LIVE_REFRESH_MS * 3);
+    expect(getRun).toHaveBeenCalledTimes(1);
   });
 });

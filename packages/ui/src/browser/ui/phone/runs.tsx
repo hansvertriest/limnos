@@ -1,4 +1,4 @@
-import { useState } from 'preact/hooks';
+import { useEffect, useState } from 'preact/hooks';
 import type { RunStatus, RunSummary } from '../../../contract/ui-api-contract';
 import { plural } from '../../presentation/review-presentation';
 import { router, runsList } from '../../services';
@@ -16,6 +16,7 @@ const FILTERS: readonly { readonly id: Filter; readonly label: string }[] = [
 
 /** Runs on a phone: every run, newest first within running, paused and ended. The status chip is the screen's own; the pipeline is in the URL. */
 export function PhoneRuns({ pipeline }: { readonly pipeline?: string | undefined }) {
+  useEffect(() => runsList.watchLive(), []);
   const runs = runsList.runs.value;
   const [filter, setFilter] = useState<Filter>('all');
   const [picking, setPicking] = useState(false);

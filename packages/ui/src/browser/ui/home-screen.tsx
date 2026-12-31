@@ -1,5 +1,5 @@
 import type { ComponentChildren, JSX } from 'preact';
-import { useRef, useState } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import type { RunSummary, RunView } from '../../contract/ui-api-contract';
 import type { Route } from '../router/ui-router';
 import {
@@ -21,6 +21,7 @@ const PER_GROUP = 5;
  * channel down into the runs in the fire, and below it the forged and cracked runs as two lists.
  */
 export function HomeScreen() {
+  useEffect(() => runsList.watchLive(), []);
   const runs = runsList.runs.value;
   const live = runsList.live.value;
   const online = api.online.value;

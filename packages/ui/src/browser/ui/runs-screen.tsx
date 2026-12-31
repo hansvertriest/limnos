@@ -1,3 +1,4 @@
+import { useEffect } from 'preact/hooks';
 import type { RunSummary, RunView } from '../../contract/ui-api-contract';
 import {
   displayNode, displayRun, displaySummary, displaySummaryStatus, formatDuration, formatTime, formatUsd, lastActivity, pauseTargetText, runProgress,
@@ -9,6 +10,7 @@ import { Glyph, PatchTag, Pill, RunId, Skeleton } from './glyph';
 
 /** Runs: the live cards of running runs, pipeline chips, and every run, newest first. */
 export function RunsScreen({ pipeline }: { readonly pipeline?: string | undefined }) {
+  useEffect(() => runsList.watchLive(), []);
   const runs = runsList.runs.value;
   const live = runsList.live.value;
   const online = api.online.value;

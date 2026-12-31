@@ -1,4 +1,5 @@
 import type { ComponentChildren } from 'preact';
+import { useEffect } from 'preact/hooks';
 import type { RunStatus, RunSummary } from '../../../contract/ui-api-contract';
 import { api, router, runsList } from '../../services';
 import { ForgeVolcano, LavaChannel, useVolcano } from '../forge-volcano';
@@ -12,6 +13,7 @@ const PER_GROUP = 5;
 
 /** The Forge on a phone: the volcano, then what burns, what waits for you, what cracked and why, and what is forged. */
 export function PhoneForge() {
+  useEffect(() => runsList.watchLive(), []);
   const runs = runsList.runs.value;
   const activity = forgeActivity(runs, api.online.value);
   const frame = useVolcano(activity);
