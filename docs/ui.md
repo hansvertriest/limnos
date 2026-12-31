@@ -124,11 +124,36 @@ no other code or stylesheet asks for the width. `App` renders `PhoneShell` or th
   the whole error and its warnings; **⋯** reforges or patches from it. A failed step opens at the end
   of its log (stderr when there is any). A link to a slice or a stack shows the steps in it. The phone
   never writes the running node into the URL, as the desktop does while it follows a run.
+- **The review** (`#/run/<id>/review`) has two levels, and reads its subject from the URL, never from
+  the store's first-subject fallback. The overview lists the PRs in stack order (files, lines, checks,
+  fixes, finished or not, a base fallback note), then the step outputs with what you viewed; a stack's
+  outputs unfold. The counts come from the run's fixes (`GET …/fixes`), and read as unknown until those are in. **Continue** opens the
+  first PR with changes that isn't finished, then the first output not viewed yet. How many files you
+  viewed in a PR isn't shown: only dyffle's page knows.
+- **A PR** is dyffle's own page, unchanged, between two slim bars (`PhoneScreen` with `fill`). It stays
+  loaded while a sheet opens, the phone turns or the PR list refreshes. The bottom bar has the previous
+  and next PR, the Buddy with its fix count, and **⋯**: the review base, Diff view or Classic map (either
+  loads the page anew, since dyffle's own link switches without telling Limnos), the checks, the
+  branches and **Finish review**. Line comments are made in the Classic map: dyffle's Diff view has none.
+- **A step output** is rendered as on the desktop. A tap on a line opens a sheet to comment on it, a tap
+  on a comment to change or remove it; **Save and ask buddy** also sends it. A table of four columns or
+  more scrolls inside itself. The bottom bar marks it viewed and leads to the next output.
+- **The Buddy** is a sheet over the whole screen. The screens only follow their subject
+  (`BuddyStore.follow`): opening the sheet, or sending a comment, is what starts an agent turn, and
+  **Finish review** works without one. Return makes a new line; **Send** sends. While the field is empty
+  the microphone is in its place: hold it to talk, or switch to hands-free under **⋯**. Closing the sheet
+  ends the voice session. Over plain http on the LAN a browser offers no microphone, so the sheet says
+  why instead (`voiceProblem`); the same without speech to text or when the browser refused it.
+- **Rerun with fixes** is on the overview, on once the run has ended and any PR or step has a fix. It is
+  the desktop panel's state in a sheet, without the command line; unfinished reviews are named, not in
+  the way.
 - **New run**, **Validate** and **Reforge / Patch** are the desktop's forms stacked, with lists as
   selects, without the command line, and their button in the bottom bar.
 
 `npm run check` holds every phone screen to 320, 360, 390 and 430 px and to a phone on its side
-without sideways scroll, and the screens in its `TAP_SCREENS` to 44 px tap targets.
+without sideways scroll, and the screens in its `TAP_SCREENS` to 44 px tap targets (28 px for a line of
+an output; dyffle's page is its own). It also checks that opening a PR or an output sends no
+`buddy/start`, and that dyffle's page survives a sheet.
 
 ### New run
 
@@ -230,8 +255,7 @@ the top of its branches (see [Review (dyffle)](ui-http-api.md#review-dyffle)).
   shows outside the diff under the base it wasn't made against. Viewed marks are kept per file
   diff, so a file may need viewing under each base. The buddy reads the PR against
   the base shown (see [Review base](ui-http-api.md#review-base)).
-- **Phone.** The list and the pane stack: the list first, a file or symbol opens full width with
-  **‹ Review** back.
+- **Phone.** Screens of its own: an overview, then one PR or output. See [On a phone](#on-a-phone).
 
 **For the Review Buddy.** `review` in `services.ts` is the open `ReviewStore`. Its `context` signal
 is the selection resolved against the loaded PR (`ReviewContext`: run id, repo, `PrSummary`, file,
@@ -259,8 +283,7 @@ has no write or shell tools.
 
 - **Overlay.** A floating panel at the bottom right of the review. On a screen of at least 1280 px
   it is open when the review opens. It floats over the review as a card (border and shadow); the
-  review always keeps the full width, and **Hide** gets the panel out of the way. On a narrower screen (a phone
-  included) it starts collapsed as the **Buddy** button (with the fix count) and opens on a tap,
+  review always keeps the full width, and **Hide** gets the panel out of the way. On a narrower screen it starts collapsed as the **Buddy** button (with the fix count) and opens on a tap,
   **ask buddy**, or the rerun button sending you to the Fixes tab. The header shows a status dot and
   word (**ready**, **thinking…**, **answering…**, **error**, **offline**), **Stop** while a turn
   runs, and a **Hide** button that collapses it to the Buddy button. Open or hidden is then kept
@@ -297,8 +320,7 @@ has no write or shell tools.
 - **States.** Connecting (before the first snapshot), thinking (three dots), error (the reason, send
   again to retry), offline (the server can't be reached; the stream reconnects), and a failed call
   (send, decide, edit) shown as a dismissable line.
-- **Phone.** On a phone the overlay, once opened, is a bottom sheet over 75 % of the height; the
-  Buddy button sits at the bottom.
+- **Phone.** A sheet over the whole screen, started only when it is opened. See [On a phone](#on-a-phone).
 - **Voice.** The header's word follows the voice phase while a voice session is on (its
   `data-voice` attribute carries the phase); see [Voice](#voice). A message that came in by voice
   carries `voice: true` and its bubble starts with 🎙.
@@ -345,7 +367,8 @@ load and when the window comes back.
 
 The review's way back into the pipeline: a rerun of the whole run with every PR's fix list as extra
 context. The buddy never offers or starts one; it is offered only after the whole fix list has been
-shown. `state/fix-rerun.ts` holds the rules; the panel is `ui/fix-rerun-panel.tsx`.
+shown. `state/fix-rerun.ts` holds the rules; the panel is `ui/fix-rerun-panel.tsx`, a phone's sheet
+`ui/phone/fix-rerun-sheet.tsx`.
 
 - **The button** (review head, **Rerun with N fixes**), by `rerunGate`: disabled while the run is
   still running (or its status isn't known yet); before the review is done it opens the buddy's
