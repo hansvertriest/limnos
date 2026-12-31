@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Pipeline } from '../pipeline/pipeline.js';
-import { formatRunId, isRunId, parseRunId, scopingSlug, slugify } from './run-id.js';
+import { formatRunId, isRunId, parseRunId, scopingDocName, scopingSlug, slugify } from './run-id.js';
 
 const at = new Date(2026, 11, 30, 14, 12);
 
@@ -48,6 +48,28 @@ describe('scopingSlug', () => {
   it('gives none without a file input', () => {
     expect(scopingSlug(declared({ name: 'note', type: 'text' }), { note: { type: 'text' } })).toBeUndefined();
     expect(scopingSlug(declared({ name: 'scope', type: 'file' }), {})).toBeUndefined();
+  });
+});
+
+describe('scopingDocName', () => {
+  const file = (source: string) => ({ type: 'file' as const, source });
+
+  it('names the doc the id was slugged from, as the user wrote it, without its extension', () => {
+    const inputs = { notes: file('/a/notes.md'), scope: file('/home/me/Checkout v2.md'), brief: { type: 'text' as const } };
+    expect(scopingDocName('checkout-v2-20261231-1200-abc', inputs)).toBe('Checkout v2');
+  });
+
+  it('takes the first file input for an id without a slug', () => {
+    expect(scopingDocName('20261231-1200-abc', { brief: { type: 'text' }, scope: file('/a/scope.v1.md') })).toBe('scope.v1');
+  });
+
+  it('reads an upload by the name it was uploaded as', () => {
+    expect(scopingDocName('plan-20261231-1200-abc', { scope: file('upload:Plan.md') })).toBe('Plan');
+  });
+
+  it('is absent without a file input', () => {
+    expect(scopingDocName('20261231-1200-abc', { brief: { type: 'text' } })).toBeUndefined();
+    expect(scopingDocName('20261231-1200-abc', {})).toBeUndefined();
   });
 });
 

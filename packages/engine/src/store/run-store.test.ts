@@ -47,6 +47,16 @@ describe('RunStore', () => {
     expect((await store.readRun(id))?.id).toBe(id);
   });
 
+  it('lists a run with its scoping doc name, and without one when it has no file input', async () => {
+    const named = await store.createRun('checkout-v2');
+    await store.writeRun({ ...run(named), inputs: { scope: { type: 'file', source: '/home/me/Checkout v2.md', path: '/runs/x/inputs/scope.md' } } });
+    const plain = await store.createRun();
+    await store.writeRun({ ...run(plain), inputs: { brief: { type: 'text', value: 'hi' } } });
+    const listed = await store.listRuns();
+    expect(listed.find(r => r.id === named)?.scopingDoc).toBe('Checkout v2');
+    expect(listed.find(r => r.id === plain)).not.toHaveProperty('scopingDoc');
+  });
+
   it('writes and reads run.json, and refuses a format it does not know', async () => {
     const id = await store.createRun();
     await store.writeRun(run(id));

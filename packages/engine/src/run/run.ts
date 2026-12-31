@@ -1,15 +1,16 @@
 /**
  * @entity run
- * @holds A run's record (run.json): formatVersion (4), id (`20261223-1412-a3f`), pipeline name, input values, repo bindings, parent + from + mode (reruns), extra context (entries with their targets), to, status (running, paused, succeeded, failed), for a paused run the node it paused before, timings, cost and token totals, warnings (the engine's own: e.g. changed earlier steps, dropped slices, inherited extra-context targets that match nothing), `stepWarnings` (the steps' own warnings, each its node's path and message, reused nodes' included), and the owner (pid and host of the process that executes it). A list view uses a summary of it (id, pipeline, status, mode, parent, duration, cost, the step-warning count); the summary and the details also carry the run's pending pause request, read from its file.
+ * @holds A run's record (run.json): formatVersion (4), id (`20261223-1412-a3f`), pipeline name, input values, repo bindings, parent + from + mode (reruns), extra context (entries with their targets), to, status (running, paused, succeeded, failed), for a paused run the node it paused before, timings, cost and token totals, warnings (the engine's own: e.g. changed earlier steps, dropped slices, inherited extra-context targets that match nothing), `stepWarnings` (the steps' own warnings, each its node's path and message, reused nodes' included), and the owner (pid and host of the process that executes it). A list view uses a summary of it (id, pipeline, the scoping doc's name, status, mode, parent, duration, cost, the step-warning count); the summary and the details also carry the run's pending pause request, read from its file.
  * @invariant formatVersion is written on every run; readers refuse a format they don't know.
  * @invariant A parent run is never changed by its reruns.
  * @invariant Status is written after every state change, so a crashed run is still readable.
  * @invariant No layout change for base overrides: run.json already records each repo binding's base and base SHA; formatVersion stays 4.
- * @dependsOn repo-binding, step-path, step-run, extra-context, pause-request
+ * @dependsOn repo-binding, step-path, step-run, extra-context, pause-request, run-id
  */
 import type { ExtraContextEntry } from './extra-context.js';
 import type { PauseRequest } from './pause-request.js';
 import type { RepoBinding } from './repo-binding.js';
+import { scopingDocName } from './run-id.js';
 import type { StepRun, TokenUsage } from './step-run.js';
 
 /** The version of the `runs/<id>/` layout this engine writes and reads. */
@@ -108,6 +109,8 @@ export type InputValue =
 export interface RunSummary {
   readonly id: string;
   readonly pipeline: string;
+  /** The scoping doc's name as the user wrote it, without its extension (`Checkout v2`); absent without one. */
+  readonly scopingDoc?: string;
   readonly status: RunStatus;
   readonly parent?: string;
   readonly mode?: RerunMode;
@@ -140,9 +143,11 @@ export interface RunDetails {
 /** Narrows a run to its list view. */
 export function summarize(run: Run, pauseRequest?: PauseRequest): RunSummary {
   const pending = run.status === 'running' ? pauseRequest : undefined;
+  const doc = scopingDocName(run.id, run.inputs);
   return {
     id: run.id,
     pipeline: run.pipeline,
+    ...doc !== undefined ? { scopingDoc: doc } : {},
     status: run.status,
     ...run.parent !== undefined ? { parent: run.parent } : {},
     ...run.mode !== undefined ? { mode: run.mode } : {},
