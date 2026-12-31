@@ -25,7 +25,7 @@ export function OutputScreen({ state, node, output }: { readonly state: ReviewSt
   useEffect(() => outputView.open(state.runId, node, output?.name), [node, output?.name]);
   useEffect(() => () => outputView.close(), []);
   const open = outputView.state.value;
-  const view = open !== null && open.runId === state.runId && open.path === node.path ? open : null;
+  const view = open !== null && open.runId === state.runId && open.path === node.path && open.output === (output?.name ?? null) ? open : null;
   const viewed = view?.viewed ?? output?.viewed ?? false;
   const problem = view?.error ?? null;
   const making = view?.tab === 'making';
