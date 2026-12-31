@@ -1549,6 +1549,7 @@ async function assertFreshBuild() {
 const NOTCH_FORGE = `name: notch-forge
 description: A stubbed slicer, then a stack of sleeps, for the notch's eruption and FORGED.
 inputs:
+  scope: { type: file, required: false }
   app: { type: git, base: main }
 steps:
   - id: scope
@@ -1588,6 +1589,7 @@ steps:
 const NOTCH_CRACK = `name: notch-crack
 description: A step that cracks, for the notch's CRACKED.
 inputs:
+  scope: { type: file, required: false }
   app: { type: git, base: main }
 steps:
   - id: heat
@@ -1606,6 +1608,7 @@ steps:
 const NOTCH_LONG = `name: notch-long
 description: Long sleeps, to fill the fire.
 inputs:
+  scope: { type: file, required: false }
   app: { type: git, base: main }
 steps:
   - id: smelt
@@ -1681,6 +1684,9 @@ function notchBackdrop(png, { backdrop, real }, size) {
   </body></html>`;
 }
 
+/** The scoping docs the notch's runs are named by; a run started without one shows its pipeline. */
+const NOTCH_DOCS = ['Checkout v2.md', 'Auth api.md', 'Billing export.md', 'Search ranking overhaul.md'];
+
 async function setUpNotchProject() {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'limnos-check-notch-')));
   await mkdir(join(root, 'pipelines'));
@@ -1688,6 +1694,10 @@ async function setUpNotchProject() {
   await writeFile(join(root, 'pipelines/notch-crack.yaml'), NOTCH_CRACK);
   await writeFile(join(root, 'pipelines/notch-long.yaml'), NOTCH_LONG);
   await makeRepo(join(root, 'app'), { 'README.md': '# app\n' });
+  await mkdir(join(root, 'scope'));
+  for (const doc of NOTCH_DOCS) {
+    await writeFile(join(root, 'scope', doc), `# ${doc.replace(/\.md$/, '')}\n`);
+  }
   return root;
 }
 
@@ -1714,7 +1724,11 @@ function notchApi(url, root) {
     return json;
   };
   return {
-    start: async pipeline => (await call('POST', 'api/runs', { pipeline: `pipelines/${pipeline}.yaml`, repos: { app: join(root, 'app') } })).runId,
+    start: async (pipeline, doc) => (await call('POST', 'api/runs', {
+      pipeline: `pipelines/${pipeline}.yaml`,
+      repos: { app: join(root, 'app') },
+      ...doc !== undefined ? { inputs: { scope: join(root, 'scope', doc) } } : {},
+    })).runId,
     cancel: runId => call('POST', `api/runs/${runId}/cancel`, { force: true }),
     run: runId => call('GET', `api/runs/${runId}`),
   };
@@ -1793,7 +1807,7 @@ async function checkNotch() {
 
     await shootState('dormant');
 
-    const forge = await api.start('notch-forge');
+    const forge = await api.start('notch-forge', 'Checkout v2.md');
     await until('the forge run in its second slice', async () => nodeStatus(await api.run(forge), 'build/02-session-store/implement') === 'running');
     await shootState('erupt-stack');
     await until('the forge run to end', async () => (await api.run(forge)).run.status !== 'running');
@@ -1803,15 +1817,16 @@ async function checkNotch() {
     await new Promise(done => setTimeout(done, 1000));
     await shootState('forged');
 
-    const crack = await api.start('notch-crack');
+    const crack = await api.start('notch-crack', 'Auth api.md');
     await until('the crack run to end', async () => (await api.run(crack)).run.status !== 'running');
     await new Promise(done => setTimeout(done, 1000));
     await shootState('cracked');
 
     // Past the banner (10 s), then three runs in the fire and one more.
     await new Promise(done => setTimeout(done, 9000));
-    for (let i = 0; i < 4; i++) {
-      long.push(await api.start('notch-long'));
+    // One of them without a scoping doc, so its pipeline names it.
+    for (const doc of ['Billing export.md', undefined, 'Search ranking overhaul.md', 'Checkout v2.md']) {
+      long.push(await api.start('notch-long', doc));
     }
     await until('the long runs on their long step', async () => (await Promise.all(long.map(api.run))).every(view => nodeStatus(view, 'pour') === 'running'));
     await new Promise(done => setTimeout(done, 1500));
