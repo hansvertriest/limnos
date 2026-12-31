@@ -27,7 +27,9 @@ export function OutputScreen({ state, node, output }: { readonly state: ReviewSt
   useEffect(() => () => outputView.close(), []);
   const open = outputView.state.value;
   const view = open !== null && open.runId === state.runId && open.path === node.path && open.output === (output?.name ?? null) ? open : null;
-  const viewed = view?.viewed ?? output?.viewed ?? false;
+  // Only an output that is shown can be viewed, whatever was marked before it went missing or grew too large.
+  const ready = view?.status === 'ready';
+  const viewed = ready && view.viewed;
   const problem = view?.error ?? null;
   const making = view?.tab === 'making';
   const write = (next: Writing): void => {
@@ -53,7 +55,7 @@ export function OutputScreen({ state, node, output }: { readonly state: ReviewSt
           state={state}
           shown={{ kind: 'step', path: node.path, ...output === undefined ? {} : { output: output.name } }}
           what="output"
-          main={<button type="button" class={`p-b grow${viewed ? ' p-ok' : ' go'}`} aria-pressed={viewed} disabled={view?.status !== 'ready'} onClick={() => void outputView.setViewed(!viewed)}>{viewed ? '✓ Viewed' : 'Mark viewed'}</button>}
+          main={<button type="button" class={`p-b grow${viewed ? ' p-ok' : ' go'}`} aria-pressed={viewed} disabled={!ready} onClick={() => void outputView.setViewed(!viewed)}>{viewed ? '✓ Viewed' : 'Mark viewed'}</button>}
           onBuddy={() => setAsking(true)}
         />
       )}
