@@ -244,7 +244,7 @@ export class ReviewViewer {
           send(response, 404, 'text/plain; charset=utf-8', 'Not found');
           return;
         }
-        json(request, response, this.comments.read(runId, key));
+        json(request, response, this.comments.read(runId, key, index.baseSha));
         return;
       default:
         send(response, 404, 'text/plain; charset=utf-8', 'Not found');
@@ -271,7 +271,7 @@ export class ReviewViewer {
       return;
     }
     try {
-      this.comments.save(runId, key, body, { title: index.title, headCommit: index.headSha }, url.searchParams.get('client') ?? undefined);
+      this.comments.save(runId, key, body, { title: index.title, headCommit: index.headSha, baseCommit: index.baseSha }, url.searchParams.get('client') ?? undefined);
     } catch (error) {
       send(response, 400, 'text/plain; charset=utf-8', error instanceof Error ? error.message : String(error));
       return;

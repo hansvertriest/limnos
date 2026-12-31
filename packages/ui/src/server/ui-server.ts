@@ -125,10 +125,10 @@ export async function startUiServer(options: UiServerOptions): Promise<UiServer>
       review: (runId, pr, base) => reviews.review(runId, pr, base),
       pr: async (runId, id, base) => {
         const pr = await reviews.pr(runId, id, base);
-        return pr === undefined ? undefined : { id: pr.id, key: pr.key, repo: pr.binding.name, repoDir: pr.binding.path, title: await reviews.title(pr) };
+        return pr === undefined ? undefined : { id: pr.id, key: pr.key, repo: pr.binding.name, repoDir: pr.binding.path, baseSha: pr.baseSha, title: await reviews.title(pr) };
       },
       prs: async runId => (await reviews.prs(runId))?.map(pr => pr.id),
-      comments: (runId, key) => ({ text: comments.promptText(runId, key), count: comments.comments(runId, key).comments.length }),
+      comments: (runId, key, baseSha) => ({ text: comments.promptText(runId, key, baseSha), count: comments.comments(runId, key).comments.length }),
       pipelines: runPipelines,
       pipelineFixes: new SuggestedPipelines(engine, options.config.projectRoot),
     },

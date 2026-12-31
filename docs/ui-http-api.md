@@ -147,7 +147,11 @@ its worktree is not part of it.
 
 A rerun's PRs can also be compared against its **parent run's result**. The review base is a view
 parameter, `?base=run|parent`. It is never part of a PR's id, its stable key, its review folder, its
-comments or its buddy log, so one set of comments, viewed marks and fixes serves both bases.
+comments or its buddy log, so one set of comments and fixes serves both bases. A comment on a
+removed line (`side: LEFT`) has a line number of the base's side, so it is stamped with the base
+commit it was made against (`baseCommit`, in the stored review); under another base `review.json`
+answers it with `outsideDiff: true`, the buddy reads it as made against another base, and a page
+saving it back changes only its text. Head-side comments are the same under both bases.
 
 - `run`: the run's own base, as above (a slice PR against slice n−1's head). The label is
   `vs <base ref>`, e.g. "vs main".

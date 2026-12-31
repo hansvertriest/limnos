@@ -84,6 +84,8 @@ export interface ViewerIndex {
   /** The index as JSON: the merged index once the checks are ready, else a diff-only one. */
   readonly json: string;
   readonly title: string;
+  /** The commit the PR is compared with under the base asked (what a comment on a removed line was made against). */
+  readonly baseSha: string;
   readonly headSha: string;
   /** When this index was built (ISO), which dyffle's pages show as "updated …". */
   readonly generatedAt: string;
@@ -210,6 +212,7 @@ export class ReviewService {
     return {
       json: built.json,
       title: await this.title(pr),
+      baseSha: pr.baseSha,
       headSha: pr.headSha,
       generatedAt: built.generatedAt,
       checks,

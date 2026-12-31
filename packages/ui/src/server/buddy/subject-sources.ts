@@ -31,6 +31,8 @@ export interface BuddyPr extends BuddyPrName {
   /** What its log is stored under: stable for the whole run, while its id may change once. */
   readonly key: string;
   readonly repoDir: string;
+  /** The commit it is compared with under the base it was read for (what a removed-line comment is told apart by). */
+  readonly baseSha?: string;
 }
 
 /** A subject's comments as the buddy reads them: as text for the prompt ('' for none) and how many line comments. */
@@ -49,8 +51,8 @@ export interface BuddyPrSource {
   pr(runId: string, id: string, base?: ReviewBase): Promise<BuddyPr | undefined>;
   /** The PR ids of a run, in its order; undefined for an unknown run. */
   prs(runId: string): Promise<readonly string[] | undefined>;
-  /** The user's dyffle comments on a PR (by its key). */
-  comments(runId: string, key: string): BuddyComments;
+  /** The user's dyffle comments on a PR (by its key), a removed-line comment made against another base than `baseSha` marked so. */
+  comments(runId: string, key: string, baseSha?: string): BuddyComments;
   /** The run's pipeline as it ran (RunPipelines); without it the buddy knows only the subject. */
   readonly pipelines?: BuddyPipelines;
   /** Checks and applies pipeline fixes (SuggestedPipelines); without it (or the pipeline) a pipeline fix is refused. */
@@ -149,7 +151,7 @@ export class PrSubjectSource implements SubjectSource {
   }
 
   public comments(): Promise<BuddyComments> {
-    return Promise.resolve(this.source.comments(this.runId, this.pr.key));
+    return Promise.resolve(this.source.comments(this.runId, this.pr.key, this.pr.baseSha));
   }
 
   public checkContext(context: BuddyContext | undefined): BuddyContext | undefined {
