@@ -381,7 +381,7 @@ export class ReviewService {
       data = (async (): Promise<GitData> => {
         const { git, baseSha, heldSha, headSha, runBase } = pr;
         const history = await git.commits(runBase.sha, headSha);
-        const diff = parseUnifiedDiff(await git.diff(baseSha, headSha));
+        const diff = parseDiff(await git.diff(baseSha, headSha));
         if (baseSha === runBase.sha) {
           return { commits: history, diff, history, baseIsAncestor: true };
         }
@@ -532,4 +532,19 @@ function remember<T>(map: Map<string, T>, key: string, value: T, limit: number):
     }
     map.delete(old);
   }
+}
+
+/**
+ * The PR's diff as dyffle parses it, with an old path only on a renamed file: dyffle's
+ * `parseUnifiedDiff` reads it from the `---` line of every file not added, while its indexer and
+ * its diff view take an old path to mean a rename ("Renamed from <path>").
+ */
+function parseDiff(text: string): DiffFile[] {
+  return parseUnifiedDiff(text).map(file => {
+    if (file.status === 'renamed' || file.oldPath === undefined) {
+      return file;
+    }
+    const { oldPath: _oldPath, ...rest } = file;
+    return rest;
+  });
 }

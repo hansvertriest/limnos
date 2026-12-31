@@ -396,6 +396,11 @@ describe('a patch rerun under the parent base', () => {
 
     const patched = await reviews.review(run.id, 'a', 'parent');
     expect(patched?.files.map(file => [file.path, file.steps])).toEqual([['lib.py', ['build']]]);
+    // A modified file is no rename: no old path, here or in the diff-only index dyffle's diff view shows while indexing.
+    expect(patched?.files[0]).toMatchObject({ status: 'modified' });
+    expect(patched?.files[0]?.oldPath).toBeUndefined();
+    const interim = JSON.parse((await reviews.viewerIndex(run.id, 'a', 'parent'))?.json ?? '{}') as { pr?: { unindexedFiles: Array<{ oldPath?: string }> } };
+    expect(interim.pr?.unindexedFiles.map(file => file.oldPath)).toEqual([undefined]);
     expect(patched?.files[0]?.hunks[0]?.lines.filter(line => line.t !== ' ')).toEqual([{ t: '-', text: 'x = 1', o: 1 }, { t: '+', text: 'x = 2', n: 1 }]);
     // Only the commit the parent doesn't hold: the patched build; the replayed polish is held.
     expect(patched?.commits.map(commit => commit.step)).toEqual(['build']);
