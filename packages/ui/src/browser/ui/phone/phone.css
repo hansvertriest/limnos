@@ -97,6 +97,7 @@
 #lm.phone .p-mt .mono{font-size:12.5px}
 #lm.phone .p-mt .wm{margin-left:0;font-size:12px}
 #lm.phone .p-bars{display:flex;gap:2px;margin:9px 0 7px;min-height:5px}
+#lm.phone .p-bars.many{gap:0}
 #lm.phone .p-bars i{flex:1;height:5px;border-radius:1px;background:var(--ln2)}
 #lm.phone .p-bars .S{background:var(--ok)}
 #lm.phone .p-bars .U{background:var(--tm);opacity:.6}

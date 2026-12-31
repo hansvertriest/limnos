@@ -128,9 +128,13 @@ function Meta({ run, children }: { readonly run: RunSummary; readonly children?:
   );
 }
 
+/** With more bars than this, the gaps between them would leave no width for the bars on a phone. */
+const GAPPED_BARS = 60;
+
 /** One bar per node that works, in its status's metal. */
 export function StatusBars({ nodes }: { readonly nodes: RunView['nodes'] }) {
-  return <div class="p-bars" aria-hidden="true">{nodes.filter(node => node.kind !== 'stack').map(node => <i key={node.path} class={displayNode(node).tone} />)}</div>;
+  const steps = nodes.filter(node => node.kind !== 'stack');
+  return <div class={`p-bars${steps.length > GAPPED_BARS ? ' many' : ''}`} aria-hidden="true">{steps.map(node => <i key={node.path} class={displayNode(node).tone} />)}</div>;
 }
 
 function Figures({ run, view }: { readonly run: RunSummary; readonly view: RunView | undefined }) {
