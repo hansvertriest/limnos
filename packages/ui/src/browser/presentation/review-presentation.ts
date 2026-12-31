@@ -1,13 +1,13 @@
 /**
  * @mechanic review-presentation
- * @responsibility Decide how a run's review is shown: the picker's groups, names and states for PRs and step outputs, the checks wording, the summary strip and the outputs progress.
- * @hides How a PR is named in the picker (`PR 2 of 3 · title`), how a step output is named (`build › 02 auth-api › implement › summary`) with its type, viewed tick (or its size when it is too large to show) and fix count, the Steps group above the PRs (and the `Steps` optgroup of the phone's select), which checks state a PR shows and its words, summing the strip over the PRs with changes, and the outputs progress (`outputs 3/9 viewed`), kept apart from the reviewed badge.
- * @interface Pure functions over ui-api-contract review shapes: prName, prState, checksView, reviewSummary, summaryParts, reviewButtonLabel, prCounts, noChangesReason, plural, stepOutputName, stepGroups, outputsProgress.
+ * @responsibility Decide how a run's review is shown: the picker's groups, names and states for PRs and step outputs, the checks wording, the summary strip, the outputs progress, the review base toggle and a PR's base fallback note.
+ * @hides How a PR is named in the picker (`PR 2 of 3 · title`), how a step output is named (`build › 02 auth-api › implement › summary`) with its type, viewed tick (or its size when it is too large to show) and fix count, the Steps group above the PRs (and the `Steps` optgroup of the phone's select), which checks state a PR shows and its words, summing the strip over the PRs with changes, and the outputs progress (`outputs 3/9 viewed`), kept apart from the reviewed badge; whether the run-wide base toggle shows and how its options read (the parent as "vs patch branch" or "vs parent run" by the parent's mode, the run base as "vs <base ref>", or "vs run base" when the repos start from different refs), and the note of a PR whose parent base fell back.
+ * @interface Pure functions over ui-api-contract review shapes: prName, prState, checksView, reviewSummary, summaryParts, reviewButtonLabel, prCounts, noChangesReason, plural, stepOutputName, stepGroups, outputsProgress, baseToggle, baseFallbackNote.
  * @dependsOn ui-api-contract, output-presentation
  * @rejected Deciding this inside the review components: the summary strip and the review screen word the same counts, and only pure functions are tested without a browser.
  */
 import { formatSize } from './output-presentation';
-import type { PrSummary, ReviewChecks, RunReview, StepOutputEntry, StepOutputType, StepReviewList, StepReviewNode } from '../../contract/ui-api-contract';
+import type { PrSummary, ReviewBase, ReviewChecks, RunReview, StepOutputEntry, StepOutputType, StepReviewList, StepReviewNode } from '../../contract/ui-api-contract';
 
 /** `1 fix`, `2 fixes`, `0 files`: a count with its noun in the right number (`many` defaults to `one` + s). */
 export function plural(count: number, one: string, many = `${one}s`): string {
@@ -255,4 +255,50 @@ export function stepGroups(list: StepReviewList): readonly StepRow[] {
 /** The Steps group's header count, `outputs 3/9 viewed`: never part of the reviewed badge. */
 export function outputsProgress(list: StepReviewList): string {
   return `outputs ${list.progress.viewed}/${list.progress.present} viewed`;
+}
+
+// ---- the review base --------------------------------------------------------------------------
+
+/** One option of the base toggle. */
+export interface BaseOption {
+  readonly base: ReviewBase;
+  readonly label: string;
+  /** The base the PRs are shown against. */
+  readonly on: boolean;
+}
+
+/**
+ * The run-wide base toggle, or null when the run offers no parent base. The parent's option first
+ * ("vs patch branch" for a patch parent, "vs parent run" for a reforge one), then the run base: "vs
+ * <base ref>" from `runBases` (each repo's base as the run started from it), "vs run base" when the
+ * repos differ or aren't known yet.
+ */
+export function baseToggle(review: Pick<RunReview, 'base'>, runBases: readonly string[]): readonly BaseOption[] | null {
+  const offer = review.base;
+  if (!offer.offered || offer.parent === undefined) {
+    return null;
+  }
+  const refs = [...new Set(runBases)];
+  const runLabel = refs.length === 1 ? `vs ${refs[0] ?? ''}` : 'vs run base';
+  return [
+    { base: 'parent', label: offer.parent.mode === 'patch' ? 'vs patch branch' : 'vs parent run', on: offer.shown === 'parent' },
+    { base: 'run', label: runLabel, on: offer.shown === 'run' },
+  ];
+}
+
+/**
+ * Why a PR isn't shown against the parent run although the review asked for it: `new in this run:
+ * vs main` (the slice or repo is new), `parent's commit is gone: vs main`. Undefined without a fallback.
+ */
+export function baseFallbackNote(pr: Pick<PrSummary, 'resolvedBase'>): string | undefined {
+  const resolved = pr.resolvedBase;
+  switch (resolved.fallback) {
+    case undefined:
+      return undefined;
+    case 'new-slice':
+    case 'new-repo':
+      return `new in this run: ${resolved.label}`;
+    case 'parent-gone':
+      return `parent's commit is gone: ${resolved.label}`;
+  }
 }

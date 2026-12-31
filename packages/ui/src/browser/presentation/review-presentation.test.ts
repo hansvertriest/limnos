@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { checksView, noChangesReason, outputsProgress, plural, prCounts, prName, prState, reviewButtonLabel, reviewSummary, stepGroups, stepOutputName, summaryParts } from './review-presentation';
+import { baseFallbackNote, baseToggle, checksView, noChangesReason, outputsProgress, plural, prCounts, prName, prState, reviewButtonLabel, reviewSummary, stepGroups, stepOutputName, summaryParts } from './review-presentation';
 import { runReview, stepList, stepNode, stepOutput, summary } from '../state/review-fixtures.test-support';
 
 describe('review-presentation', () => {
@@ -95,5 +95,38 @@ describe('review-presentation', () => {
 
   it('counts the outputs viewed of those present, apart from the reviewed badge', () => {
     expect(outputsProgress(stepList())).toBe('outputs 1/4 viewed');
+  });
+
+  describe('the review base', () => {
+    const offered = (mode: 'patch' | 'reforge', shown: 'run' | 'parent' = 'parent') =>
+      runReview([], { base: { offered: true, default: mode === 'patch' ? 'parent' : 'run', shown, parent: { id: 'p', mode } } });
+
+    it('shows no toggle when the run offers no parent base', () => {
+      expect(baseToggle(runReview(), ['main'])).toBeNull();
+    });
+
+    it('labels a patch parent "vs patch branch" and the run base by its ref, marking the base shown', () => {
+      expect(baseToggle(offered('patch'), ['main', 'main'])).toEqual([
+        { base: 'parent', label: 'vs patch branch', on: true },
+        { base: 'run', label: 'vs main', on: false },
+      ]);
+    });
+
+    it('labels a reforge parent "vs parent run"', () => {
+      expect(baseToggle(offered('reforge', 'run'), ['develop'])?.map(o => [o.label, o.on])).toEqual([['vs parent run', false], ['vs develop', true]]);
+    });
+
+    it('says "vs run base" when the repos start from different refs, or none are known yet', () => {
+      expect(baseToggle(offered('patch'), ['main', 'develop'])?.[1]?.label).toBe('vs run base');
+      expect(baseToggle(offered('patch'), [])?.[1]?.label).toBe('vs run base');
+    });
+
+    it('notes why a PR fell back to the run base', () => {
+      const fell = (fallback: 'new-slice' | 'new-repo' | 'parent-gone') => summary({ resolvedBase: { asked: 'parent', used: 'run', sha: 'b', label: 'vs main', fallback } });
+      expect(baseFallbackNote(summary())).toBeUndefined();
+      expect(baseFallbackNote(fell('new-slice'))).toBe('new in this run: vs main');
+      expect(baseFallbackNote(fell('new-repo'))).toBe('new in this run: vs main');
+      expect(baseFallbackNote(fell('parent-gone'))).toBe("parent's commit is gone: vs main");
+    });
   });
 });
