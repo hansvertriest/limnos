@@ -26,6 +26,7 @@
 #lm.phone main.p-fill{display:flex;flex-direction:column;flex:1;min-height:0;overflow:hidden}
 #lm.phone .p-fill>*{flex:1;min-height:0}
 #lm.phone .dim{opacity:.5;pointer-events:none}
+#lm.phone .dim .off-dim{opacity:1;filter:none}
 #lm.phone .p-bar.dim{opacity:1}
 #lm.phone .p-bar.dim>*{opacity:.45}
 #lm.phone .p-bar{flex:none;display:flex;gap:8px;align-items:center;padding:8px max(12px + var(--gut-r),(100% - 640px)/2) calc(8px + var(--gut-b)) max(12px + var(--gut-l),(100% - 640px)/2);border-top:1px solid var(--ln);background:var(--pn)}
@@ -127,10 +128,51 @@
 #lm.phone .p-forge .tally{font-size:12.5px;color:var(--dm)}
 #lm.phone .p-forge pre.chan{margin:6px auto 0}
 
+/* Forms: New run, Validate and Reforge / Patch, their fields stacked. */
+#lm.phone .p-form{padding:0 16px;overflow-wrap:anywhere}
+#lm.phone .p-form .fld{display:block;padding:0;margin-top:18px;border:0}
+#lm.phone .p-form .fld>.l{display:block;padding:0;margin-bottom:6px;font-weight:600;font-size:14px}
+#lm.phone .p-form .fld>.l small{display:inline;margin:0 0 0 6px;font-weight:400;font-size:12.5px;color:var(--dm)}
+#lm.phone .p-form .fsec{margin:24px 0 8px;font-size:11px;font-weight:600}
+#lm.phone .p-form .fnt,#lm.phone .p-form .reach{font-size:12.5px!important}
+#lm.phone .p-form .ferr{font-size:13px}
+#lm.phone .p-note{margin:6px 0 0;font-size:13px;color:var(--dm)}
+#lm.phone .p-form input[type=text],#lm.phone .p-form select,#lm.phone .p-form textarea{border-radius:10px;padding:10px 12px;background:var(--pn)}
+#lm.phone .p-form select{text-overflow:ellipsis}
+#lm.phone .p-inline{display:flex;gap:8px}
+#lm.phone .p-inline input{flex:1;min-width:0}
+#lm.phone .p-b.wide{width:100%;margin-top:18px}
+#lm.phone .p-broken{display:flex;gap:10px;align-items:center;min-height:44px;margin-top:8px;font-size:13px;color:var(--fl);text-decoration:none}
+#lm.phone .p-result{margin-top:20px;border-top:1px solid var(--ln);padding-top:8px}
+#lm.phone .p-form .strip{overflow-wrap:anywhere;font-size:13px;padding:10px 12px;border-radius:10px}
+#lm.phone .p-form .strip>*{min-width:0}
+#lm.phone .p-form .strip>:first-child:not(:last-child){flex:none;max-width:100%}
+#lm.phone .p-form .fsec+.fld{margin-top:0}
+#lm.phone .p-form .strip.pause{flex-wrap:wrap}
+#lm.phone .p-form .verr{font-size:14px}
+#lm.phone .p-form .verr>*{min-width:0}
+#lm.phone .p-form .verr .p,#lm.phone .p-form .verr .m{font-size:13px}
+#lm.phone .p-form .verr .c{font-size:12px}
+#lm.phone .p-form .kv{grid-template-columns:minmax(0,1fr)!important;gap:2px;font-size:13px}
+#lm.phone .p-form .kv>:nth-child(even){margin-bottom:10px;min-width:0;overflow-wrap:anywhere}
+#lm.phone .p-form .act a.pri{display:flex;align-items:center;justify-content:center;min-height:44px;width:100%;border-radius:10px;font-size:14px}
+#lm.phone .p-form .modes{gap:8px}
+#lm.phone .p-form .mode{padding:12px 14px;border-radius:12px;border-color:var(--ln2)}
+#lm.phone .p-form .mode.on{border-color:var(--em);box-shadow:inset 0 0 0 1px var(--em);background:none}
+#lm.phone .p-form .mode b{font-size:15px}
+#lm.phone .p-form .mode small{font-size:13px}
+#lm.phone .p-form .segb{display:grid;grid-template-columns:1fr 1fr;border-radius:10px}
+#lm.phone .p-form .segb button{min-height:44px;border-radius:8px;text-align:center;font-size:13px}
+#lm.phone .p-form .fch{padding:0 0 0 10px;font-size:13px;border-radius:8px;max-width:100%}
+#lm.phone .p-form .fch button{width:44px;min-height:44px;text-align:center;font-size:18px}
+#lm.phone .p-form .sec.sm{min-height:44px;padding:0 14px;border-radius:10px;font-size:14px;margin-top:8px}
+#lm.phone .p-form .pvb{min-width:0;border-radius:12px;padding:12px 14px}
+#lm.phone .p-form .pvb .it{flex-wrap:wrap;gap:2px 8px;padding:4px 0;font-size:12.5px}
+#lm.phone .p-form .pvb .it>*{min-width:0}
+#lm.phone .p-form .pvb .it .pz{font-size:12px}
+
 /* The desktop's screens inside this shell, until each has a phone screen of its own. */
-#lm.phone .rr2,#lm.phone .rrl,#lm.phone .rrr,#lm.phone .val,#lm.phone .vl,#lm.phone .vr{display:block;overflow:visible;min-height:0;flex:none}
 #lm.phone .tl{padding:10px 12px 14px}
-#lm.phone .ph{padding:14px 14px 10px;flex-wrap:wrap}
 #lm.phone th,#lm.phone td{padding:8px 6px}
 #lm.phone .rh{padding:12px 14px 10px}
 #lm.phone .rt{flex-wrap:wrap;gap:8px 10px}
@@ -148,14 +190,9 @@
 #lm.phone .kv{grid-template-columns:96px 1fr}
 #lm.phone .kv>span{min-width:0;overflow-wrap:anywhere}
 #lm.phone .scol{width:100%}
-#lm.phone .form{padding:0 14px 24px}
 #lm.phone .fld{grid-template-columns:1fr;gap:6px}
 #lm.phone .fld>.l{padding-top:0}
-#lm.phone .rrl{border-right:0;border-bottom:1px solid var(--ln)}
-#lm.phone .rrr,#lm.phone .vr{padding:0 14px 24px}
-#lm.phone .vl{border-right:0;border-bottom:1px solid var(--ln)}
 #lm.phone .pv,#lm.phone .modes{grid-template-columns:1fr}
-#lm.phone .act{flex-wrap:wrap}
 #lm.phone .ban{margin:12px 14px 0}
 #lm.phone .rvx{display:block}
 #lm.phone .rvk{width:auto;border-right:0;border-bottom:1px solid var(--ln);padding:8px 0}

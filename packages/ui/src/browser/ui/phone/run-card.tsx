@@ -33,6 +33,12 @@ export function RunNameText({ id }: { readonly id: string }) {
   return <span class="p-nm">{name}{tag !== undefined && name !== full && <> <i>{tag}</i></>}</span>;
 }
 
+/** A run as the second line of an opened screen: its name and quiet tag. */
+export function RunLabel({ id }: { readonly id: string }) {
+  const { name, tag, full } = runName(id);
+  return <>{name}{tag !== undefined && name !== full && ` ${tag}`}</>;
+}
+
 function LiveCard({ run }: { readonly run: RunSummary }) {
   const view = runsList.live.value[run.id];
   const display = view === undefined

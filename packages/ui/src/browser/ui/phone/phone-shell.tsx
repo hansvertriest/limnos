@@ -1,13 +1,13 @@
 import type { Route } from '../../router/ui-router';
-import { runName } from '../../presentation/node-presentation';
-import { NewRunScreen } from '../new-run-screen';
-import { RerunScreen } from '../rerun-screen';
 import { ReviewScreen } from '../review-screen';
 import { RunScreen } from '../run-screen';
-import { ValidateScreen } from '../validate-screen';
 import { PhoneForge } from './forge';
+import { PhoneNewRun } from './new-run';
 import { PhoneScreen } from './phone-screen';
+import { PhoneRerun } from './rerun';
+import { RunLabel } from './run-card';
 import { PhoneRuns } from './runs';
+import { PhoneValidate } from './validate';
 
 /** The phone's app: the screen the route names, each filling a {@link PhoneScreen}. */
 export function PhoneShell({ route }: { readonly route: Route }) {
@@ -23,20 +23,14 @@ export function PhoneShell({ route }: { readonly route: Route }) {
         </PhoneScreen>
       );
     case 'rerun':
-      return <PhoneScreen title="Reforge or patch" subtitle={<RunLabel id={route.runId} />}><RerunScreen key={route.runId} runId={route.runId} from={route.from} mode={route.mode} fixes={route.fixes} /></PhoneScreen>;
+      return <PhoneRerun key={route.runId} runId={route.runId} from={route.from} mode={route.mode} fixes={route.fixes} />;
     case 'new':
-      return <PhoneScreen title="New run"><NewRunScreen pipeline={route.pipeline} /></PhoneScreen>;
+      return <PhoneNewRun pipeline={route.pipeline} />;
     case 'validate':
-      return <PhoneScreen title="Validate"><ValidateScreen path={route.path} /></PhoneScreen>;
+      return <PhoneValidate path={route.path} />;
     case 'runs':
       return <PhoneRuns pipeline={route.pipeline} />;
     case 'home':
       return <PhoneForge />;
   }
-}
-
-/** A run as the second line of an opened screen: its name and quiet tag. */
-export function RunLabel({ id }: { readonly id: string }) {
-  const { name, tag, full } = runName(id);
-  return <>{name}{tag !== undefined && name !== full && ` ${tag}`}</>;
 }

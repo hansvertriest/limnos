@@ -81,6 +81,31 @@ an **Enter the forge →** button to the live run view. Below it, **Forged** (su
   While loading it smoulders over skeletons ("Stoking the fire…"). Offline it goes grey and still,
   under the offline banner, with the last known runs dimmed. With reduced motion it is a still frame.
 
+### On a phone
+
+A narrow screen (up to 640 px), or a phone on its side, gets the app in its own frame. The switch is
+one signal, `phone` in `services.ts` (`ui/phone/phone-media.ts`), mirrored as the class `#lm.phone`;
+no other code or stylesheet asks for the width. `App` renders `PhoneShell` or the desktop's shell.
+
+- **Frame** (`PhoneScreen`): a top bar, one scroller and a bottom bar in a column as tall as the
+  screen, clear of the notch and the home bar. Content is at most 640 px wide.
+- **Navigation.** The root screens have tabs at the bottom: Forge, Runs, New run and More (a sheet
+  with the theme, Validate and the server's address). An opened run has **‹** to its parent
+  (`parentOf` in `ui-router`), not to the last page. Each level is a page of its own (`levelKey`): a
+  new one opens at the top, going back finds the page where it was left.
+- **Offline** is a strip under the top bar with **Retry**, on every screen. What was loaded stays,
+  dimmed, with its actions off.
+- **Forge** and **Runs** show each run as a `RunCard`: name and tag, pipeline, steps done, the step
+  running now, time, cost and a pending pause. A failed run's row names the step that failed and its
+  error: the summary has neither, so the row reads the run once when it scrolls into view
+  (`needDetail` on `RunsListStore`) and says "failed" until then. The Forge adds **Waiting for you**,
+  the paused runs. Runs filters by status (chips) and by pipeline (a sheet; in the URL).
+- **New run**, **Validate** and **Reforge / Patch** are the desktop's forms stacked, with lists as
+  selects, without the command line, and their button in the bottom bar.
+
+`npm run check` holds every phone screen to 320, 360, 390 and 430 px and to a phone on its side
+without sideways scroll, and the screens in its `TAP_SCREENS` to 44 px tap targets.
+
 ### New run
 
 Pipeline cards come from `GET /api/pipelines`; invalid ones link to Validate. Each declared input
@@ -248,7 +273,7 @@ has no write or shell tools.
 - **States.** Connecting (before the first snapshot), thinking (three dots), error (the reason, send
   again to retry), offline (the server can't be reached; the stream reconnects), and a failed call
   (send, decide, edit) shown as a dismissable line.
-- **Phone.** Under 640 px the overlay, once opened, is a bottom sheet over 75 % of the height; the
+- **Phone.** On a phone the overlay, once opened, is a bottom sheet over 75 % of the height; the
   Buddy button sits at the bottom.
 - **Voice.** The header's word follows the voice phase while a voice session is on (its
   `data-voice` attribute carries the phase); see [Voice](#voice). A message that came in by voice
@@ -361,6 +386,7 @@ The UI shows what the engine stored, never wording of its own:
 | `voice/` | `voice-listener` (mic → utterances, held or by voice activity, with `speech-gate` and `wav`), `speech-playback` (the TTS queue), `reply-narration` (what is still to be said, and "log it" / "no change"), `rundown-feed` (the spoken rundowns, per reply), `talk-control` (Space and the hold button as one press and release) |
 | `pwa/` | `ShellWorker`: registers the offline shell's service worker (`static/sw.js`) in a secure context |
 | `ui/` | the screens and their parts (Preact components) |
+| `ui/phone/` | the phone's shell, its parts (`PhoneScreen`, `Sheet`, `RunCard`) and its screens, with their styles in `phone.css` |
 
 ## Rules the browser code keeps
 

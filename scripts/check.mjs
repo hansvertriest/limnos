@@ -14,8 +14,8 @@
 //    project with no runs, for home's empty state.
 // 4. Opens every screen with Playwright at desktop (1440×900) and phone (390×844), in dark and
 //    light, and saves screenshots to check-output/. A phone's screens are also held to its other sizes
-//    (320, 360 and 430 px, and on its side) and, once built for it, to 44 px tap targets. Prints the console errors, page errors and
-//    failed requests per screen, and exits 1 if there were any.
+//    (320, 360 and 430 px, and on its side) and, once built for it, to 44 px tap targets. Prints the
+//    console errors, page errors and failed requests per screen, and exits 1 if there were any.
 //    Then checks that home installs as an app: the manifest and its icons load, and the service
 //    worker registers, controls the page and leaves `/api` to the network (`--only install-pwa`).
 //
@@ -452,9 +452,11 @@ async function chooseBase(page) {
     throw new Error(`the base field suggests ${JSON.stringify(options)}, not main and feature-x`);
   }
   await baseField.locator('input').fill('feature-x');
-  const cli = await page.locator('.cli').textContent();
-  if (!cli.includes('--base app=feature-x')) {
-    throw new Error(`the cli line has no --base: ${cli}`);
+  await baseField.locator('.fnt', { hasText: 'overrides the pipeline' }).waitFor({ timeout: 5000 });
+  // The phone's form has no command line.
+  const cli = page.locator('.cli');
+  if (await cli.count() > 0 && !(await cli.textContent()).includes('--base app=feature-x')) {
+    throw new Error(`the cli line has no --base: ${await cli.textContent()}`);
   }
   await baseField.locator('input').focus();
 }
@@ -470,6 +472,40 @@ async function whyCracked(page) {
     throw new Error(`the cracked run's row says "${await row.locator('.p-why').textContent()}", not its step and error`);
   });
   await page.locator('.p-ct').evaluate(scroller => scroller.scrollTo(0, 0));
+}
+
+/**
+ * The phone's frame: a run opens at the top and ‹ leads back to where Runs was scrolled; More is a
+ * modal sheet that Escape closes, giving the focus back. Left open for the screenshot and the tap check.
+ */
+async function phoneShell(page, runId) {
+  const scrollTop = () => page.locator('.p-ct').evaluate(scroller => scroller.scrollTop);
+  const row = page.locator(`.p-row.forged a[href="#/run/${runId}"]`);
+  await row.scrollIntoViewIfNeeded();
+  const left = await scrollTop();
+  if (left === 0) {
+    throw new Error('Runs did not scroll');
+  }
+  await row.click();
+  await page.waitForSelector('.p-top a[aria-label="Back"]', { timeout: 5000 });
+  if (await scrollTop() !== 0) {
+    throw new Error(`the run opened at ${await scrollTop()}px, not at the top`);
+  }
+  await page.locator('.p-top a[aria-label="Back"]').click();
+  await page.waitForSelector('.p-chips', { timeout: 5000 });
+  if (Math.abs(await scrollTop() - left) > 1) {
+    throw new Error(`‹ opened Runs at ${await scrollTop()}px, not at ${left}px where it was left`);
+  }
+  const more = page.locator('.p-nav button');
+  await more.click();
+  await page.locator('dialog.p-sheet[open]', { hasText: 'Theme' }).waitFor({ timeout: 5000 });
+  await page.keyboard.press('Escape');
+  await page.waitForSelector('dialog.p-sheet', { state: 'detached', timeout: 5000 });
+  if (!await more.evaluate(button => button === button.ownerDocument.activeElement)) {
+    throw new Error('closing the sheet did not give the focus back to More');
+  }
+  await more.click();
+  await page.waitForSelector('dialog.p-sheet[open]', { timeout: 5000 });
 }
 
 async function featureBaseInHeader(page) {
@@ -708,6 +744,7 @@ function screens(runs) {
         await page.waitForSelector('.pz', { timeout: 10000 });
       },
     },
+    { name: 'phone-shell', hash: '#/runs', phoneOnly: true, ready: '.p-card', act: page => phoneShell(page, runs.parent) },
     ...reviewScreens(runs.parent),
     ...stepScreens(runs.parent, runs.paused, runs.large),
     ...pipelineScreens(runs.rerun),
@@ -1496,7 +1533,9 @@ const THEMES = [{ name: 'dark', stored: 'basalt' }, { name: 'light', stored: 'as
 const PHONE_SIZES = [{ width: 320, height: 700 }, { width: 360, height: 740 }, { width: 430, height: 932 }, { width: 844, height: 390 }];
 
 /** The screens built for the phone, whose buttons, links and fields are held to 44 px. Add a screen when it gets its phone version. */
-const TAP_SCREENS = new Set(['home', 'home-empty', 'runs']);
+const TAP_SCREENS = new Set([
+  'home', 'home-empty', 'runs', 'phone-shell', 'new-run', 'new-run-pause-after', 'new-run-base', 'validate', 'rerun-patch', 'rerun-pause-after',
+]);
 
 /**
  * What sticks out sideways. The page itself is held to the viewport's configured width, because a
@@ -1561,7 +1600,7 @@ async function shoot(url, list) {
         // Init scripts run in every frame; dyffle's sandboxed frame has no storage, so only the app's.
         // eslint-disable-next-line no-undef -- runs in the browser
         await context.addInitScript(stored => window === window.top && localStorage.setItem('limnos.theme', stored), theme.stored);
-        for (const screen of list.filter(s => only === undefined || s.name === only)) {
+        for (const screen of list.filter(s => (only === undefined || s.name === only) && (s.phoneOnly !== true || vp.name === 'phone'))) {
           const label = `${screen.name}-${vp.name}-${theme.name}`;
           const found = [];
           const page = await context.newPage();
