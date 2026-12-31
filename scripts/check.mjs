@@ -1685,7 +1685,8 @@ function phoneReviewScreens(runs) {
       await page.locator('.bdfx', { hasText: 'passes through unnoticed' }).first().waitFor({ timeout: 5000 });
       await page.locator('.bdfx button', { hasText: 'edit' }).first().click();
     } },
-    { name: 'buddy-pipeline', hash: at(runs.rerun, { subject: 'app:2' }), ...inPlace, act: async page => {
+    // In the PR the desktop logged it in: the same change from two PRs can't be applied twice.
+    { name: 'buddy-pipeline', hash: at(runs.rerun, { subject: 'app:1' }), ...inPlace, act: async page => {
       await openPhoneBuddy(page);
       if (await page.locator('.bdc:has(pre.dfb)').count() === 0) {
         await phoneAsk(page, 'Could the pipeline have prevented this?');
@@ -1989,14 +1990,15 @@ async function ensureDone(page) {
  */
 async function buddyLayout(page) {
   const { width, height } = page.viewportSize();
-  await page.setViewportSize({ width: 1200, height });
-  await page.reload();
-  await page.waitForSelector('.bdo, .bdp', { timeout: WAIT });
-  if (await page.locator('.bdo').count() > 0) {
+  const narrow = await page.context().newPage();
+  await narrow.setViewportSize({ width: 1200, height });
+  await narrow.goto(page.url());
+  await narrow.waitForSelector('.bdo, .bdp', { timeout: WAIT });
+  const open = await narrow.locator('.bdo').count() > 0;
+  await narrow.close();
+  if (open) {
     throw new Error('at 1200px the buddy should start as the pill');
   }
-  await page.setViewportSize({ width, height });
-  await page.reload();
   await page.waitForSelector('.bdo', { timeout: 5000 }).catch(() => {
     throw new Error(`at ${width}px the buddy should open with the review`);
   });
