@@ -2,7 +2,7 @@
  * @mechanic run-view-store
  * @responsibility Fold a run's snapshot and live events into the one state every part of the run view reads.
  * @hides A reducer behind a small reactive store (Preact signals). Hides how each engine-event changes nodes (status, run order of new sub-nodes, live message count and elapsed time while a step runs, StepReused, patch marks, warnings, commits per repo, the pending pause request: plain or a target chosen at launch), applying a fresh snapshot over the state, the selected node and tab, and follow mode: the selection follows the running node until the user clicks another node.
- * @interface open(runId, selection) → the `state` and `phase` signals; select(path, tab?), setTab(tab), setFollow(on); close(). RunsListStore holds the run list and the live cards' views.
+ * @interface open(runId, selection) → the `state` and `phase` signals; select(path, tab?), setTab(tab), setFollow(on); close(). RunsListStore holds the run list, the live cards' views, and the views of paused and failed runs a card asked for: needDetail(run id) reads one once and keeps it until the run runs again or its status changes (a failed read asks again only with the next needDetail), in the `details` signal.
  * @dependsOn ui-api-client, ui-api-contract, run-view-state, node-presentation
  * @rejected Each component (timeline, header, detail, strata) subscribing to events and updating itself: event knowledge is copied into four places and they disagree mid-run.
  */
@@ -161,16 +161,28 @@ export class RunViewStore {
   }
 }
 
+/** What a kept detail was read for: a run that ran again, or was paused elsewhere, needs a new one. */
+function detailStamp(run: RunSummary): string {
+  return `${run.status}|${run.pausedBefore ?? ''}`;
+}
+
+/** What the run list reads from the server (a slice of ui-api-client). */
+export type RunsGateway = Pick<UiApiClient, 'getRun' | 'streamRuns'>;
+
 /**
  * The run list, live from the server's list stream, plus a run view for each running run so the
- * Runs screen can draw its live card (bars per node and the node it is on).
+ * Runs screen can draw its live card (bars per node and the node it is on), and one for each paused
+ * or failed run a card asked for: a summary doesn't say which step failed, or why.
  */
 export class RunsListStore {
   private readonly runsState = signal<readonly RunSummary[] | null>(null);
   private readonly liveState = signal<Readonly<Record<string, RunView>>>({});
+  private readonly detailState = signal<Readonly<Record<string, RunView>>>({});
+  /** The stamp each kept detail, and each one being read, was asked for. */
+  private readonly asked = new Map<string, string>();
   private unsubscribe: Unsubscribe | undefined;
 
-  constructor(private readonly api: UiApiClient) {}
+  constructor(private readonly api: RunsGateway) {}
 
   /** Null until the first list arrives. */
   public get runs(): ReadonlySignal<readonly RunSummary[] | null> {
@@ -181,12 +193,41 @@ export class RunsListStore {
     return this.liveState;
   }
 
+  /** The views {@link needDetail} read, by run id. */
+  public get details(): ReadonlySignal<Readonly<Record<string, RunView>>> {
+    return this.detailState;
+  }
+
+  /** Reads a paused or failed run's view once; a no-op while it is kept or being read. */
+  public needDetail(runId: string): void {
+    const summary = this.runsState.peek()?.find(run => run.id === runId);
+    if (summary === undefined || (summary.status !== 'paused' && summary.status !== 'failed')) {
+      return;
+    }
+    const stamp = detailStamp(summary);
+    if (this.asked.get(runId) === stamp) {
+      return;
+    }
+    this.asked.set(runId, stamp);
+    this.api.getRun(runId).then(view => {
+      // The run may have moved on while this was read; its next needDetail reads it again.
+      if (this.asked.get(runId) === stamp) {
+        this.detailState.value = { ...this.detailState.peek(), [runId]: view };
+      }
+    }, () => {
+      if (this.asked.get(runId) === stamp) {
+        this.asked.delete(runId);
+      }
+    });
+  }
+
   public start(): void {
     if (this.unsubscribe !== undefined) {
       return;
     }
     this.unsubscribe = this.api.streamRuns(frame => {
       this.runsState.value = frame.runs;
+      this.dropStaleDetails(frame.runs);
       void this.refreshLive(frame.runs);
     });
   }
@@ -194,6 +235,17 @@ export class RunsListStore {
   public stop(): void {
     this.unsubscribe?.();
     this.unsubscribe = undefined;
+  }
+
+  /** Forgets the details of runs that ran again, changed status or are gone. */
+  private dropStaleDetails(runs: readonly RunSummary[]): void {
+    const stamps = new Map(runs.map(run => [run.id, detailStamp(run)]));
+    const stale = [...this.asked].filter(([id, stamp]) => stamps.get(id) !== stamp).map(([id]) => id);
+    if (stale.length === 0) {
+      return;
+    }
+    stale.forEach(id => this.asked.delete(id));
+    this.detailState.value = Object.fromEntries(Object.entries(this.detailState.peek()).filter(([id]) => !stale.includes(id)));
   }
 
   private async refreshLive(runs: readonly RunSummary[]): Promise<void> {
