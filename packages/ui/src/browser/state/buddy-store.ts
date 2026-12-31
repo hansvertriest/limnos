@@ -202,11 +202,9 @@ export class BuddyStore {
     return state !== null && this.call(state.runId, state.subject, () => this.api.updateFix(state.runId, state.subject, id, patch));
   }
 
-  public async removeFix(id: string): Promise<void> {
+  public async removeFix(id: string): Promise<boolean> {
     const state = this.current.value;
-    if (state !== null) {
-      await this.call(state.runId, state.subject, () => this.api.removeFix(state.runId, state.subject, id));
-    }
+    return state !== null && this.call(state.runId, state.subject, () => this.api.removeFix(state.runId, state.subject, id));
   }
 
   /** Save to project file: a pipeline fix's change into the project's own file. The file written, or undefined (the failure is shown). */

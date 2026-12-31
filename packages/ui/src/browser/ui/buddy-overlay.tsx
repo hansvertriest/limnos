@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import type { BuddyEntry, FixDraft, FixPriority, ReviewFix } from '../../contract/ui-api-contract';
-import { api, buddy, talk, voice } from '../services';
+import { api, buddy, fixDrafts, talk, voice } from '../services';
 import { aboutText, buddyContext, buddyPhase, commentsNote, declined, fixNumber, isBusy, isStepSubject } from '../state/buddy-reducer';
 import type { BuddyState } from '../state/buddy-state';
+import { fixKey, fixPatch, fixText } from '../state/drafts';
+import type { FixText } from '../state/drafts';
 import { VOICE_LABEL, voiceHint } from '../state/voice-reducer';
 import type { VoicePhase } from '../state/voice-state';
 import { TALK_BUTTON_ATTRIBUTE } from '../voice/talk-control';
@@ -347,12 +349,12 @@ export function FixList({ state }: { readonly state: BuddyState }) {
   return (
     <>
       {fixes.length === 0 && <div class="kd">No fixes yet. They appear here as you agree on them with the buddy.</div>}
-      {fixes.map((fix, index) => fix.pipeline === undefined && <FixRow key={fix.id} fix={fix} number={index + 1} />)}
+      {fixes.map((fix, index) => fix.pipeline === undefined && <FixRow key={fix.id} fix={fix} draft={fixKey(state.runId, state.subject, fix.id)} number={index + 1} />)}
       {fixes.some(fix => fix.pipeline !== undefined) && (
         <>
           <div class="bdsh">Pipeline fixes</div>
           <div class="kd">A rerun with these is a Reforge with the suggested pipeline: the run's pipeline with them applied.</div>
-          {fixes.map((fix, index) => fix.pipeline !== undefined && <FixRow key={fix.id} fix={fix} number={index + 1} />)}
+          {fixes.map((fix, index) => fix.pipeline !== undefined && <FixRow key={fix.id} fix={fix} draft={fixKey(state.runId, state.subject, fix.id)} number={index + 1} />)}
         </>
       )}
       {decided.length > 0 && (
@@ -372,10 +374,16 @@ export async function finishReview(): Promise<void> {
   }
 }
 
-function FixRow({ fix, number }: { readonly fix: ReviewFix; readonly number: number }) {
-  const [editing, setEditing] = useState(false);
+/** A fix with edit and remove. One that is being edited (`draft`, its key) opens in its editor again, as it was left. */
+function FixRow({ fix, draft, number }: { readonly fix: ReviewFix; readonly draft: string; readonly number: number }) {
+  const [editing, setEditing] = useState(fixDrafts.get(draft) !== undefined);
+  const remove = async (): Promise<void> => {
+    if (await buddy.removeFix(fix.id)) {
+      fixDrafts.drop(draft);
+    }
+  };
   if (editing) {
-    return <FixEditor fix={fix} onDone={() => setEditing(false)} />;
+    return <FixEditor fix={fix} draft={draft} onDone={() => setEditing(false)} />;
   }
   return (
     <div class="bdfx">
@@ -385,7 +393,7 @@ function FixRow({ fix, number }: { readonly fix: ReviewFix; readonly number: num
         <span class="mono">{where(fix)}</span>
         <span class="sp" />
         <button class="kd" onClick={() => setEditing(true)}>edit</button>
-        <button class="kd" onClick={() => void buddy.removeFix(fix.id)}>remove</button>
+        <button class="kd" onClick={() => void remove()}>remove</button>
       </div>
       <div class="bdcp">{fix.problem}</div>
       <div class="bdcf">→ {fix.fix}</div>
@@ -420,87 +428,49 @@ function projectFile(fix: ReviewFix): string {
   return target === 'pipeline.yaml' ? 'the pipeline file' : target;
 }
 
-function FixEditor({ fix, onDone }: { readonly fix: ReviewFix; readonly onDone: () => void }) {
-  if (fix.pipeline !== undefined) {
-    return <PipelineFixEditor fix={fix} onDone={onDone} />;
-  }
-  return <CodeFixEditor fix={fix} onDone={onDone} />;
-}
-
-function PipelineFixEditor({ fix, onDone }: { readonly fix: ReviewFix; readonly onDone: () => void }) {
-  const [problem, setProblem] = useState(fix.problem);
-  const [text, setText] = useState(fix.fix);
-  const [priority, setPriority] = useState<FixPriority>(fix.priority);
-  const [step, setStep] = useState(fix.pipeline?.step ?? '');
-  const [target, setTarget] = useState(fix.pipeline?.target ?? '');
-  const [diff, setDiff] = useState(fix.pipeline?.diff ?? '');
+/** Edits a fix: its words, and where it points (a pipeline fix's change, else a place in the code). What is typed stays until Save or Cancel. */
+function FixEditor({ fix, draft, onDone }: { readonly fix: ReviewFix; readonly draft: string; readonly onDone: () => void }) {
+  const [text, setText] = useState<FixText>(fixDrafts.get(draft) ?? fixText(fix));
+  const type = (part: Partial<FixText>): void => {
+    const next = { ...text, ...part };
+    fixDrafts.set(draft, next);
+    setText(next);
+  };
   const save = async (): Promise<void> => {
-    if (await buddy.updateFix(fix.id, { problem, fix: text, priority, pipeline: { step: step.trim(), target: target.trim(), diff } })) {
+    if (await buddy.updateFix(fix.id, fixPatch(text, fix.pipeline !== undefined))) {
+      fixDrafts.drop(draft, text);
       onDone();
     }
   };
-  return (
-    <div class="bdfx bded">
-      <label>What's wrong<textarea rows={2} value={problem} onInput={e => setProblem((e.target as HTMLTextAreaElement).value)} /></label>
-      <label>Change<textarea rows={2} value={text} onInput={e => setText((e.target as HTMLTextAreaElement).value)} /></label>
-      <div class="bdrow">
-        <label>Priority
-          <select value={priority} onChange={e => setPriority((e.target as HTMLSelectElement).value as FixPriority)}>
-            <option value="must">must</option>
-            <option value="nice">nice</option>
-          </select>
-        </label>
-        <label>Step<input value={step} onInput={e => setStep((e.target as HTMLInputElement).value)} /></label>
-      </div>
-      <label>File<input value={target} onInput={e => setTarget((e.target as HTMLInputElement).value)} /></label>
-      <label>Diff<textarea class="mono" rows={8} value={diff} onInput={e => setDiff((e.target as HTMLTextAreaElement).value)} /></label>
-      <div class="bdca">
-        <button class="pri" onClick={() => void save()}>Save</button>
-        <button class="sec" onClick={onDone}>Cancel</button>
-      </div>
-    </div>
+  const cancel = (): void => {
+    fixDrafts.drop(draft);
+    onDone();
+  };
+  const field = (label: string, name: Exclude<keyof FixText, 'priority'>, numeric = false) => (
+    <label>{label}<input value={text[name]} inputMode={numeric ? 'numeric' : undefined} onInput={event => type({ [name]: event.currentTarget.value })} /></label>
   );
-}
-
-function CodeFixEditor({ fix, onDone }: { readonly fix: ReviewFix; readonly onDone: () => void }) {
-  const [problem, setProblem] = useState(fix.problem);
-  const [text, setText] = useState(fix.fix);
-  const [priority, setPriority] = useState<FixPriority>(fix.priority);
-  const [file, setFile] = useState(fix.file ?? '');
-  const [symbol, setSymbol] = useState(fix.symbol ?? '');
-  const [line, setLine] = useState(fix.line?.toString() ?? '');
-  const save = async (): Promise<void> => {
-    const number = Number(line);
-    const saved = await buddy.updateFix(fix.id, {
-      problem,
-      fix: text,
-      priority,
-      file: file.trim() === '' ? null : file.trim(),
-      symbol: symbol.trim() === '' ? null : symbol.trim(),
-      line: line.trim() === '' || !Number.isInteger(number) ? null : number,
-    });
-    if (saved) {
-      onDone();
-    }
-  };
+  const area = (label: string, name: 'problem' | 'fix' | 'diff', rows: number, cls?: string) => (
+    <label>{label}<textarea class={cls} rows={rows} value={text[name]} onInput={event => type({ [name]: event.currentTarget.value })} /></label>
+  );
+  const pipeline = fix.pipeline !== undefined;
   return (
     <div class="bdfx bded">
-      <label>What's wrong<textarea rows={2} value={problem} onInput={e => setProblem((e.target as HTMLTextAreaElement).value)} /></label>
-      <label>Fix<textarea rows={2} value={text} onInput={e => setText((e.target as HTMLTextAreaElement).value)} /></label>
+      {area('What\'s wrong', 'problem', 2)}
+      {area(pipeline ? 'Change' : 'Fix', 'fix', 2)}
       <div class="bdrow">
         <label>Priority
-          <select value={priority} onChange={e => setPriority((e.target as HTMLSelectElement).value as FixPriority)}>
+          <select value={text.priority} onChange={event => type({ priority: event.currentTarget.value as FixPriority })}>
             <option value="must">must</option>
             <option value="nice">nice</option>
           </select>
         </label>
-        <label>Line<input value={line} inputMode="numeric" onInput={e => setLine((e.target as HTMLInputElement).value)} /></label>
+        {pipeline ? field('Step', 'step') : field('Line', 'line', true)}
       </div>
-      <label>File<input value={file} onInput={e => setFile((e.target as HTMLInputElement).value)} /></label>
-      <label>Symbol<input value={symbol} onInput={e => setSymbol((e.target as HTMLInputElement).value)} /></label>
+      {pipeline ? field('File', 'target') : field('File', 'file')}
+      {pipeline ? area('Diff', 'diff', 8, 'mono') : field('Symbol', 'symbol')}
       <div class="bdca">
         <button class="pri" onClick={() => void save()}>Save</button>
-        <button class="sec" onClick={onDone}>Cancel</button>
+        <button class="sec" onClick={cancel}>Cancel</button>
       </div>
     </div>
   );

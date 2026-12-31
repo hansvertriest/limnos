@@ -7,6 +7,7 @@ import { api } from './api/ui-api-client';
 import { UiRouter } from './router/ui-router';
 import { BuddyStore } from './state/buddy-store';
 import { Drafts } from './state/drafts';
+import type { FixText } from './state/drafts';
 import { FixNoteHandoff } from './state/fix-rerun';
 import { OutputViewStore } from './state/output-view-store';
 import { ReviewStore } from './state/review-store';
@@ -46,6 +47,8 @@ export const viewerBridge = new ViewerBridge(api, window);
 export const fixNotes = new FixNoteHandoff();
 /** Line comments on step outputs that were typed but not saved. */
 export const commentDrafts = new Drafts<string>();
+/** Changes to logged fixes that were typed but not saved. */
+export const fixDrafts = new Drafts<FixText>();
 export { api };
 /** The buddy's voice: push to talk (or hands-free) in, its replies read aloud out. */
 export const voice = new VoiceStore({
