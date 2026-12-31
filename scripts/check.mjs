@@ -20,19 +20,22 @@
 //    worker registers, controls the page and leaves `/api` to the network (`--only install-pwa`).
 //
 // 5. The review flow, PR per PR: the stacked NestJS repo `app` (two slices, so two PRs, with dyffle's
-//    checks) and the plain repo `notes` (one PR). The PR picker (and its phone select), dyffle's
+//    checks) and the plain repo `notes` (one PR). The PR picker, dyffle's
 //    own page in the sandboxed frame (rendered, PR 2 with only its own files, Diff view / Classic
 //    map), the Review Buddy (a scripted stub agent, no cost) over it with the count of the user's
 //    dyffle comments, a fix card, its Fixes tab and Finish review, and Rerun with fixes with every
 //    PR's fixes and Patch picked. The UI server runs in this process so the stubs can be injected.
-// 6. The step-output review: the picker's Steps group, an md output with a line comment (kept over
+// 6. The step-output review, on the desktop: the picker's Steps group, an md output with a line comment (kept over
 //    a reload, another edited and removed), the Viewed tick and the picker's count, a slices output,
 //    How it was made, a step that didn't run (the paused run's `report`), the step's buddy ("About:
 //    the whole step") with a logged output fix, an output too large to show with its Open raw link
 //    (a run of its own, so it adds no step to the demo pipeline), and Rerun with fixes from the step with a `## Step`
 //    section in its note.
 //
-// 7. With --notch, only the MacBook notch page instead (see checkNotch below): every state it
+// 7. The same on a phone, in screens of its own (`phoneReviewScreens`): the overview and its states, a PR
+//    in dyffle's page (which starts no buddy, and stays loaded under a sheet and when the phone turns), a step
+//    output with its comments, the Buddy with voice (a tone for a microphone) and without, and Rerun with fixes.
+// 8. With --notch, only the MacBook notch page instead (see checkNotch below): every state it
 //    reaches, collapsed and expanded, over a dark and a light menu bar, in check-output/notch/.
 //
 // Options: --keep (leave the temp project and print its path), --only <screen> (one screen, or more with commas),
@@ -877,12 +880,20 @@ function screens(runs) {
       },
     },
     { name: 'phone-shell', hash: '#/runs', phoneOnly: true, ready: '.p-card', act: page => phoneShell(page, runs.parent) },
-    ...reviewScreens(runs.parent),
-    ...stepScreens(runs.parent, runs.paused, runs.large),
-    ...pipelineScreens(runs.rerun),
-    ...baseScreens(runs.rerun, runs.parent),
-    ...patchBaseScreens(runs.patch, runs.grown),
+    ...onDesktop([
+      ...reviewScreens(runs.parent),
+      ...stepScreens(runs.parent, runs.paused, runs.large),
+      ...pipelineScreens(runs.rerun),
+      ...baseScreens(runs.rerun, runs.parent),
+      ...patchBaseScreens(runs.patch, runs.grown),
+    ]),
+    ...phoneReviewScreens(runs),
   ];
+}
+
+/** The desktop's review flow; a phone has screens of its own ({@link phoneReviewScreens}). */
+function onDesktop(list) {
+  return list.map(screen => ({ ...screen, desktopOnly: true }));
 }
 
 /**
@@ -1298,7 +1309,7 @@ async function ensurePipelineLogged(page) {
 }
 
 /**
- * The review flow of one run, PR per PR: the picker (a list on desktop, a select on a phone), dyffle's
+ * The desktop's review flow of one run, PR per PR: the picker, dyffle's
  * page for a PR in the sandboxed frame, PR 2 with only its own files, the Diff view / Classic map
  * toggle, the plain PR, the buddy overlay's layout, the count of the user's dyffle comments in the
  * buddy, a fix card, the Fixes tab with Finish review, and the fix-rerun panel with every PR's fixes
@@ -1370,6 +1381,469 @@ function reviewScreens(runId, pr = 'app:1', plainPr = 'notes', second = 'app:2')
   return screensOf;
 }
 
+/**
+ * The review on a phone: the overview, a PR, a step output, the Buddy and Rerun with fixes. The desktop
+ * pass ran first, so fixes may be logged already; each act gets to its state on its own.
+ */
+function phoneReviewScreens(runs) {
+  const at = (runId, query = {}) => `#/run/${runId}/review${Object.keys(query).length === 0 ? '' : `?${new URLSearchParams(query).toString()}`}`;
+  const list = runId => `/api/runs/${runId}/review`;
+  const scope = stepReview(runs.parent, 'scope', 'scope');
+  const second = at(runs.parent, { subject: 'app:2' });
+  // What fills a sheet or the frame scrolls in there, so the page isn't grown for the screenshot.
+  const inPlace = { grow: false, phoneOnly: true };
+  return [
+    { name: 'review-overview', hash: at(runs.parent), phoneOnly: true, act: page => withoutBuddy(page, async () => {
+      await page.waitForFunction(() => !document.querySelector('#lm main').textContent.includes('reading the fixes'), undefined, { timeout: 10000 }); // eslint-disable-line no-undef -- runs in the browser
+      const prs = await page.locator('a[data-pr]').evaluateAll(rows => rows.map(row => row.dataset.pr));
+      if (prs.join(' ') !== 'app:1 app:2 notes') {
+        throw new Error(`the overview lists ${prs.join(' ')}, not the PRs in stack order`);
+      }
+      if (!/of \d+ viewed/.test(await page.locator('#lm main').textContent())) {
+        throw new Error('the overview does not count the outputs viewed');
+      }
+    }) },
+    { name: 'review-overview-patch', hash: at(runs.patch), phoneOnly: true, act: async page => {
+      const on = () => page.locator('[aria-label="Review base"] button.on').textContent();
+      if (await on() !== 'vs patch branch') {
+        throw new Error(`a patched run is shown "${await on()}", not "vs patch branch"`);
+      }
+      await page.getByRole('button', { name: 'vs main' }).click();
+      await page.locator('[aria-label="Review base"] button.on', { hasText: 'vs main' }).waitFor({ timeout: 10000 });
+      if (!page.url().includes('base=run')) {
+        throw new Error('"vs main" is not in the URL');
+      }
+    } },
+    { name: 'review-overview-running', hash: at(runs.fire), phoneOnly: true, act: async page => {
+      await page.locator('h1', { hasText: 'Review so far' }).waitFor({ timeout: 5000 });
+      if (!await page.locator('.p-bar button', { hasText: 'Rerun' }).isDisabled()) {
+        throw new Error('Rerun with fixes is on while the run runs');
+      }
+    } },
+    { name: 'review-overview-failed', hash: '#/runs', phoneOnly: true, expect: [{ method: 'GET', path: list(runs.parent), status: 500 }], act: async page => {
+      await page.route(`**${list(runs.parent)}`, route => route.fulfill({ status: 500, json: { message: 'git show 7be31c9: bad object' } }));
+      await go(page, at(runs.parent));
+      await page.locator('.p-strip.e', { hasText: 'bad object' }).waitFor({ timeout: 10000 });
+      await page.locator('a[data-output="scope/scope"]').waitFor({ timeout: 5000 });
+    } },
+    { name: 'review-overview-empty', hash: '#/runs', phoneOnly: true, act: async page => {
+      await changed(page, `**${list(runs.parent)}`, review => ({ ...review, prs: [] }));
+      await changed(page, `**/api/runs/${runs.parent}/steps`, steps => ({ ...steps, entries: [], progress: { viewed: 0, present: 0 } }));
+      await go(page, at(runs.parent));
+      await page.locator('.p-empty', { hasText: 'Nothing to review' }).waitFor({ timeout: 10000 });
+    } },
+    { name: 'review-overview-finished', hash: '#/runs', phoneOnly: true, act: async page => {
+      const viewed = output => ({ ...output, viewed: true });
+      const node = own => ({ ...own, outputs: own.outputs.map(viewed) });
+      // The demo's stack runs commands, without outputs, so it isn't listed: an agent's would have a summary per slice.
+      const summary = { name: 'summary', type: 'summary', exists: true, size: 812, viewed: true, comments: 0 };
+      const stack = {
+        type: 'stack', path: 'build', label: 'build', status: 'succeeded',
+        slices: SLICES.slices.map(({ id, title }, i) => ({
+          key: `0${i + 1}-${id}`, label: `build:0${i + 1}`, title,
+          nodes: [{ type: 'node', path: `build/0${i + 1}-${id}/implement`, label: `build:0${i + 1}/implement`, kind: 'agent', status: 'succeeded', outputs: [summary], fixes: 0 }],
+        })),
+      };
+      await changed(page, `**/api/runs/${runs.parent}/fixes`, fixes => ({ ...fixes, prs: fixes.prs.map(pr => ({ ...pr, done: true, fixes: pr.fixes.length > 0 ? pr.fixes : [CANNED_FIX] })) }));
+      await changed(page, `**/api/runs/${runs.parent}/steps`, steps => ({
+        ...steps,
+        progress: { ...steps.progress, viewed: steps.progress.present },
+        entries: [...steps.entries.map(node), stack],
+      }));
+      await go(page, at(runs.parent));
+      await page.locator('.p-bar button.go', { hasText: /Rerun with \d+ fixes/ }).waitFor({ timeout: 10000 });
+      if (await page.locator('.p-bar a').count() > 0) {
+        throw new Error('Continue is still there with everything finished and viewed');
+      }
+      await page.locator('button.p-row', { hasText: '2 outputs in 2 slices' }).click();
+      await page.locator('a[data-output="build/01-auth-api/implement/summary"]').waitFor({ timeout: 5000 });
+    } },
+
+    { name: 'review-pr', hash: at(runs.parent), ...inPlace, act: page => withoutBuddy(page, async () => {
+      await page.locator('a[data-pr="app:1"]').click();
+      await frameRendered(page, 'app:1');
+      const box = await page.locator('iframe.rvf').boundingBox();
+      if (box.y > 45 || box.width !== 390 || box.height < 844 - 44 - 60) {
+        throw new Error(`dyffle's page gets ${JSON.stringify(box)} of the screen`);
+      }
+      // Finish review isn't the buddy's work either, and the base can change without it.
+      await page.waitForTimeout(500);
+    }) },
+    { name: 'review-pr-frame', hash: second, ...inPlace, act: async page => {
+      const frame = await frameRendered(page, 'app:2');
+      const mark = '__kept';
+      await page.locator('iframe.rvf').evaluate((el, key) => Object.assign(el, { [key]: true }), mark);
+      await frame.evaluate(key => Object.assign(window, { [key]: true }), mark); // eslint-disable-line no-undef -- runs in the frame
+      const kept = async when => {
+        const element = await page.locator('iframe.rvf').evaluate((el, key) => el[key] === true, mark);
+        const content = await (await (await page.locator('iframe.rvf').elementHandle()).contentFrame()).evaluate(key => window[key] === true, mark); // eslint-disable-line no-undef -- runs in the frame
+        if (!element || !content) {
+          throw new Error(`dyffle's page was ${element ? 'loaded again' : 'replaced'} ${when}`);
+        }
+      };
+      await page.getByRole('button', { name: 'More about this PR' }).click();
+      await page.waitForSelector('dialog.p-sheet[open]');
+      await kept('by opening ⋯');
+      await page.getByRole('button', { name: 'Close' }).click();
+      await page.waitForSelector('dialog.p-sheet', { state: 'detached' });
+      await kept('by closing ⋯');
+      await openPhoneBuddy(page);
+      await page.getByRole('button', { name: 'Close' }).click();
+      await kept('by the Buddy');
+      await page.setViewportSize({ width: 844, height: 390 });
+      await page.waitForTimeout(200);
+      await kept('by turning the phone');
+      await page.setViewportSize({ width: 390, height: 844 });
+    } },
+    { name: 'review-pr-next', hash: at(runs.parent, { subject: 'app:1' }), ...inPlace, act: async page => {
+      await frameRendered(page, 'app:1');
+      if (!await page.getByRole('button', { name: 'Previous PR' }).isDisabled()) {
+        throw new Error('there is a PR before the first one: an output?');
+      }
+      const before = await page.evaluate(() => history.length); // eslint-disable-line no-undef -- runs in the browser
+      await page.getByRole('button', { name: 'Next PR' }).click();
+      await frameRendered(page, 'app:2');
+      if (await page.evaluate(() => history.length) > before) { // eslint-disable-line no-undef -- runs in the browser
+        throw new Error('Next PR added a history entry');
+      }
+      await page.locator('.p-top a[aria-label="Back"]').click();
+      await page.locator('a[data-pr="app:2"]').waitFor({ timeout: 5000 });
+      await page.locator('a[data-pr="app:2"]').click();
+      await frameRendered(page, 'app:2');
+    } },
+    { name: 'review-pr-classic', hash: second, ...inPlace, act: async page => {
+      await frameRendered(page, 'app:2');
+      await page.getByRole('button', { name: 'More about this PR' }).click();
+      await page.getByRole('button', { name: 'Classic map' }).click();
+      await frameRendered(page, 'app:2', 'classic');
+      // Picking the view the URL already names loads the page again: dyffle's own link may have left it.
+      const element = await page.locator('iframe.rvf').elementHandle();
+      await page.getByRole('button', { name: 'More about this PR' }).click();
+      await page.getByRole('button', { name: 'Classic map' }).click();
+      await element.waitForElementState('hidden', { timeout: 5000 }).catch(() => {
+        throw new Error('Classic map, picked again, did not load the frame anew');
+      });
+      await frameRendered(page, 'app:2', 'classic');
+    } },
+    { name: 'review-pr-more', hash: at(runs.patch, { subject: 'app:2' }), ...inPlace, act: page => withoutBuddy(page, async () => {
+      await page.waitForSelector('iframe.rvf', { timeout: WAIT });
+      await page.getByRole('button', { name: 'More about this PR' }).click();
+      await page.getByRole('button', { name: 'vs main' }).click();
+      await page.locator('[aria-label="Review base"] button.on', { hasText: 'vs main' }).waitFor({ timeout: 10000 });
+      const finish = page.locator('dialog .p-bar button');
+      if (/^Finish/.test(await finish.textContent())) {
+        await finish.click();
+      }
+      await page.locator('dialog .p-bar button', { hasText: 'Review finished' }).waitFor({ timeout: 5000 });
+    }) },
+    { name: 'review-pr-indexing', hash: '#/runs', ...inPlace, act: async page => {
+      await changed(page, `**${list(runs.parent)}`, review => ({
+        ...review,
+        prs: review.prs.map(({ counts: _counts, ...pr }) => ({ ...pr, checks: { status: 'indexing', progress: { phase: 'base', done: 42, total: 118 } } })),
+      }));
+      await go(page, second);
+      await page.locator('.p-t2', { hasText: 'checks indexing, 42 of 118 files' }).waitFor({ timeout: 10000 });
+      await page.getByRole('button', { name: 'More about this PR' }).click();
+      await page.waitForSelector('dialog progress', { timeout: 5000 });
+      // The list is asked again meanwhile: the frame stays.
+      const frame = await page.locator('iframe.rvf').elementHandle();
+      await page.waitForResponse(response => response.url().includes(list(runs.parent)), { timeout: 10000 });
+      await page.waitForTimeout(200);
+      if (!await frame.evaluate(el => el.isConnected)) {
+        throw new Error('dyffle\'s page was replaced when the PR list refreshed');
+      }
+    } },
+    { name: 'review-pr-fallback', hash: at(runs.grown, { subject: 'app:3', base: 'parent' }), ...inPlace, act: async page => {
+      await page.locator('.p-t2', { hasText: 'new in this run: vs main' }).waitFor({ timeout: WAIT });
+      await frameRendered(page, 'app:3');
+    } },
+    { name: 'review-pr-unchanged', hash: at(runs.rerun, { subject: 'app:2', base: 'parent' }), ...inPlace, act: async page => {
+      await page.locator('.p-empty', { hasText: 'No code changes' }).waitFor({ timeout: WAIT });
+    } },
+    { name: 'review-pr-no-page', hash: '#/runs', ...inPlace, act: async page => {
+      await changed(page, `**${list(runs.parent)}`, review => ({ ...review, prs: review.prs.map(({ viewer: _viewer, ...pr }) => pr) }));
+      await go(page, second);
+      await page.locator('.p-empty', { hasText: 'No dyffle view' }).waitFor({ timeout: WAIT });
+    } },
+
+    { name: 'output', hash: scope, phoneOnly: true, act: page => withoutBuddy(page, async () => {
+      await outputReady(page, 'scope');
+      if (!await page.getByRole('button', { name: 'Previous output' }).isDisabled()) {
+        throw new Error('there is an output before the first one');
+      }
+      await page.getByRole('button', { name: 'Next output' }).click();
+      await outputReady(page, 'slice');
+      await page.getByRole('button', { name: 'Previous output' }).click();
+      await outputReady(page, 'scope');
+    }) },
+    { name: 'output-comment', hash: scope, ...inPlace, act: page => withoutBuddy(page, async () => {
+      await outputReady(page, 'scope');
+      const sheet = page.locator('dialog.p-sheet[open]');
+      // The line itself is the target, not only its number.
+      await page.locator('#L5 + .ovc').click();
+      await sheet.locator('textarea').fill('A comment to change.');
+      await sheet.getByRole('button', { name: 'Save', exact: true }).click();
+      const saved = page.locator('.p-cmt', { hasText: 'A comment to change.' });
+      await saved.waitFor({ timeout: 5000 });
+      await saved.click();
+      await sheet.locator('textarea').fill('A changed comment.');
+      await sheet.getByRole('button', { name: 'Save', exact: true }).click();
+      await page.locator('.p-cmt', { hasText: 'A changed comment.' }).click();
+      await sheet.getByRole('button', { name: 'Remove' }).click();
+      await page.locator('.p-cmt', { hasText: 'A changed comment.' }).waitFor({ state: 'detached', timeout: 5000 });
+      await page.locator('#L3').click();
+      await sheet.locator('textarea').fill('Name what is out of scope.');
+    }) },
+    { name: 'output-ask', hash: stepReview(runs.parent, 'report', 'report'), ...inPlace, act: async page => {
+      await outputReady(page, 'report');
+      const starts = buddyStarts(page);
+      const comment = `Is this still true? ${Date.now()}`;
+      await page.locator('.ovnc').first().click();
+      await page.locator('dialog textarea').fill(comment);
+      await page.getByRole('button', { name: 'Save and ask buddy' }).click();
+      await page.locator('.p-chat .bdm.u', { hasText: comment }).waitFor({ timeout: 10000 });
+      if (starts() > 0) {
+        throw new Error('the buddy was started next to the message: its greeting would refuse it');
+      }
+      await phoneIdle(page);
+    } },
+    { name: 'output-viewed', hash: scope, phoneOnly: true, act: async page => {
+      await outputReady(page, 'scope');
+      const toggle = page.locator('.p-bar button[aria-pressed]');
+      if (await toggle.getAttribute('aria-pressed') === 'true') {
+        await toggle.click();
+      }
+      await page.getByRole('button', { name: 'Mark viewed' }).click();
+      await page.getByRole('button', { name: '✓ Viewed' }).waitFor({ timeout: 5000 });
+      await page.locator('.p-top a[aria-label="Back"]').click();
+      await page.locator('a[data-output="scope/scope"] .p-vw').waitFor({ timeout: 5000 });
+    } },
+    { name: 'output-making', hash: scope, phoneOnly: true, act: async page => {
+      await outputReady(page, 'scope');
+      await page.getByRole('tab', { name: 'How it was made' }).click();
+      await page.waitForSelector('.p-out .ovm section', { timeout: 10000 });
+    } },
+    { name: 'output-slices', hash: stepReview(runs.parent, 'slice', 'slices'), phoneOnly: true, act: async page => {
+      await outputReady(page, 'slice');
+      await page.waitForSelector('.p-out .ovs[data-slice]', { timeout: 5000 });
+    } },
+    { name: 'output-table', hash: '#/runs', phoneOnly: true, act: async page => {
+      const row = cells => `| ${cells.join(' | ')} |`;
+      const table = [row(['Endpoint', 'Method', 'Before', 'After', 'Notes']), row(['---', '---', '---', '---', '---']), row(['/sessions/{id}/devices', 'DELETE', 'signs out everywhere', 'signs out one device', 'needs a migration'])];
+      await changed(page, `**/api/runs/${runs.parent}/nodes/scope/output/scope`, output => ({ ...output, text: ['# Scope', '', ...table, '', `A path that never breaks: ${'packages/ui/src/browser/'.repeat(6)}`].join('\n') }));
+      await go(page, scope);
+      await outputReady(page, 'scope');
+      const over = await page.locator('.p-table').evaluate(box => box.scrollWidth - box.clientWidth);
+      if (over <= 0) {
+        throw new Error('a table of five columns is squeezed into the phone instead of scrolling');
+      }
+    } },
+    { name: 'output-too-large', hash: stepReview(runs.large, 'dump', 'dump'), phoneOnly: true, act: async page => {
+      await outputReady(page, 'dump');
+      await page.locator('[data-too-large] a', { hasText: 'Open raw' }).waitFor({ timeout: 5000 });
+      if (!await page.getByRole('button', { name: 'Mark viewed' }).isDisabled()) {
+        throw new Error('an output too large to show can be marked viewed');
+      }
+    } },
+    { name: 'output-missing', hash: '#/runs', phoneOnly: true, act: async page => {
+      const gone = entry => entry.path === 'scope' ? { ...entry, outputs: entry.outputs.map(({ hash: _hash, size: _size, ...output }) => ({ ...output, exists: false, viewed: false })) } : entry;
+      await changed(page, `**/api/runs/${runs.parent}/steps`, steps => ({ ...steps, entries: steps.entries.map(gone) }));
+      await go(page, scope);
+      await page.locator('.p-out', { hasText: 'Output missing' }).waitFor({ timeout: 10000 });
+    } },
+    { name: 'output-didnt-run', hash: stepReview(runs.paused, 'report', 'report'), phoneOnly: true, act: async page => {
+      await page.locator('.p-out', { hasText: 'Step didn\'t run' }).waitFor({ timeout: 10000 });
+    } },
+
+    { name: 'buddy-chat', hash: second, ...inPlace, act: async page => {
+      await openPhoneBuddy(page);
+      const field = page.locator('.p-send textarea');
+      if (await page.locator('.p-send button').textContent() !== 'Hold') {
+        throw new Error('the composer offers no microphone while it is empty');
+      }
+      await field.fill('What does an empty input do?');
+      await field.press('Enter');
+      if (!(await field.inputValue()).endsWith('\n')) {
+        throw new Error('Enter sent the message instead of making a new line');
+      }
+      await phoneAsk(page, 'What does an empty input do? Propose one fix.');
+    } },
+    { name: 'buddy-edit-fix', hash: second, ...inPlace, act: async page => {
+      await openPhoneBuddy(page);
+      const log = page.locator('.bdc.pending button', { hasText: 'Log fix' });
+      if (await log.count() > 0) {
+        await log.last().click();
+        await page.waitForSelector('.bdc.logged', { timeout: 10000 });
+      }
+      await page.getByRole('tab', { name: /Fixes/ }).click();
+      if (await page.locator('.bdfx').count() === 0) {
+        throw new Error('no fix is logged in the second PR');
+      }
+      await page.locator('.bdfx button', { hasText: 'edit' }).first().click();
+      await page.locator('.bded textarea').first().fill('An empty input passes through unnoticed.');
+      await page.locator('.bded button', { hasText: 'Save' }).click();
+      await page.locator('.bdfx', { hasText: 'passes through unnoticed' }).first().waitFor({ timeout: 5000 });
+      await page.locator('.bdfx button', { hasText: 'edit' }).first().click();
+    } },
+    { name: 'buddy-pipeline', hash: at(runs.rerun, { subject: 'app:2' }), ...inPlace, act: async page => {
+      await openPhoneBuddy(page);
+      if (await page.locator('.bdc:has(pre.dfb)').count() === 0) {
+        await phoneAsk(page, 'Could the pipeline have prevented this?');
+      }
+      const card = page.locator('.bdc.pending:has(pre.dfb) button', { hasText: 'Log fix' });
+      if (await card.count() > 0) {
+        await card.last().click();
+        await page.waitForSelector('.bdc.logged:has(pre.dfb)', { timeout: 10000 });
+      }
+      await page.getByRole('tab', { name: /Fixes/ }).click();
+      await page.locator('.bdsh', { hasText: 'Pipeline fixes' }).waitFor({ timeout: 5000 });
+    } },
+    { name: 'buddy-voice', hash: second, ...inPlace, act: async page => {
+      // Headless Chromium has no microphone: a tone stands in for one.
+      await page.addInitScript(() => {
+        /* eslint-disable no-undef -- runs in the browser */
+        navigator.mediaDevices.getUserMedia = async () => {
+          const audio = new AudioContext();
+          const tone = audio.createOscillator();
+          const out = audio.createMediaStreamDestination();
+          tone.connect(out);
+          tone.start();
+          return out.stream;
+        };
+        /* eslint-enable no-undef */
+      });
+      await page.reload();
+      await openPhoneBuddy(page);
+      await page.getByRole('button', { name: 'Voice settings' }).click();
+      await page.getByRole('button', { name: 'Hands-free' }).click();
+      await page.locator('.p-mic', { hasText: 'Start' }).waitFor({ timeout: 5000 });
+      await page.locator('.p-bdt').getByRole('button', { name: 'Hold to talk' }).click();
+      const mic = page.locator('.p-mic');
+      const box = await mic.boundingBox();
+      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+      await page.mouse.down();
+      await page.getByRole('button', { name: 'Release to send' }).waitFor({ timeout: 5000 });
+      await page.locator('.p-send .bdlv').waitFor({ timeout: 5000 });
+      if (await page.evaluate(() => getSelection().toString()) !== '') { // eslint-disable-line no-undef -- runs in the browser
+        throw new Error('holding the microphone selected text');
+      }
+    } },
+    { name: 'buddy-no-voice', hash: second, ...inPlace, act: async page => {
+      // As over plain http on the LAN.
+      await page.addInitScript(() => Object.defineProperty(window, 'isSecureContext', { value: false })); // eslint-disable-line no-undef -- runs in the browser
+      await page.reload();
+      await openPhoneBuddy(page);
+      await page.locator('[data-no-voice]', { hasText: 'https or localhost' }).waitFor({ timeout: 5000 });
+      if (await page.locator('.p-mic').count() > 0 || await page.locator('.p-send button', { hasText: 'Send' }).count() !== 1) {
+        throw new Error('without a microphone the composer should offer Send');
+      }
+    } },
+
+    { name: 'rerun-sheet', hash: at(runs.parent), ...inPlace, act: async page => {
+      await ensureFixIn(page, runs.parent, 'notes');
+      await page.reload();
+      await page.locator('.p-bar button', { hasText: 'Rerun' }).click();
+      const sheet = page.locator('dialog.p-sheet[open]');
+      await sheet.locator('[data-extra-context]', { hasText: /\d+ fix(es)? from/ }).waitFor({ timeout: WAIT });
+      if (await sheet.locator('.mode.on').count() > 0 || !await sheet.getByRole('button', { name: 'Pick a mode' }).isDisabled()) {
+        throw new Error('a mode is preselected');
+      }
+      await sheet.locator('[data-extra-context] button').click();
+      if (!/Fix|fix/.test(await sheet.locator('[data-extra-context] textarea').inputValue())) {
+        throw new Error('the extra context holds no fix');
+      }
+      await sheet.locator('button.mode', { hasText: 'Patch' }).click();
+      await sheet.locator('.pv').waitFor({ timeout: 10000 });
+      await sheet.locator('.p-bar button', { hasText: /^Patch from/ }).waitFor({ timeout: 5000 });
+      if (await sheet.locator('.cli').count() > 0) {
+        throw new Error('the phone shows a command line');
+      }
+    } },
+    { name: 'rerun-sheet-pipeline', hash: at(runs.rerun), ...inPlace, act: async page => {
+      await page.locator('.p-bar button', { hasText: 'Rerun' }).click();
+      const sheet = page.locator('dialog.p-sheet[open]');
+      const suggested = sheet.locator('[data-suggested-pipeline] button');
+      await suggested.waitFor({ timeout: WAIT });
+      if (!await sheet.locator('button.mode', { hasText: 'Patch' }).isDisabled() || await sheet.locator('[data-patch-blocked]').count() === 0) {
+        throw new Error('Patch is not off, with its reason, for a pipeline change');
+      }
+      await suggested.click();
+      await sheet.locator('[data-suggested-pipeline] pre.dfb').waitFor({ timeout: 5000 });
+    } },
+  ];
+}
+
+/** A fix for the overview's counts only. */
+const CANNED_FIX = { id: 'f1', pr: 'app:1', repo: 'app', problem: 'x', fix: 'y', priority: 'must', steps: [], createdAt: '', updatedAt: '' };
+
+/** Opens another route of the app without loading it again, so routes set up before stay in force. */
+async function go(page, hash) {
+  await page.evaluate(to => {
+    location.hash = to; // eslint-disable-line no-undef -- runs in the browser
+  }, hash);
+}
+
+/** Answers a JSON request with the server's own answer, changed. */
+async function changed(page, pattern, change) {
+  await page.route(pattern, async route => {
+    const response = await route.fetch();
+    await route.fulfill({ response, json: change(await response.json()) });
+  });
+}
+
+/** Counts the buddies started from here on: each start of a new subject costs an agent turn. */
+function buddyStarts(page) {
+  let starts = 0;
+  page.on('request', request => {
+    starts += request.method() === 'POST' && new URL(request.url()).pathname.endsWith('/buddy/start') ? 1 : 0;
+  });
+  return () => starts;
+}
+
+/** Runs an act that must not start a buddy: on a phone only its sheet does. */
+async function withoutBuddy(page, act) {
+  const starts = buddyStarts(page);
+  await act();
+  if (starts() > 0) {
+    throw new Error(`a buddy was started (${starts()} times POST …/buddy/start) without opening its sheet`);
+  }
+}
+
+/** The PR's page is in the frame, rendered; answers the frame. */
+async function frameRendered(page, pr, view = 'diff') {
+  const frame = await viewerFrame(page, pr, view);
+  await viewerRendered(frame, pr, view);
+  return frame;
+}
+
+async function outputReady(page, path) {
+  await page.waitForSelector(`.p-out[data-step="${path}"]`, { timeout: WAIT });
+  await page.waitForSelector('.p-out .sk', { state: 'detached', timeout: WAIT });
+}
+
+/** The Buddy's sheet is open, on its chat, and its greeting (if any) is over. */
+async function openPhoneBuddy(page) {
+  await page.locator('.p-bar button', { hasText: 'Buddy' }).click();
+  await page.locator('dialog.p-sheet[open] .bdm.b').first().waitFor({ timeout: WAIT });
+  await page.getByRole('tab', { name: 'Chat' }).click();
+  await phoneIdle(page);
+}
+
+async function phoneIdle(page) {
+  await page.waitForSelector('dialog .p-is:is([data-phase=idle], [data-phase=error])', { timeout: WAIT });
+}
+
+/** Sends a message with Send and waits for the fix card it leads to. */
+async function phoneAsk(page, text) {
+  const cards = await page.locator('.bdc').count();
+  await page.locator('.p-send textarea').fill(text);
+  await page.locator('.p-send button', { hasText: 'Send' }).click();
+  await page.waitForFunction(before => document.querySelectorAll('.bdc').length > before, cards, { timeout: WAIT }).catch(() => { // eslint-disable-line no-undef -- runs in the browser
+    throw new Error('the buddy proposed no fix');
+  });
+  await phoneIdle(page);
+}
+
 const WAIT = remote ? 240000 : 30000;
 
 /** The frame of dyffle's page for the PR shown, once it is there. */
@@ -1396,7 +1870,12 @@ async function viewerFrame(page, pr, view = 'diff') {
  */
 async function reviewReady(page, pr, view = 'diff') {
   await page.waitForSelector(`.rvk .rvki.on[data-pr="${pr}"]`, { state: 'attached', timeout: WAIT });
-  const frame = await viewerFrame(page, pr, view);
+  await viewerRendered(await viewerFrame(page, pr, view), pr, view);
+  await page.waitForSelector('.bdo .bdm.b, .bdp', { timeout: WAIT });
+}
+
+/** dyffle's page has rendered in its frame: the diff view's files or the map's folders, not their skeletons. */
+async function viewerRendered(frame, pr, view) {
   // Rendered, or failed: dyffle's pages say so in `#pin .empty` (the map) or an error banner (the diff view).
   /* eslint-disable no-undef -- runs in the frame */
   const state = await frame.waitForFunction(diff => {
@@ -1413,21 +1892,11 @@ async function reviewReady(page, pr, view = 'diff') {
   if (state !== 'ok') {
     throw new Error(`dyffle's ${view} page of ${pr} ${state}`);
   }
-  await page.waitForSelector('.bdo .bdm.b, .bdp', { timeout: WAIT });
 }
 
-/** Picks a PR in the picker: the list on desktop, the select on a phone (where the list is hidden). */
+/** Picks a PR in the picker's list. */
 async function pickPr(page, pr) {
-  const select = page.locator('.rvk select');
-  if (await select.isVisible()) {
-    if (await page.locator('.rvk .rvkl').isVisible()) {
-      throw new Error('the phone picker shows both the select and the list');
-    }
-    // The select's values are option indices; a PR's option carries its id.
-    await select.selectOption(await select.locator(`option[data-pr="${pr}"]`).getAttribute('value'));
-  } else {
-    await page.locator(`.rvk .rvki[data-pr="${pr}"]`).click();
-  }
+  await page.locator(`.rvk .rvki[data-pr="${pr}"]`).click();
   await page.waitForFunction(id => new URLSearchParams(location.hash.split('?')[1] ?? '').get('subject') === id, pr, { timeout: 5000 }); // eslint-disable-line no-undef -- runs in the browser
 }
 
@@ -1519,15 +1988,15 @@ async function ensureDone(page) {
  * overlay is a fixed card above it, and Hide collapses it to the pill, which opens it again.
  */
 async function buddyLayout(page) {
-  const width = page.viewportSize().width;
-  if (width < 1280) {
-    if (await page.locator('.bdo').count() > 0 || await page.locator('.bdp').count() === 0) {
-      throw new Error(`at ${width}px the buddy should start as the pill`);
-    }
-    await page.locator('.bdp').click();
-    await page.waitForSelector('.bdo', { timeout: 5000 });
-    return;
+  const { width, height } = page.viewportSize();
+  await page.setViewportSize({ width: 1200, height });
+  await page.reload();
+  await page.waitForSelector('.bdo, .bdp', { timeout: WAIT });
+  if (await page.locator('.bdo').count() > 0) {
+    throw new Error('at 1200px the buddy should start as the pill');
   }
+  await page.setViewportSize({ width, height });
+  await page.reload();
   await page.waitForSelector('.bdo', { timeout: 5000 }).catch(() => {
     throw new Error(`at ${width}px the buddy should open with the review`);
   });
@@ -1665,9 +2134,16 @@ const THEMES = [{ name: 'dark', stored: 'basalt' }, { name: 'light', stored: 'as
 const PHONE_SIZES = [{ width: 320, height: 700 }, { width: 360, height: 740 }, { width: 430, height: 932 }, { width: 844, height: 390 }];
 
 /** The screens built for the phone, whose buttons, links and fields are held to 44 px. Add a screen when it gets its phone version. */
+const PHONE_REVIEW = [
+  'review-overview', 'review-overview-patch', 'review-overview-running', 'review-overview-failed', 'review-overview-empty', 'review-overview-finished',
+  'review-pr', 'review-pr-frame', 'review-pr-next', 'review-pr-more', 'review-pr-classic', 'review-pr-indexing', 'review-pr-fallback', 'review-pr-unchanged', 'review-pr-no-page',
+  'output', 'output-comment', 'output-ask', 'output-viewed', 'output-making', 'output-slices', 'output-table', 'output-too-large', 'output-missing', 'output-didnt-run',
+  'buddy-chat', 'buddy-edit-fix', 'buddy-pipeline', 'buddy-voice', 'buddy-no-voice', 'rerun-sheet', 'rerun-sheet-pipeline',
+];
 const TAP_SCREENS = new Set([
   'home', 'home-empty', 'runs', 'phone-shell', 'new-run', 'new-run-pause-after', 'new-run-base', 'validate', 'rerun-patch', 'rerun-pause-after',
   'run-outputs', 'run-transcript', 'run-logs', 'run-commits', 'run-branches', 'run-slices', 'run-succeeded', 'run-running', 'run-failed', 'run-cancelled', 'run-cancel', 'run-call-failed', 'run-failed-step', 'run-reused',
+  ...PHONE_REVIEW,
   'run-slice', 'run-actions', 'run-steps', 'run-paused', 'run-paused-slice', 'run-pausing', 'run-will-pause', 'run-scrolled', 'run-feature-x',
 ]);
 
@@ -1682,8 +2158,12 @@ async function overflowProblems(page) {
   return page.evaluate(width => {
     const found = [];
     const main = document.querySelector('#lm main');
+    const sheet = document.querySelector('#lm dialog[open] .p-shb');
     const wider = (what, over) => over > 1 && found.push(`layout: at ${width}px ${what} is ${Math.round(over)}px too wide`);
     wider('the page', document.documentElement.scrollWidth - width);
+    if (sheet !== null) {
+      wider('the content of the sheet', sheet.scrollWidth - sheet.clientWidth);
+    }
     if (main !== null) {
       wider('the content of main', main.scrollWidth - main.clientWidth);
       if (found.length > 0) {
@@ -1698,12 +2178,12 @@ async function overflowProblems(page) {
   /* eslint-enable no-undef */
 }
 
-/** What is too small to tap: a button, link or field under 44 px high (a checkbox counts with its label). */
+/** What is too small to tap: a button, link or field under 44 px high (a checkbox counts with its label), a line of an output under 28 px. */
 async function tapProblems(page) {
   /* eslint-disable no-undef -- runs in the browser */
   return page.evaluate(() => [...document.querySelectorAll('#lm :is(a, button, select, summary, textarea, input:not([type=file]))')]
     .map(el => el.matches('input[type=checkbox], input[type=radio]') ? el.closest('label') ?? el : el)
-    .filter(el => el.checkVisibility() && el.getBoundingClientRect().height < 43.5)
+    .filter(el => el.checkVisibility() && el.getBoundingClientRect().height < (el.matches('.ovno, .ovj summary') ? 27.5 : 43.5))
     .map(el => `taps: ${el.tagName.toLowerCase()}.${el.className} "${(el.textContent ?? '').trim().slice(0, 30)}" is ${Math.round(el.getBoundingClientRect().height)}px high`));
   /* eslint-enable no-undef */
 }
@@ -1734,7 +2214,7 @@ async function shoot(url, list) {
         // Init scripts run in every frame; dyffle's sandboxed frame has no storage, so only the app's.
         // eslint-disable-next-line no-undef -- runs in the browser
         await context.addInitScript(stored => window === window.top && localStorage.setItem('limnos.theme', stored), theme.stored);
-        for (const screen of list.filter(s => (only === undefined || only.split(',').includes(s.name)) && (s.phoneOnly !== true || vp.name === 'phone'))) {
+        for (const screen of list.filter(s => (only === undefined || only.split(',').includes(s.name)) && (vp.name === 'phone' ? s.desktopOnly !== true : s.phoneOnly !== true))) {
           const label = `${screen.name}-${vp.name}-${theme.name}`;
           const found = [];
           const page = await context.newPage();
@@ -1762,8 +2242,9 @@ async function shoot(url, list) {
           page.on('requestfailed', request => {
             const reason = request.failure()?.errorText ?? '';
             // An open event stream is aborted when the page closes, and the tab's one stream
-            // (`/api/stream`) is closed on purpose whenever its topics change: not failures.
-            if (!(reason.includes('ERR_ABORTED') && /\/events|\/api\/stream\?/.test(request.url()))) {
+            // (`/api/stream`) is closed on purpose whenever its topics change: not failures. Nor is a
+            // dyffle page left while it still loads, for the next PR or its other view.
+            if (!(reason.includes('ERR_ABORTED') && /\/events|\/api\/stream\?|\/review-viewer\//.test(request.url()))) {
               found.push(`request failed: ${request.method()} ${request.url()} ${reason}`);
             }
           });
@@ -2265,7 +2746,7 @@ async function main() {
     }
     await rm(OUT, { recursive: true, force: true });
     await mkdir(OUT, { recursive: true });
-    const problems = await shoot(remote.url, reviewScreens(remote.run, remote.pr, remote.plain, remote.second));
+    const problems = await shoot(remote.url, onDesktop(reviewScreens(remote.run, remote.pr, remote.plain, remote.second)));
     console.log(`\nscreenshots in ${OUT}\n${problems.length} problem(s)`);
     process.exitCode = problems.length > 0 ? 1 : 0;
     return;
