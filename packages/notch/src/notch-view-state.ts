@@ -1,10 +1,12 @@
 /**
  * @entity notch-view-state
- * @holds What the MacBook notch shows at one moment: online and the activity (cold, dormant, smoulder (banked), erupt); the runs in the fire (at most 3), each with its scoping doc's name (absent without one), pipeline, mode, owned, its top-level steps and their status, the current stack's slices, progress, elapsed time, cost, commit count and newest short SHA, warning count and message count; the overflow count (+n); the ticker (the newest agent message, its run's doc name and pipeline and its time, or why there is none); the recent ended runs, each with its doc name and pipeline; today's cost; and the FORGED / CRACKED banner of a run that just ended.
+ * @holds What the MacBook notch shows at one moment: online and the activity (cold, dormant, smoulder (banked), erupt); the runs in the fire (at most 3), each with its scoping doc's name (absent without one), pipeline, mode, owned, its top-level steps and their status, the current stack's slices, progress, elapsed time, cost, commit count and newest short SHA, warning count and message count; the overflow count (+n); the ticker (the newest agent message, its run's doc name and pipeline and its time, or why there is none); the recent ended runs, each with its doc name and pipeline; today's cost; the FORGED / CRACKED banner of a run that just ended; and the ignites: the runs that just went into the fire after the notch connected, each with its doc name, pipeline, start and the age of its flare (queued back to back).
  * @invariant At most 3 runs; the rest are counted in `overflow`.
  * @invariant `progress` stays within 0..1 and never drops while a run is in the fire, also when a stack expands its slices.
  * @invariant A banner lasts a few seconds after its run ended, then the run leaves the fire.
  * @invariant Offline means the activity is cold.
+ * @invariant A run ignites once, only when it started after the notch saw its first run list; a run that was already in the fire never does.
+ * @invariant Ignites are oldest first, and a queued one starts 60 % of a flare after the one before it.
  * @dependsOn ui-api-contract, eruption-rhythm
  */
 import type { EruptionActivity, RerunMode } from '@limnos/ui/browser-kit';
@@ -97,6 +99,19 @@ export interface NotchBanner {
   readonly ageMs: number;
 }
 
+/** A run that just went into the fire: the run-start flare (IGNITED). */
+export interface NotchIgnite {
+  readonly runId: string;
+  readonly doc: NotchDoc;
+  readonly pipeline: string;
+  /** The run's own start (ISO). */
+  readonly startedAt: string;
+  /** Time since its flare started; negative while it waits for the flare before it. */
+  readonly ageMs: number;
+  /** Queued behind another flare: it skips its wind-up. */
+  readonly queued: boolean;
+}
+
 export interface NotchViewState {
   readonly online: boolean;
   readonly activity: NotchActivity;
@@ -109,6 +124,8 @@ export interface NotchViewState {
   readonly recent: readonly NotchRecent[];
   readonly todayCostUsd: number;
   readonly banner: NotchBanner | null;
+  /** The flares playing or queued, oldest first. */
+  readonly ignites: readonly NotchIgnite[];
 }
 
 /** The fields that only say how much time went by: they change on every projection. */

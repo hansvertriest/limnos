@@ -1,7 +1,7 @@
 /**
  * @mechanic notch-fold
  * @responsibility Fold the run list and the live frames of the runs in the fire into the notch model, and project that model at a moment in time into notch-view-state.
- * @hides A pure reducer plus a projection. Which runs are in the fire (running or paused, newest first, 3 shown, the rest +n); each run's scoping doc name, taken from its list summary (the engine names it); that each run's frames go through run-view-store's reducer; the latest message per run for the ticker, and the "no messages" case of a run this server doesn't own; progress (each top-level step counts 1, a stack the share of its slices that are done, never dropping); the current stack's slices; commit count and newest SHA across repos, the mode stamp and the warning count; keeping a just-ended run for its banner; recent runs; today's cost (the runs started on today's local date, a followed run at its live cost); the activity, mapped as on the homepage.
+ * @hides A pure reducer plus a projection. Which runs are in the fire (running or paused, newest first, 3 shown, the rest +n); each run's scoping doc name, taken from its list summary (the engine names it); that each run's frames go through run-view-store's reducer; the latest message per run for the ticker, and the "no messages" case of a run this server doesn't own; progress (each top-level step counts 1, a stack the share of its slices that are done, never dropping); the current stack's slices; commit count and newest SHA across repos, the mode stamp and the warning count; keeping a just-ended run for its banner; which runs ignite (new in the fire since the previous list, started recently), queuing back-to-back flares 60 % apart, and holding a just-ended run's banner until its flare has played; recent runs; today's cost (the runs started on today's local date, a followed run at its live cost); the activity, mapped as on the homepage.
  * @interface NotchFold: initial(); reduce(model, action) with the actions runs-list, run-frame, run-closed and online-changed; project(model, now) → notch-view-state; followed(model) → the run ids whose run topic to follow.
  * @dependsOn ui-browser-kit, run-view-store, run-view-state, ui-api-contract, notch-view-state
  * @rejected A second switch over engine events in the notch: status, reuse, patch and commits would be decoded twice and could disagree with the run page.
@@ -9,7 +9,7 @@
 import { RunViewReducer } from '@limnos/ui/browser-kit';
 import type { LiveNode, RunStreamFrame, RunSummary, RunViewState } from '@limnos/ui/browser-kit';
 import type {
-  NotchActivity, NotchBanner, NotchRecent, NotchRun, NotchSlice, NotchStack, NotchStep, NotchStepStatus, NotchTicker, NotchViewState,
+  NotchActivity, NotchBanner, NotchIgnite, NotchRecent, NotchRun, NotchSlice, NotchStack, NotchStep, NotchStepStatus, NotchTicker, NotchViewState,
 } from './notch-view-state';
 
 /** Runs shown in the fire; the rest are +n. */
@@ -17,6 +17,14 @@ export const SHOWN_RUNS = 3;
 /** How long a FORGED / CRACKED banner stays after its run ended. */
 export const BANNER_MS = 10_000;
 const RECENT_RUNS = 8;
+/** How long the run-start flare plays. */
+export const IGNITE_MS = 2000;
+/** How long the name stays in the ear after the flare settled. */
+export const IGNITE_HOLD_MS = 2500;
+/** A flare that starts while another plays waits until that one is this far along. */
+export const IGNITE_QUEUE_MS = 0.6 * IGNITE_MS;
+/** A run new to the list ignites only when it started this recently (not one found after a reconnect). */
+const IGNITE_FRESH_MS = 30_000;
 
 interface Heard {
   readonly seq: number;
@@ -35,8 +43,15 @@ export interface NotchModel {
   readonly heard: Readonly<Record<string, Heard>>;
   /** The highest progress each run reached, so it never drops. */
   readonly peaks: Readonly<Record<string, number>>;
-  /** When each just-ended run ended (ms). */
+  /** When each just-ended run ended (ms); later than it did while its flare still plays, so its banner follows the flare. */
   readonly ended: Readonly<Record<string, number>>;
+  /** When each just-started run's flare starts (ms), and whether it was queued behind another. */
+  readonly ignited: Readonly<Record<string, Ignition>>;
+}
+
+interface Ignition {
+  readonly at: number;
+  readonly queued: boolean;
 }
 
 export type NotchAction =
@@ -51,7 +66,7 @@ export class NotchFold {
   private readonly runView = new RunViewReducer();
 
   public initial(): NotchModel {
-    return { online: true, runs: null, views: {}, heard: {}, peaks: {}, ended: {} };
+    return { online: true, runs: null, views: {}, heard: {}, peaks: {}, ended: {}, ignited: {} };
   }
 
   public reduce(model: NotchModel, action: NotchAction): NotchModel {
@@ -87,12 +102,13 @@ export class NotchFold {
       recent: recentOf(model.runs ?? [], now),
       todayCostUsd: todayCost(model, now),
       banner: bannerOf(model, now),
+      ignites: ignitesOf(model, now),
     };
   }
 
   private list(model: NotchModel, runs: readonly RunSummary[], at: number): NotchModel {
     const byId = new Map(runs.map(run => [run.id, run]));
-    let next: NotchModel = { ...model, runs };
+    let next: NotchModel = { ...model, runs, ignited: ignite(model, runs, at) };
     for (const [id, view] of Object.entries(model.views)) {
       if (id in next.ended) {
         continue;
@@ -103,7 +119,7 @@ export class NotchFold {
       } else if (summary.status === 'succeeded' || summary.status === 'failed') {
         // The list saw it end before its stream did: end the view with the list's word on it.
         const ended = { ...view, run: { ...view.run, status: summary.status, costUsd: summary.costUsd, ...summary.durationMs !== undefined ? { durationMs: summary.durationMs } : {} } };
-        next = { ...next, views: { ...next.views, [id]: ended }, ended: { ...next.ended, [id]: at } };
+        next = { ...next, views: { ...next.views, [id]: ended }, ended: { ...next.ended, [id]: endOf(next, id, at) } };
       }
     }
     return prune(next, at);
@@ -138,7 +154,7 @@ export class NotchFold {
     }
     const status = view.run.status;
     if ((status === 'succeeded' || status === 'failed') && !(runId in next.ended)) {
-      next = { ...next, ended: { ...next.ended, [runId]: at } };
+      next = { ...next, ended: { ...next.ended, [runId]: endOf(next, runId, at) } };
     }
     return prune(next, at);
   }
@@ -151,19 +167,63 @@ function inFire(model: NotchModel): readonly RunSummary[] {
 }
 
 function forget(model: NotchModel, id: string): NotchModel {
-  if (!(id in model.views) && !(id in model.heard) && !(id in model.peaks) && !(id in model.ended)) {
+  if (!(id in model.views) && !(id in model.heard) && !(id in model.peaks) && !(id in model.ended) && !(id in model.ignited)) {
     return model;
   }
   const { [id]: _view, ...views } = model.views;
   const { [id]: _heard, ...heard } = model.heard;
   const { [id]: _peak, ...peaks } = model.peaks;
   const { [id]: _ended, ...ended } = model.ended;
-  return { ...model, views, heard, peaks, ended };
+  const { [id]: _ignited, ...ignited } = model.ignited;
+  return { ...model, views, heard, peaks, ended, ignited };
 }
 
-/** Drops the ended runs whose banner is over. */
+/**
+ * The ignitions after a new list: every run in the fire that the previous list didn't have and
+ * that started recently gets a flare, queued after the newest one while that is less than
+ * IGNITE_QUEUE_MS along. The first list ignites nothing: those runs were already burning.
+ */
+function ignite(model: NotchModel, runs: readonly RunSummary[], at: number): Readonly<Record<string, Ignition>> {
+  if (model.runs === null) {
+    return model.ignited;
+  }
+  const known = new Set(model.runs.map(run => run.id));
+  const fresh = runs
+    .filter(run => (run.status === 'running' || run.status === 'paused') && !known.has(run.id) && !(run.id in model.ignited))
+    .filter(run => {
+      const start = Date.parse(run.startedAt);
+      return Number.isNaN(start) || at - start <= IGNITE_FRESH_MS;
+    })
+    .sort((a, b) => a.startedAt.localeCompare(b.startedAt));
+  if (fresh.length === 0) {
+    return model.ignited;
+  }
+  const ignited = { ...model.ignited };
+  let last = Math.max(Number.NEGATIVE_INFINITY, ...Object.values(ignited).map(i => i.at));
+  for (const run of fresh) {
+    const queued = at < last + IGNITE_QUEUE_MS;
+    const start = queued ? last + IGNITE_QUEUE_MS : at;
+    ignited[run.id] = { at: start, queued };
+    last = start;
+  }
+  return ignited;
+}
+
+/** When a run that ends at `at` counts as ended: after its flare, if that still plays. */
+function endOf(model: NotchModel, id: string, at: number): number {
+  const ignition = model.ignited[id];
+  return ignition === undefined ? at : Math.max(at, ignition.at + IGNITE_MS);
+}
+
+/** Drops the ended runs whose banner is over, and the flares that are over. */
 function prune(model: NotchModel, at: number): NotchModel {
   let next = model;
+  for (const [id, ignition] of Object.entries(model.ignited)) {
+    if (at - ignition.at > IGNITE_MS + IGNITE_HOLD_MS) {
+      const { [id]: _over, ...ignited } = next.ignited;
+      next = { ...next, ignited };
+    }
+  }
   for (const [id, endedAt] of Object.entries(model.ended)) {
     if (at - endedAt > BANNER_MS) {
       next = forget(next, id);
@@ -424,7 +484,7 @@ function todayCost(model: NotchModel, now: number): number {
 function bannerOf(model: NotchModel, now: number): NotchBanner | null {
   let newest: { id: string; at: number } | undefined;
   for (const [id, at] of Object.entries(model.ended)) {
-    if (now - at <= BANNER_MS && (newest === undefined || at > newest.at)) {
+    if (now >= at && now - at <= BANNER_MS && (newest === undefined || at > newest.at)) {
       newest = { id, at };
     }
   }
@@ -436,4 +496,21 @@ function bannerOf(model: NotchModel, now: number): NotchBanner | null {
   const ok = view.run.status === 'succeeded';
   const failed = run.steps.find(step => step.status === 'failed');
   return { kind: ok ? 'forged' : 'cracked', run, failedAt: ok ? null : failed?.label ?? null, ageMs: Math.max(0, now - newest.at) };
+}
+
+/**
+ * The flares to show, oldest first: each one until its name hold is over, or, when its run already
+ * ended, until the flare itself is (then the banner takes over).
+ */
+function ignitesOf(model: NotchModel, now: number): readonly NotchIgnite[] {
+  return Object.entries(model.ignited)
+    .filter(([id, ignition]) => now - ignition.at <= (id in model.ended ? IGNITE_MS : IGNITE_MS + IGNITE_HOLD_MS))
+    .sort(([, a], [, b]) => a.at - b.at)
+    .flatMap(([id, ignition]) => {
+      const summary = model.runs?.find(run => run.id === id);
+      if (summary === undefined) {
+        return [];
+      }
+      return [{ runId: id, doc: summary.scopingDoc ?? null, pipeline: summary.pipeline, startedAt: summary.startedAt, ageMs: now - ignition.at, queued: ignition.queued }];
+    });
 }

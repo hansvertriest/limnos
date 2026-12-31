@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { RunSummary } from '@limnos/ui/browser-kit';
-import { BANNER_MS, NotchFold } from './notch-fold';
+import { BANNER_MS, IGNITE_HOLD_MS, IGNITE_MS, IGNITE_QUEUE_MS, NotchFold } from './notch-fold';
 import type { NotchAction, NotchModel } from './notch-fold';
 import { event, iso, node, NOW, stackView, summary, view } from './notch-fixtures.test-support';
 
@@ -185,5 +185,64 @@ describe('notch-fold', () => {
     expect(fold.project(before, NOW).recent[0]?.doc).toBeNull();
     const after = fold.reduce(before, frame('a', { type: 'snapshot', seq: 1, view: view('a', [node('fix', 0, { status: 'running' })]) }));
     expect(fold.project(after, NOW).runs[0]?.doc).toBeNull();
+  });
+
+  describe('ignite', () => {
+    const fresh = (id: string, at: number, overrides: Partial<RunSummary> = {}): RunSummary => summary(id, { startedAt: iso(at), ...overrides });
+
+    it('does not ignite the runs already in the fire when the notch connects', () => {
+      const model = apply(list([summary('a'), summary('b', { status: 'paused' })]));
+      expect(fold.project(model, NOW).ignites).toEqual([]);
+    });
+
+    it('ignites a run that newly appears in the fire, with its doc, pipeline and start, until its name hold is over', () => {
+      const model = apply(list([summary('a')]), list([summary('a'), fresh('n', NOW, { scopingDoc: 'checkout-v2', pipeline: 'forge-std' })], NOW));
+      expect(fold.project(model, NOW + 500).ignites).toEqual([
+        { runId: 'n', doc: 'checkout-v2', pipeline: 'forge-std', startedAt: iso(NOW), ageMs: 500, queued: false },
+      ]);
+      expect(fold.project(model, NOW + IGNITE_MS + IGNITE_HOLD_MS + 1).ignites).toEqual([]);
+      // Seen again in a later list, it doesn't ignite twice.
+      const again = fold.reduce(model, list([summary('a'), fresh('n', NOW)], NOW + 100));
+      expect(fold.project(again, NOW + 200).ignites.map(i => i.ageMs)).toEqual([200]);
+    });
+
+    it('ignites from the first list after an empty one, but not a stale run found after a reconnect', () => {
+      expect(fold.project(apply(list([]), list([fresh('n', NOW)], NOW)), NOW).ignites.map(i => i.runId)).toEqual(['n']);
+      expect(fold.project(apply(list([]), list([fresh('old', NOW - 120_000)], NOW)), NOW).ignites).toEqual([]);
+      expect(fold.project(apply(list([]), list([fresh('done', NOW, { status: 'succeeded' })], NOW)), NOW).ignites).toEqual([]);
+    });
+
+    it('queues a back-to-back start until the flare before it is 60 % along, skipping its wind-up', () => {
+      const model = apply(list([]), list([fresh('a', NOW)], NOW), list([fresh('a', NOW), fresh('b', NOW + 300)], NOW + 300));
+      const ignites = fold.project(model, NOW + 600).ignites;
+      expect(ignites.map(i => [i.runId, i.ageMs, i.queued])).toEqual([['a', 600, false], ['b', 600 - IGNITE_QUEUE_MS, true]]);
+      // A start after the queue point plays in full.
+      const late = fold.reduce(model, list([fresh('a', NOW), fresh('b', NOW + 300), fresh('c', NOW + 4000)], NOW + 4000));
+      expect(fold.project(late, NOW + 4000).ignites.at(-1)).toMatchObject({ runId: 'c', ageMs: 0, queued: false });
+      // Two runs in one list queue one after the other.
+      const both = apply(list([]), list([fresh('x', NOW), fresh('y', NOW + 1)], NOW));
+      expect(fold.project(both, NOW).ignites.map(i => [i.runId, i.ageMs])).toEqual([['x', 0], ['y', -IGNITE_QUEUE_MS]]);
+    });
+
+    it('ignites a 4th run; the fire still shows 3 and counts the oldest as +1', () => {
+      const three = ['a', 'b', 'c'].map((id, i) => summary(id, { startedAt: iso(NOW - (5 - i) * 60_000) }));
+      const model = apply(list(three), list([...three, fresh('d', NOW)], NOW));
+      const state = fold.project(model, NOW + 100);
+      expect(state.ignites.map(i => i.runId)).toEqual(['d']);
+      expect(state.runs.map(r => r.id)).toEqual(['d', 'c', 'b']);
+      expect(state.overflow).toBe(1);
+    });
+
+    it('lets a run that ends during its flare finish the flare, then shows its banner for the full time', () => {
+      const started = apply(list([]), list([fresh('a', NOW)], NOW), frame('a', { type: 'snapshot', seq: 1, view: view('a', [node('only', 0, { status: 'running' })]) }, NOW));
+      const ended = fold.reduce(started, frame('a', event('a', NOW + 500, { type: 'RunFinished', durationMs: 500, costUsd: 0.1 }), NOW + 500));
+      const during = fold.project(ended, NOW + 1000);
+      expect(during.ignites.map(i => i.runId)).toEqual(['a']);
+      expect(during.banner).toBeNull();
+      const after = fold.project(ended, NOW + IGNITE_MS + 100);
+      expect(after.ignites).toEqual([]);
+      expect(after.banner).toMatchObject({ kind: 'forged', ageMs: 100 });
+      expect(fold.project(ended, NOW + IGNITE_MS + BANNER_MS).banner).not.toBeNull();
+    });
   });
 });

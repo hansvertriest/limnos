@@ -20,7 +20,7 @@ function run(id: string, overrides: Partial<NotchRun> = {}): NotchRun {
 
 const idle: NotchViewState = {
   online: true, activity: 'smoulder', runs: [], overflow: 0, ticker: { kind: 'idle' },
-  recent: [{ id: 'r', doc: null, pipeline: 'scope-to-pr', ok: true, costUsd: 0.8, durationMs: 600_000, agoMs: 3_600_000 }], todayCostUsd: 2.4, banner: null,
+  recent: [{ id: 'r', doc: null, pipeline: 'scope-to-pr', ok: true, costUsd: 0.8, durationMs: 600_000, agoMs: 3_600_000 }], todayCostUsd: 2.4, banner: null, ignites: [],
 };
 
 const STATES: Record<string, NotchViewState> = {
