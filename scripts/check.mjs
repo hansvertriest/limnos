@@ -670,6 +670,56 @@ function screens(runs) {
     ...reviewScreens(runs.parent),
     ...stepScreens(runs.parent, runs.paused, runs.large),
     ...pipelineScreens(runs.rerun),
+    ...baseScreens(runs.rerun, runs.parent),
+  ];
+}
+
+/**
+ * The review base toggle, on the reforge rerun (its default is the run base): "vs parent run" and
+ * "vs main" in the PR header; picking the parent writes `base=parent`, and a picker click keeps it.
+ * The check's commands are deterministic, so a regenerated slice equals its parent's: against the
+ * parent it has no changes. On the first run, a stale `base=parent` (422) is dropped from the URL.
+ */
+function baseScreens(rerunId, parentId, pr = 'app:2', other = 'app:1') {
+  const review = (runId, query) => `#/run/${runId}/review?${new URLSearchParams(query).toString()}`;
+  const toggle = '.rvfh .segb[aria-label="Review base"]';
+  const urlBase = () => new URLSearchParams(location.hash.split('?')[1] ?? '').get('base'); // eslint-disable-line no-undef -- runs in the browser
+  return [
+    { name: 'review-base', hash: review(rerunId, { subject: pr }), act: async page => {
+      await reviewReady(page, pr);
+      await page.waitForSelector(toggle, { timeout: 10000 }).catch(() => {
+        throw new Error('a rerun\'s review shows no review base toggle');
+      });
+      const labels = await page.locator(`${toggle} a`).allTextContents();
+      const on = await page.locator(`${toggle} a.on`).allTextContents();
+      if (labels.join('|') !== 'vs parent run|vs main' || on.join('|') !== 'vs main') {
+        throw new Error(`the base toggle reads ${JSON.stringify(labels)} with ${JSON.stringify(on)} on, not "vs parent run" and "vs main" with "vs main" on`);
+      }
+    } },
+    { name: 'review-base-parent', hash: review(rerunId, { subject: pr }), act: async page => {
+      await reviewReady(page, pr);
+      await collapseBuddy(page);
+      await page.locator(`${toggle} a`, { hasText: 'vs parent run' }).click();
+      await page.waitForFunction(`(${urlBase.toString()})() === 'parent'`, undefined, { timeout: 5000 });
+      await page.waitForSelector(`${toggle}[data-base="parent"]`, { timeout: 10000 }).catch(() => {
+        throw new Error('picking "vs parent run" did not show the PRs against the parent');
+      });
+      await pickPr(page, other);
+      await page.waitForSelector(`.rvk .rvki.on[data-pr="${other}"]`, { state: 'attached', timeout: 10000 });
+      if (await page.evaluate(urlBase) !== 'parent') {
+        throw new Error('a picker click dropped the review base from the URL');
+      }
+      await page.waitForSelector(`${toggle}[data-base="parent"]`, { timeout: 10000 });
+    } },
+    { name: 'review-base-stale', hash: review(parentId, { subject: other, base: 'parent' }), expect: [{ method: 'GET', path: `/api/runs/${parentId}/review`, status: 422 }], act: async page => {
+      await page.waitForSelector(`.rvk .rvki.on[data-pr="${other}"]`, { state: 'attached', timeout: WAIT });
+      await page.waitForFunction(`(${urlBase.toString()})() === null`, undefined, { timeout: 10000 }).catch(() => {
+        throw new Error('a stale base=parent on a run without a parent stayed in the URL');
+      });
+      if (await page.locator(toggle).count() > 0) {
+        throw new Error('a first run\'s review shows the review base toggle');
+      }
+    } },
   ];
 }
 
@@ -1057,9 +1107,10 @@ const WAIT = remote ? 240000 : 30000;
 async function viewerFrame(page, pr, view = 'diff') {
   const frame = page.locator('iframe.rvf');
   await frame.waitFor({ timeout: WAIT });
-  const tail = `/${encodeURIComponent(pr)}/${view === 'diff' ? 'diff' : ''}`;
+  // The viewer path ends `<pr>/<base>/` (the map) or `<pr>/<base>/diff`, the base it was made for.
+  const tails = ['run', 'parent'].map(base => `/${encodeURIComponent(pr)}/${base}/${view === 'diff' ? 'diff' : ''}`);
   // eslint-disable-next-line no-undef -- runs in the browser
-  await page.waitForFunction(end => document.querySelector('iframe.rvf')?.getAttribute('src')?.endsWith(end) === true, tail, { timeout: 10000 }).catch(async () => {
+  await page.waitForFunction(ends => ends.some(end => document.querySelector('iframe.rvf')?.getAttribute('src')?.endsWith(end) === true), tails, { timeout: 10000 }).catch(async () => {
     throw new Error(`the frame shows ${await frame.getAttribute('src')}, not the ${view} page of ${pr}`);
   });
   const handle = await frame.elementHandle();
