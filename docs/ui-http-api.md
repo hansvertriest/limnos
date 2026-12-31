@@ -73,8 +73,8 @@ All under `/api`.
 | `PUT /runs/:id/steps/:path/review/overall` | `{ text }` | `200 OutputReview` with the step's overall comment (`''` clears it) |
 | `PUT /runs/:id/steps/:path/review/viewed` | `{ output, viewed }` | `200 OutputReview`; the mark is stamped with the output's current hash and drops when the output changes |
 | `GET /runs/:id/review/:repo/buddy` | | `BuddyView`: the PR's Review Buddy conversation and fix list (see [Review Buddy](#review-buddy)) |
-| `POST /runs/:id/review/:repo/buddy/start` | | `200 BuddyView`; starts the greeting turn when the conversation is empty and no turn runs, else does nothing |
-| `POST /runs/:id/review/:repo/buddy/messages` | `{ text, context?, voice? }` | `202 BuddyView` with the user's entry (`voice: true` when it was said, not typed); the reply streams on the buddy stream. `409` while a turn runs, `400` for empty text |
+| `POST /runs/:id/review/:repo/buddy/start` | `{ base? }` | `200 BuddyView`; starts the greeting turn when the conversation is empty and no turn runs, else does nothing. `base` (`run` or `parent`, ignored for a step) is the review base the PR is shown against; it becomes the base the buddy reads the PR against, so the UI sends one on every switch. `400` for another value, `422` for a base the run doesn't offer |
+| `POST /runs/:id/review/:repo/buddy/messages` | `{ text, context?, voice?, base? }` | `202 BuddyView` with the user's entry (`voice: true` when it was said, not typed); the reply streams on the buddy stream. `409` while a turn runs, `400` for empty text or a `base` that isn't `run` or `parent`, `422` for a base the run doesn't offer. Without `base` the PR is read against the base last shown |
 | `POST /runs/:id/review/:repo/buddy/stop` | | `200 BuddyView` once the running turn (if any) has stopped |
 | `POST /runs/:id/review/:repo/buddy/finish` | | `200 BuddyView` with `done: true`: Finish review, without the model. A running turn is stopped first, pending cards are declined, and a `done` entry (its summary says how many fixes) shows the whole fix list; an earlier `done` entry becomes a one-line note. The buddy's `finish_review` tool does the same. Already done: nothing changes |
 | `POST /runs/:id/review/:repo/buddy/proposals/:pid` | `{ decision: 'log' \| 'decline' }` | `200 BuddyView`: Log fix or No change on a card; `409` when it is no longer pending |
@@ -151,7 +151,9 @@ comments or its buddy log, so one set of comments and fixes serves both bases. A
 removed line (`side: LEFT`) has a line number of the base's side, so it is stamped with the base
 commit it was made against (`baseCommit`, in the stored review); under another base `review.json`
 answers it with `outsideDiff: true`, the buddy reads it as made against another base, and a page
-saving it back changes only its text. Head-side comments are the same under both bases.
+saving it back changes only its text. Head-side comments are the same under both bases. Viewed marks
+are kept per file diff (dyffle stores each file's diff hash), so a file may need viewing under each
+base.
 
 - `run`: the run's own base, as above (a slice PR against slice n−1's head). The label is
   `vs <base ref>`, e.g. "vs main".
@@ -181,7 +183,8 @@ saving it back changes only its text. Head-side comments are the same under both
   compared with the parent's plain slice tip, which also holds the earlier slices' changes, and the
   screen notes "couldn't replay the parent's slice: vs parent's slice tip".
 - Caches are keyed by the resolved base and head SHAs, so switching back and forth is served from
-  cache. The viewer path carries the base as a segment (`/review-viewer/<token>/<run>/<pr>/<base>/`),
+  cache. The viewer path carries the base as a segment (`/review-viewer/<token>/<run>/<pr>/<base>/`;
+  a path without it answers `308` to the same page under the run's default base, an unknown base `404`),
   and so does the PR page's stream topic. The buddy's `start` and `messages` bodies take `base?`,
   and the buddy reads the PR against it; a switch adds a short note and the new diff to its next prompt.
 
@@ -386,7 +389,7 @@ Each topic is a `t` query parameter holding a JSON topic, 1 to 8 of them:
 | `{"kind":"runs"}` | the run list | `GET /api/events` |
 | `{"kind":"run","runId":"…","after":12}` | one run; with `after`, only the events after that `seq` (a reconnect needs no snapshot) | `GET /api/runs/:id/events` |
 | `{"kind":"buddy","runId":"…","pr":"app:2"}` | a review subject's Review Buddy: `pr` is its subject key, a PR's id (`app:2`) or a step's `~steps/<path>` (`~steps/build/02-auth-api/implement`) | `GET /api/runs/:id/review/:pr/buddy/events`, or `GET /api/runs/:id/steps/:path/buddy/events` for a step |
-| `{"kind":"viewer","runId":"…","pr":"app:2"}` | what changes for the PR's dyffle page: `status` (checks indexing), `views` (a new head), `review` (a saved review) | the page's own `events` |
+| `{"kind":"viewer","runId":"…","pr":"app:2","base":"parent"}` | what changes for the PR's dyffle page under that review base (`run` or `parent`; absent: the run's default): `status` (checks indexing), `views` (a new head), `review` (a saved review, under either base). A base the run doesn't offer is a topic not found (`closed` with `missing`) | the page's own `events` |
 
 A topic's key is `runs`, `run:<runId>` or `<kind>:<runId>:<pr>`. The stream sends two SSE events:
 

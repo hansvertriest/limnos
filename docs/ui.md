@@ -176,8 +176,10 @@ the top of its branches (see [Review (dyffle)](ui-http-api.md#review-dyffle)).
   main** (a new slice or repo), **parent's commit is gone: vs main**, or **couldn't replay the
   parent's slice: vs parent's slice tip** (a slice compared with the parent's plain slice tip,
   earlier slices' changes included). Against the parent a slice shows only its own change, not an
-  earlier slice's again. Comments, viewed marks and the
-  buddy's conversation and fix list are the same under both bases; the buddy reads the PR against
+  earlier slice's again. Comments on new and unchanged lines and the
+  buddy's conversation and fix list are the same under both bases; a comment on a removed line
+  shows outside the diff under the base it wasn't made against. Viewed marks are kept per file
+  diff, so a file may need viewing under each base. The buddy reads the PR against
   the base shown (see [Review base](ui-http-api.md#review-base)).
 - **Phone.** The list and the pane stack: the list first, a file or symbol opens full width with
   **‹ Review** back.
