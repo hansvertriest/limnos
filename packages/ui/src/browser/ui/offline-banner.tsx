@@ -1,5 +1,10 @@
-/** The banner of the offline state, with Retry. */
+import { phone } from '../services';
+
+/** The banner of the offline state, with Retry. On a phone the shell shows its own strip, for every screen. */
 export function OfflineBanner({ onRetry }: { readonly onRetry: () => void }) {
+  if (phone.value) {
+    return null;
+  }
   return (
     <div class="ban">
       <i class="g F" />

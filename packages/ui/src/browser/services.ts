@@ -12,6 +12,7 @@ import { ReviewStore } from './state/review-store';
 import { RunsListStore, RunViewStore } from './state/run-view-store';
 import { ViewerBridge } from './state/viewer-bridge';
 import { storedModePreference, VoiceStore } from './state/voice-store';
+import { phoneSignal } from './ui/phone/phone-media';
 import { Theme } from './ui/theme';
 import { RundownFeed } from './voice/rundown-feed';
 import { browserEngines, SpeechPlayback } from './voice/speech-playback';
@@ -22,6 +23,8 @@ export const router = new UiRouter();
 export const runsList = new RunsListStore(api);
 export const runView = new RunViewStore(api);
 export const theme = new Theme();
+/** Whether the UI shows as a phone: the one switch (r47). */
+export const phone = phoneSignal(window);
 /** The open review: the run's Steps group and PRs, and the subject shown. */
 export const review = new ReviewStore(api);
 /** The Review Buddy of the subject shown: a PR or a step. */

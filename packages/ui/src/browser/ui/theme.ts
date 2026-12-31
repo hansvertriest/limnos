@@ -14,7 +14,11 @@ export class Theme {
   }
 
   public toggle(): void {
-    this.current.value = this.current.value === 'basalt' ? 'ash' : 'basalt';
+    this.set(this.current.value === 'basalt' ? 'ash' : 'basalt');
+  }
+
+  public set(name: ThemeName): void {
+    this.current.value = name;
     try {
       localStorage.setItem(KEY, this.current.value);
     } catch {

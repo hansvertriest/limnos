@@ -1,19 +1,21 @@
-import { useEffect, useRef } from 'preact/hooks';
+import { useEffect, useLayoutEffect, useRef } from 'preact/hooks';
 import { pageKey } from '../router/ui-router';
 import type { Route } from '../router/ui-router';
-import { api, router, runsList, theme } from '../services';
+import { api, phone, router, runsList, theme } from '../services';
 import { Logo } from './glyph';
 import { HomeScreen } from './home-screen';
 import { NewRunScreen } from './new-run-screen';
+import { PhoneShell } from './phone/phone-shell';
 import { RerunScreen } from './rerun-screen';
 import { ReviewScreen } from './review-screen';
 import { RunScreen } from './run-screen';
 import { RunsScreen } from './runs-screen';
 import { ValidateScreen } from './validate-screen';
 
-/** The shell: top bar (nav, server state, theme) and the screen the route names. */
+/** The app: the theme, the run list and the shell that fits the screen, a phone's or the desktop's. */
 export function App() {
   const route = router.route.value;
+  const isPhone = phone.value;
   const light = theme.name.value === 'ash';
   useEffect(() => {
     runsList.start();
@@ -24,6 +26,16 @@ export function App() {
     const root = document.getElementById('lm');
     root?.classList.toggle('ash', light);
   }, [light]);
+  // Before the first paint, so no desktop layout flashes by.
+  useLayoutEffect(() => {
+    document.getElementById('lm')?.classList.toggle('phone', isPhone);
+  }, [isPhone]);
+  return isPhone ? <PhoneShell route={route} /> : <DesktopShell route={route} />;
+}
+
+/** The desktop's shell: top bar (nav, server state, theme) and the screen the route names. */
+function DesktopShell({ route }: { readonly route: Route }) {
+  const light = theme.name.value === 'ash';
   // A new screen or run opens at the top; a new node or tab on the same run keeps the user's place.
   const main = useRef<HTMLElement>(null);
   const page = pageKey(route);

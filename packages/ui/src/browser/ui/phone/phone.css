@@ -1,0 +1,146 @@
+/* Limnos on a phone. The one switch is the `phone` signal (phone-media.ts), mirrored as `#lm.phone`:
+   no stylesheet asks for the width itself. The phone's own classes start with `p-`.
+   The frame is a column as tall as the screen: top bar, offline strip, one scroller, bottom bar. */
+#lm.phone{height:100vh;height:100dvh;font-size:14px;line-height:1.42;-webkit-text-size-adjust:100%;-webkit-tap-highlight-color:transparent;--gut-l:env(safe-area-inset-left,0px);--gut-r:env(safe-area-inset-right,0px);--gut-b:env(safe-area-inset-bottom,0px)}
+/* Faint text and red are lifted so they read at phone sizes. */
+#lm.phone:not(.ash){--ft:#7d756d;--fl:#d0594d}
+#lm.phone.ash{--ft:#7d746a;--em:#c8430f}
+#lm.phone a,#lm.phone button,#lm.phone summary{touch-action:manipulation}
+#lm.phone :focus-visible{outline:2px solid var(--em);outline-offset:-2px}
+#lm.phone input[type=text],#lm.phone select,#lm.phone textarea{font-size:16px;min-height:44px}
+#lm.phone code,#lm.phone .mono{font-size:13px;overflow-wrap:anywhere}
+@media (prefers-reduced-motion:reduce){
+  #lm.phone *,#lm.phone *::before,#lm.phone *::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}
+}
+
+/* Bars: their background runs edge to edge, their content keeps to 640 px, like the page. */
+#lm.phone .p-top{flex:none;display:flex;align-items:center;gap:2px;min-height:calc(52px + env(safe-area-inset-top,0px));padding:env(safe-area-inset-top,0px) max(6px + var(--gut-r),(100% - 640px)/2) 0 max(6px + var(--gut-l),(100% - 640px)/2);border-bottom:1px solid var(--ln);background:var(--pn)}
+#lm.phone .p-top.root{gap:10px;padding-left:max(16px + var(--gut-l),(100% - 640px)/2);padding-right:max(16px + var(--gut-r),(100% - 640px)/2)}
+#lm.phone .p-top svg{flex:none}
+#lm.phone .p-tt{flex:1;min-width:0}
+#lm.phone .p-tt h1{margin:0;font-weight:600;font-size:15px;line-height:1.25;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#lm.phone .p-t2{font-size:12px;color:var(--dm);line-height:1.3;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#lm.phone .p-ib{width:44px;height:44px;flex:none;display:grid;place-items:center;font-size:20px;text-align:center;text-decoration:none;color:inherit}
+#lm.phone main.p-ct{display:block;flex:1;min-height:0;overflow-x:hidden;overflow-y:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;padding:0 var(--gut-r) 0 var(--gut-l)}
+#lm.phone .p-in{max-width:640px;margin:0 auto;padding-bottom:18px}
+#lm.phone main.p-fill{display:flex;flex-direction:column;flex:1;min-height:0;overflow:hidden}
+#lm.phone .p-fill>*{flex:1;min-height:0}
+#lm.phone .dim{opacity:.5;pointer-events:none}
+#lm.phone .p-bar.dim{opacity:1}
+#lm.phone .p-bar.dim>*{opacity:.45}
+#lm.phone .p-bar{flex:none;display:flex;gap:8px;align-items:center;padding:8px max(12px + var(--gut-r),(100% - 640px)/2) calc(8px + var(--gut-b)) max(12px + var(--gut-l),(100% - 640px)/2);border-top:1px solid var(--ln);background:var(--pn)}
+#lm.phone .p-nav{flex:none;display:flex;gap:0;padding:4px max(4px + var(--gut-r),(100% - 640px)/2) calc(4px + var(--gut-b)) max(4px + var(--gut-l),(100% - 640px)/2);border-top:1px solid var(--ln);background:var(--pn)}
+#lm.phone .p-bar:has(+.p-nav){padding-bottom:8px}
+#lm.phone .p-edge{flex:none;height:var(--gut-b)}
+#lm.phone .p-tab{flex:1;height:48px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;font-size:11px;color:var(--dm);text-align:center;text-decoration:none}
+#lm.phone .p-tab.on{color:var(--em)}
+#lm.phone .p-offline{flex:none;display:flex;gap:10px;align-items:center;margin:10px max(12px + var(--gut-r),(100% - 640px)/2) 10px max(12px + var(--gut-l),(100% - 640px)/2);padding:6px 6px 6px 14px;min-height:52px;border-radius:12px;font-size:13px;background:color-mix(in srgb,var(--fl) 14%,var(--bg))}
+/* On its side a phone has little height: the top bar gives some back. */
+@media (orientation:landscape){
+  #lm.phone .p-top{min-height:calc(44px + env(safe-area-inset-top,0px))}
+}
+
+/* Pieces: buttons, links, rows, segments. */
+#lm.phone .p-m{flex:1;min-width:0;overflow-wrap:anywhere}
+#lm.phone .p-chev{color:var(--ft);font-size:18px;flex:none}
+#lm.phone .p-pad{padding:14px 16px}
+#lm.phone .p-b{min-height:44px;border-radius:10px;padding:0 14px;display:inline-flex;align-items:center;justify-content:center;gap:7px;font-weight:600;font-size:14px;border:1px solid var(--ln2);white-space:nowrap;text-align:center;text-decoration:none;color:inherit}
+#lm.phone .p-b.go{background:var(--em);color:var(--ink-on-em);border-color:var(--em)}
+#lm.phone .p-b.grow{flex:1;min-width:0;white-space:normal;overflow-wrap:anywhere;padding-top:4px;padding-bottom:4px;line-height:1.25}
+#lm.phone .p-b.bad{color:var(--fl);border-color:color-mix(in srgb,var(--fl) 55%,transparent)}
+#lm.phone .p-b.bad.solid{background:var(--fl);border-color:var(--fl);color:#fff}
+#lm.phone .p-b.sq{width:44px;padding:0;flex:none;font-size:18px}
+#lm.phone .p-b[disabled]{opacity:.4}
+#lm.phone .p-lnk{color:var(--em);font-weight:600;font-size:13px;min-height:44px;padding:0 10px;display:inline-flex;align-items:center;flex:none;text-decoration:none}
+#lm.phone .p-lab{font-weight:600;margin:0 0 6px;font-size:14px}
+#lm.phone .p-row{display:flex;gap:10px;align-items:center;width:100%;min-height:52px;padding:8px 16px;border-bottom:1px solid var(--ln);text-decoration:none;color:inherit}
+#lm.phone .p-row .g,#lm.phone .p-offline .g{width:11px;height:11px}
+#lm.phone .p-seg{display:flex;border:1px solid var(--ln2);border-radius:10px;padding:2px}
+#lm.phone .p-seg button{flex:1;min-height:44px;border-radius:8px;text-align:center;color:var(--dm)}
+#lm.phone .p-seg .on{background:var(--rs);color:var(--tx)}
+
+/* The sheet: the dialog is the backdrop, sized to what the keyboard leaves visible. */
+#lm.phone dialog.p-sheet{position:fixed;inset:var(--vv-top,0px) 0 auto 0;width:100%;max-width:none;height:var(--vv-height,100dvh);max-height:none;margin:0;padding:0;border:0;background:rgba(0,0,0,.55);color:var(--tx);flex-direction:column;justify-content:flex-end;overflow:hidden}
+#lm.phone dialog.p-sheet[open]{display:flex}
+#lm.phone dialog.p-sheet::backdrop{background:none}
+#lm.phone .p-sh{width:100%;max-width:640px;margin:0 auto;background:var(--bg);border-radius:18px 18px 0 0;border-top:1px solid var(--ln2);max-height:calc(100% - 38px - env(safe-area-inset-top,0px));display:flex;flex-direction:column;overflow:hidden}
+#lm.phone .p-sh.full{height:calc(100% - 38px - env(safe-area-inset-top,0px))}
+#lm.phone .p-shh{display:flex;align-items:center;gap:8px;padding:6px 6px 6px 16px;border-bottom:1px solid var(--ln);min-height:54px;flex:none}
+#lm.phone .p-shh h2{flex:1;min-width:0;margin:0;font-size:14px;font-weight:600;overflow-wrap:anywhere}
+#lm.phone .p-shb{padding:14px calc(16px + var(--gut-r)) 14px calc(16px + var(--gut-l));overflow-x:hidden;overflow-y:auto;overscroll-behavior:contain;flex:1;min-height:0}
+#lm.phone .p-shb:last-child{padding-bottom:calc(28px + var(--gut-b))}
+#lm.phone .p-shb.flush{padding-left:var(--gut-l);padding-right:var(--gut-r);padding-top:0}
+
+/* The desktop's screens inside this shell, until each has a phone screen of its own. */
+#lm.phone .rr2,#lm.phone .rrl,#lm.phone .rrr,#lm.phone .val,#lm.phone .vl,#lm.phone .vr{display:block;overflow:visible;min-height:0;flex:none}
+#lm.phone .tl{padding:10px 12px 14px}
+#lm.phone .ph{padding:14px 14px 10px;flex-wrap:wrap}
+#lm.phone .chips{padding:0 14px 12px;flex-wrap:wrap}
+#lm.phone .live{margin:0 14px 14px}
+#lm.phone table.runs th:nth-child(n+3):nth-child(-n+5),#lm.phone table.runs td:nth-child(n+3):nth-child(-n+5){display:none}
+#lm.phone table.runs .pill .fnt{display:none}
+#lm.phone th,#lm.phone td{padding:8px 6px}
+#lm.phone .rh{padding:12px 14px 10px}
+#lm.phone .rt{flex-wrap:wrap;gap:8px 10px}
+#lm.phone .rt>span:last-child{flex:1 1 100%;flex-wrap:wrap}
+#lm.phone .rt .pop{left:0;right:auto;width:min(320px,100%)}
+#lm.phone .rid{font-size:14px}
+#lm.phone .facts{gap:6px 14px}
+#lm.phone .xc{flex-wrap:wrap}
+#lm.phone .xc .xh{white-space:normal;overflow-wrap:anywhere}
+#lm.phone .xc .xt{flex-basis:100%;order:1}
+#lm.phone .tlr,#lm.phone .tlax{grid-template-columns:104px 1fr 52px;gap:8px}
+#lm.phone .dh{padding:12px 14px 0}
+#lm.phone .tabs{padding:0 14px;gap:14px;top:0}
+#lm.phone .dc{padding:14px 14px 24px}
+#lm.phone .kv{grid-template-columns:96px 1fr}
+#lm.phone .kv>span{min-width:0;overflow-wrap:anywhere}
+#lm.phone .scol{width:100%}
+#lm.phone .form{padding:0 14px 24px}
+#lm.phone .fld{grid-template-columns:1fr;gap:6px}
+#lm.phone .fld>.l{padding-top:0}
+#lm.phone .rrl{border-right:0;border-bottom:1px solid var(--ln)}
+#lm.phone .rrr,#lm.phone .vr{padding:0 14px 24px}
+#lm.phone .vl{border-right:0;border-bottom:1px solid var(--ln)}
+#lm.phone .pv,#lm.phone .modes{grid-template-columns:1fr}
+#lm.phone .act{flex-wrap:wrap}
+#lm.phone .ban{margin:12px 14px 0}
+#lm.phone .ft{flex-wrap:wrap}
+#lm.phone .rvx{display:block}
+#lm.phone .rvk{width:auto;border-right:0;border-bottom:1px solid var(--ln);padding:8px 0}
+#lm.phone .rvk .rvkl{display:none}
+#lm.phone .rvk select{display:block}
+#lm.phone .rvm{display:flex}
+#lm.phone .rvf{height:calc(100dvh - 150px);flex:none}
+#lm.phone .rvsum{flex-wrap:wrap}
+#lm.phone .home{padding:16px 14px 28px}
+#lm.phone .home pre.vol{font-size:7.2px}
+#lm.phone .home .tagl{font-size:19px}
+#lm.phone .home .two{grid-template-columns:1fr;gap:20px}
+#lm.phone .home .hrow{grid-template-columns:10px 1fr auto}
+#lm.phone .home .hrow .rp,#lm.phone .home .hrow .rd{display:none}
+#lm.phone .home .cr{flex-wrap:wrap}
+#lm.phone .home .cid{overflow:hidden}
+#lm.phone .home .cid .rn{max-width:none}
+#lm.phone .home .fcard .cr{flex-wrap:nowrap}
+#lm.phone .home .cr .cid{flex:0 1 auto}
+#lm.phone .home .cr a.pri{flex:none}
+#lm.phone table.runs .cid{max-width:150px}
+#lm.phone .home .ban{margin:0 0 12px}
+
+/* The review inside this shell: the Review Buddy as a bottom sheet and the step output view. */
+#lm.phone .bdo{left:0;right:0;bottom:0;width:auto;height:75vh;border-radius:14px 14px 0 0;border-bottom:0}
+#lm.phone .bdp{right:12px;bottom:12px}
+#lm.phone .bdm{max-width:100%}
+#lm.phone .bdmic{padding:11px 18px;font-size:12.5px}
+#lm.phone .bdvc .bdrow{flex-wrap:wrap}
+#lm.phone .ovw{overflow:visible}
+#lm.phone .ovh{padding:10px 14px 0}
+#lm.phone .ovtb{padding:0 14px}
+#lm.phone .ovb{overflow:visible;padding:10px 14px 24px}
+#lm.phone .ovtoc.st{top:0}
+#lm.phone .ovl{grid-template-columns:32px minmax(0,1fr)}
+#lm.phone .ovcm{padding-left:6px}
+#lm.phone .ovov h3 .nt{display:block;margin:2px 0 0}
+#lm.phone .ovctx .lb{min-width:0}
+#lm.phone .ovctx summary,#lm.phone .ovctx li>span{flex-wrap:wrap}

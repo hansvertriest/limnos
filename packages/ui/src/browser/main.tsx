@@ -1,5 +1,6 @@
 import { render } from 'preact';
 import './styles.css';
+import './ui/phone/phone.css';
 import { ShellWorker } from './pwa/shell-worker';
 import { App } from './ui/app';
 
