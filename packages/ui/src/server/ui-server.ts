@@ -121,9 +121,9 @@ export async function startUiServer(options: UiServerOptions): Promise<UiServer>
   const outputReview = new StepOutputReview(logs, stepReview, engine);
   const buddy = new ReviewBuddy(
     {
-      review: (runId, pr) => reviews.review(runId, pr),
-      pr: async (runId, id) => {
-        const pr = await reviews.pr(runId, id);
+      review: (runId, pr, base) => reviews.review(runId, pr, base),
+      pr: async (runId, id, base) => {
+        const pr = await reviews.pr(runId, id, base);
         return pr === undefined ? undefined : { id: pr.id, key: pr.key, repo: pr.binding.name, repoDir: pr.binding.path, title: await reviews.title(pr) };
       },
       prs: async runId => (await reviews.prs(runId))?.map(pr => pr.id),

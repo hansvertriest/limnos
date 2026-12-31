@@ -1,5 +1,5 @@
 /** @mechanic review-buddy */
-import type { BuddyContext, BuddyEntry, BuddyFrame, BuddyStatus, BuddyView, FixDraft, FixPatch, OutputReview, ReviewFix } from '../../contract/ui-api-contract.js';
+import type { BuddyContext, BuddyEntry, BuddyFrame, BuddyStatus, BuddyView, FixDraft, FixPatch, OutputReview, ReviewBase, ReviewFix } from '../../contract/ui-api-contract.js';
 import type { BuddyLogStore, SavedBuddyLog } from './buddy-log-store.js';
 import { FixList, FixRejected, where } from './fix-list.js';
 import type { FixStepLocator } from './fix-list.js';
@@ -28,6 +28,10 @@ export class BuddySession {
   public sessionId: string | undefined;
   /** The user's dyffle comments as the agent last read them; a turn sends them again once they differ. Not saved: after a restart the next turn sends them again. */
   public sentComments: string | undefined;
+  /** The review base the agent's prompts last described (a PR's); a turn on another base says it switched. Not saved: after a restart the next turn describes the base again. */
+  public describedBase: ReviewBase | undefined;
+  /** The review base the user last showed this PR against; a request without one (a fix card, a fix edit) reads the PR against it. */
+  public shownBase: ReviewBase | undefined;
   private commentCount = 0;
   /** A step's output review as last streamed, so a change of it (a viewed mark, an edit) streams once. */
   private streamedReview: string | undefined;

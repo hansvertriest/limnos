@@ -1,5 +1,5 @@
 /** @mechanic review-buddy */
-import type { BuddyContext, BuddyEntry, PrReview, ReviewFinding, ReviewFix, ReviewHunk, ReviewRepoFinding, StepProvenance } from '../../contract/ui-api-contract.js';
+import type { BuddyContext, BuddyEntry, PrReview, ResolvedReviewBase, ReviewFinding, ReviewFix, ReviewHunk, ReviewRepoFinding, StepProvenance } from '../../contract/ui-api-contract.js';
 import type { Pipeline, StepRun } from '@limnos/engine';
 import { where } from './fix-list.js';
 import type { RunPipeline } from './run-pipeline.js';
@@ -84,6 +84,8 @@ export class BuddyPrompts {
     readonly commentsChanged?: boolean;
     /** The run's pipeline: its digest goes in with the PR's on a session's first turn. */
     readonly run?: RunPipeline;
+    /** The review base differs from the one the last prompt described (`switched`: say so, with the PR against the new base), or the session doesn't know which one it last described, after a restart (`named`: just name it). */
+    readonly baseNote?: 'switched' | 'named';
   }): string {
     const lines: string[] = [];
     const comments = input.comments ?? '';
@@ -92,6 +94,10 @@ export class BuddyPrompts {
     }
     if (input.first && input.run !== undefined) {
       lines.push(input.digest !== undefined ? input.digest.pipeline(input.run) : this.pipelineDigest(input.run, undefined), '');
+    }
+    const base = input.digest?.base();
+    if (!input.first && input.digest !== undefined && base !== undefined && input.baseNote !== undefined) {
+      lines.push(...input.baseNote === 'switched' ? this.baseSwitch(input.digest) : ['## The comparison', `The PR is shown ${this.baseWords(base)}.`], '');
     }
     if (input.notes.length > 0) {
       lines.push('## Since your last answer', ...input.notes.map(note => `- ${note}`), '');
@@ -105,6 +111,29 @@ export class BuddyPrompts {
     lines.push(...this.fixList(input.fixes, input.done), '');
     lines.push('## Their message', input.text.trim());
     return lines.join('\n');
+  }
+
+  /** The note for a switched review base: now comparing vs …, and the subject against the new base. Nothing for a subject without a base. */
+  public baseSwitch(digest: SubjectDigest): string[] {
+    const base = digest.base();
+    if (base === undefined) {
+      return [];
+    }
+    return [
+      `## They switched the comparison: now comparing ${this.baseWords(base)}`,
+      'What you said before was about the other base. The PR against this base (show_diff now answers against it too):',
+      '',
+      digest.subject(),
+    ];
+  }
+
+  /** A resolved base in words: its label, and why it fell back when it did. */
+  public baseWords(base: ResolvedReviewBase): string {
+    if (base.fallback === undefined) {
+      return base.label;
+    }
+    const why = base.fallback === 'parent-gone' ? "the parent run's commit is gone" : base.fallback === 'new-slice' ? 'this slice is new in this run' : 'this repo is new in this run';
+    return `${base.label} (the parent run was asked for, but ${why})`;
   }
 
   /** What a fresh session gets when the old one can't be resumed. */
@@ -132,6 +161,7 @@ export class BuddyPrompts {
     const lines = [
       `## The PR: repo ${s.repo}${s.slice !== undefined ? `, slice ${s.slice.index} "${s.slice.title ?? s.slice.id}" of a stack` : ''}, run ${review.runId}`,
       `${s.base} (${short(s.baseSha)}) → ${s.headBranch} (${short(s.headSha)}): ${s.commits} commits, ${s.files} files, +${s.additions} −${s.deletions}.${s.partial ? ' The run is still going: this is what is committed so far.' : ''}`,
+      `Compared ${this.baseWords(s.resolvedBase)}.`,
       `dyffle checks: ${s.checks.status}${s.checks.message !== undefined ? ` (${s.checks.message})` : ''}.`,
       '',
       '### Steps that made it',
@@ -411,6 +441,8 @@ export interface SubjectDigest {
   about(context: BuddyContext | undefined, comments: string): string[];
   /** show_diff's answer for a file. */
   diff(file: string): string;
+  /** The review base it was read against; undefined for a subject without one (a step). */
+  base(): ResolvedReviewBase | undefined;
 }
 
 /** A PR's facts: its review as dyffle indexed it. */
@@ -435,6 +467,10 @@ export class PrDigest implements SubjectDigest {
 
   public diff(file: string): string {
     return this.prompts.diff(this.review, file);
+  }
+
+  public base(): ResolvedReviewBase {
+    return this.review.summary.resolvedBase;
   }
 }
 
@@ -523,6 +559,11 @@ export class StepDigest implements SubjectDigest {
 
   public diff(file: string): string {
     return `${file}: a step's review has no diff. Read the step's outputs instead: they are in your working directory.`;
+  }
+
+  /** A step has no review base. */
+  public base(): undefined {
+    return undefined;
   }
 }
 

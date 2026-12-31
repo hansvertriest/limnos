@@ -657,7 +657,11 @@ describe('the UI server', () => {
     };
     await until(frame => frame.type === 'snapshot');
     expect(frames[0]).toMatchObject({ type: 'snapshot', view: { runId, repo: 'a', status: 'idle', entries: [], fixes: [], done: false } });
-    expect((await call<BuddyView>('POST', routes.buddyStart(runId, 'a'))).status).toBe(200);
+    // A base the buddy can't read: 400 for an unknown value, 422 for one this run (no parent) doesn't offer.
+    expect((await call<ApiError>('POST', routes.buddyStart(runId, 'a'), { base: 'x' })).status).toBe(400);
+    expect((await call<ApiError>('POST', routes.buddyStart(runId, 'a'), { base: 'parent' })).status).toBe(422);
+    expect((await call<ApiError>('POST', routes.buddyMessages(runId, 'a'), { text: 'hi', base: 'parent' })).status).toBe(422);
+    expect((await call<BuddyView>('POST', routes.buddyStart(runId, 'a'), { base: 'run' })).status).toBe(200);
     await until(frame => frame.type === 'status' && frame.status === 'idle');
     expect(frames.filter(f => f.type === 'delta').map(f => f.type === 'delta' ? f.text : '').join('')).toBe('Hi, this PR is empty.');
     expect(buddyAgent.turns[0]?.prompt).toContain('## The PR: repo a');

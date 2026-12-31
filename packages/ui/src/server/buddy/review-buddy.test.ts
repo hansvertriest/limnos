@@ -111,6 +111,56 @@ describe('ReviewBuddy', () => {
     await buddy.idle('r', 'backend');
   });
 
+  it('reads a PR against the base shown, one session for every base: a switch adds a note and the PR against the new base', async () => {
+    const asked: (string | undefined)[] = [];
+    const byBase = (base: string | undefined): PrReview => {
+      const review = prReview();
+      const parent = base === 'parent';
+      return { ...review, summary: { ...review.summary, resolvedBase: parent ? { asked: 'parent', used: 'parent', sha: 'p'.repeat(40), label: 'vs patch branch' } : { asked: 'run', used: 'run', sha: 'b'.repeat(40), label: 'vs main' } } };
+    };
+    const prs: BuddyPrSource = {
+      ...source(),
+      review: (_runId, _repo, base) => {
+        asked.push(base);
+        return Promise.resolve(byBase(base));
+      },
+    };
+    const agent = new FakeBuddyAgent(says('Hi.'), says('Same.'), says('Now smaller.'), says('Logged.'));
+    const buddy = new ReviewBuddy(prs, agent, new MemoryBuddyLogStore(), new Checkouts(), () => new Date('2026-12-28T10:00:00Z'));
+    await buddy.start('r', 'backend', 'parent');
+    await buddy.idle('r', 'backend');
+    expect(agent.turns[0]?.prompt).toContain('Compared vs patch branch.');
+    await buddy.send('r', 'backend', 'and now?', undefined, false, 'parent');
+    await buddy.idle('r', 'backend');
+    expect(agent.turns[1]?.prompt).not.toContain('switched the comparison');
+    await buddy.send('r', 'backend', 'vs main?', undefined, false, 'run');
+    await buddy.idle('r', 'backend');
+    const switched = agent.turns[2];
+    expect(switched?.sessionId).toBe('s1');
+    expect(switched?.prompt).toContain('## They switched the comparison: now comparing vs main');
+    expect(switched?.prompt).toContain('## The PR: repo backend, run r');
+    // A request without a base (a fix card, an edit) reads the PR against the base last shown.
+    await buddy.send('r', 'backend', 'ok', undefined);
+    await buddy.idle('r', 'backend');
+    expect(asked.at(-1)).toBe('run');
+    expect(agent.turns[3]?.prompt).not.toContain('switched the comparison');
+    expect(asked).toContain('parent');
+  });
+
+  it('names the base once after a restart, when it doesn\'t know which one its prompts last described', async () => {
+    const store = new MemoryBuddyLogStore();
+    const first = new ReviewBuddy(source(), new FakeBuddyAgent(says('Hi.')), store, new Checkouts(), () => new Date('2026-12-28T10:00:00Z'));
+    await first.start('r', 'backend');
+    await first.idle('r', 'backend');
+    await first.close();
+    const agent = new FakeBuddyAgent(says('Back.'));
+    const second = new ReviewBuddy(source(), agent, store, new Checkouts(), () => new Date('2026-12-28T10:00:00Z'));
+    await second.send('r', 'backend', 'still there?', undefined);
+    await second.idle('r', 'backend');
+    expect(agent.turns[0]?.prompt).toContain('## The comparison\nThe PR is shown vs main.');
+    expect(agent.turns[0]?.prompt).not.toContain('switched the comparison');
+  });
+
   it('reads the user\'s dyffle comments: in the greeting, again only once they changed, and a comment a message is about', async () => {
     COMMENTS.set('backend', { text: "The user's review comments in the diff view (1 line comment):\n- [c1] src/a.ts line 3 on `x`: Why?", count: 1 });
     const { buddy, agent } = setup(says('Hi.'), says('Because.'), says('Sure.'), says('Fine.'));

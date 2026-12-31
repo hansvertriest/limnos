@@ -1,14 +1,14 @@
 /**
  * @mechanic review-buddy
  * @responsibility Run the Review Buddy of one review subject (run + a PR or a step): its conversation and agreed fix list, one agent turn at a time, with every change streamed to whoever listens.
- * @hides A Facade over buddy sessions, the agent, the subject sources, the run's pipeline and the log store. Hides loading a session once and keeping it, the greeting turn, building each prompt (the subject's digest from its source's facts and the run's pipeline digest on a session's first turn, then what the message is about, the subject's comments whenever they changed, the fix list and what the user decided in the UI since the last turn), the fix tools (propose, log, finish, show a file's diff, a step's transcript, read an output) and their rules, finishing a review the same way from the button and from the agent, keeping each subject's session and log under its subject key while following a PR's id (a repo's first PR is `<repo>` until its slice branch exists, then `<repo>:<n>`), one turn at a time per subject, stopping a turn, saving after every change, and the buddy's wording (BuddyPrompts, with a PR digest and a step digest).
- * @interface view, start, send, stop, decide, finish, updateFix, removeFix, fixesMarkdown, subscribe (run id, review subject, …) → buddy view | a result, or undefined for an unknown run or subject; runFixes(run) → every started subject's list of the run, a section per subject; commentsChanged(run, subject) after a subject's comments were saved; idle(run, subject) waits for the running turn; close().
- * @dependsOn ui-api-contract, buddy-agent, buddy-log-store, review-fix-list, buddy-pipeline-context, subject-sources, review-subject
+ * @hides A Facade over buddy sessions, the agent, the subject sources, the run's pipeline and the log store. Hides loading a session once and keeping it, the greeting turn, building each prompt (the subject's digest from its source's facts and the run's pipeline digest on a session's first turn, then what the message is about, the subject's comments whenever they changed, the review base whenever it differs from the one the last prompt described (a short note and the PR's digest against the new base), the fix list and what the user decided in the UI since the last turn), the fix tools (propose, log, finish, show a file's diff against the base shown, a step's transcript, read an output) and their rules, finishing a review the same way from the button and from the agent, keeping each subject's session and log under its subject key while following a PR's id (a repo's first PR is `<repo>` until its slice branch exists, then `<repo>:<n>`), one session per subject whatever the base (a request without a base reads the PR against the one last shown), one turn at a time per subject, stopping a turn, saving after every change, and the buddy's wording (BuddyPrompts, with a PR digest and a step digest).
+ * @interface view, start, send, stop, decide, finish, updateFix, removeFix, fixesMarkdown, subscribe (run id, review subject, …) → buddy view | a result, or undefined for an unknown run or subject; start and send also take the review base shown (a step subject ignores it; a base the run doesn't offer throws ReviewBaseUnavailable); runFixes(run) → every started subject's list of the run, a section per subject; commentsChanged(run, subject) after a subject's comments were saved; idle(run, subject) waits for the running turn; close().
+ * @dependsOn ui-api-contract, buddy-agent, buddy-log-store, review-fix-list, buddy-pipeline-context, subject-sources, review-subject, review-base
  * @rejected The buddy offering or starting a rerun: a rerun costs money and is the user's call in the UI, after the review.
  * @invariant Only agreed fixes are in the list: a proposal becomes a fix by the user's Log fix, or by log_fix after the user agreed in words.
  */
 import { parseSubjectKey, subjectKey } from '../../contract/ui-api-contract.js';
-import type { BuddyContext, BuddyView, FixDraft, FixPatch, FixesMarkdown, ReviewFix, RunFixes, RunFixesStep, SuggestedPipeline } from '../../contract/ui-api-contract.js';
+import type { BuddyContext, BuddyView, FixDraft, FixPatch, FixesMarkdown, ReviewBase, ReviewFix, RunFixes, RunFixesStep, SuggestedPipeline } from '../../contract/ui-api-contract.js';
 import type { BuddyAgent, BuddyToolset } from './buddy-agent.js';
 import type { BuddyLogStore, SavedBuddyLog } from './buddy-log-store.js';
 import { BuddyPrompts } from './buddy-prompts.js';
@@ -66,8 +66,8 @@ export class ReviewBuddy {
   }
 
   /** Greets with a summary of the subject, once: a no-op when the conversation has started or a turn runs. */
-  public async start(runId: string, subject: string): Promise<BuddyView | undefined> {
-    const opened = await this.open(runId, subject);
+  public async start(runId: string, subject: string, base?: ReviewBase): Promise<BuddyView | undefined> {
+    const opened = await this.open(runId, subject, base);
     if (opened === undefined) {
       return undefined;
     }
@@ -78,8 +78,9 @@ export class ReviewBuddy {
     return session.view();
   }
 
-  public async send(runId: string, subject: string, text: string, context: BuddyContext | undefined, voice = false): Promise<SendResult | undefined> {
-    const opened = await this.open(runId, subject);
+  /** `base`: the review base the user shows the PR against (ignored for a step). */
+  public async send(runId: string, subject: string, text: string, context: BuddyContext | undefined, voice = false, base?: ReviewBase): Promise<SendResult | undefined> {
+    const opened = await this.open(runId, subject, base);
     if (opened === undefined) {
       return undefined;
     }
@@ -303,21 +304,30 @@ export class ReviewBuddy {
 
   /**
    * The session of a subject (by its key, or a PR by its id), loaded once and kept under its subject
-   * key, with the subject's source as it is now; the session takes the subject's name from it.
+   * key, with the subject's source as it is now; the session takes the subject's name from it. A
+   * PR's source reads it against `base`, else the base last shown, else the run's default.
    */
-  private async open(runId: string, subject: string): Promise<{ readonly session: BuddySession; readonly source: SubjectSource } | undefined> {
-    const source = await this.sourceOf(runId, subject);
-    if (source === undefined) {
+  private async open(runId: string, subject: string, base?: ReviewBase): Promise<{ readonly session: BuddySession; readonly source: SubjectSource } | undefined> {
+    const asked = await this.sourceOf(runId, subject, base);
+    if (asked === undefined) {
       return undefined;
     }
-    const id = sessionKey(runId, source.key);
+    const id = sessionKey(runId, asked.key);
     let loading = this.sessions.get(id);
     if (loading === undefined) {
-      loading = this.saved(runId, source.key).then(saved => new BuddySession(runId, source.key, source.name, saved, this.store, this.clock));
+      loading = this.saved(runId, asked.key).then(saved => new BuddySession(runId, asked.key, asked.name, saved, this.store, this.clock));
       this.sessions.set(id, loading);
       loading.catch(() => this.sessions.delete(id));
     }
     const session = await loading;
+    let source = asked;
+    if (source.name.subject.kind === 'pr') {
+      if (base !== undefined) {
+        session.shownBase = base;
+      } else if (session.shownBase !== undefined) {
+        source = await this.sourceOf(runId, subject, session.shownBase) ?? source;
+      }
+    }
     session.rename(source.name);
     session.setComments(await source.comments());
     return { session, source };
@@ -329,9 +339,9 @@ export class ReviewBuddy {
     return loading === undefined ? undefined : loading.catch(() => undefined);
   }
 
-  private sourceOf(runId: string, subject: string): Promise<SubjectSource | undefined> {
+  private sourceOf(runId: string, subject: string, base?: ReviewBase): Promise<SubjectSource | undefined> {
     const ref = parseSubjectKey(subject);
-    return ref === undefined ? Promise.resolve(undefined) : this.subjects.sourceFor(runId, ref);
+    return ref === undefined ? Promise.resolve(undefined) : this.subjects.sourceFor(runId, ref, base);
   }
 
   private async change(runId: string, subject: string, apply: (session: BuddySession, source: SubjectSource) => Promise<void>): Promise<ChangeResult | undefined> {
@@ -393,11 +403,14 @@ export class ReviewBuddy {
       session.setComments(comments);
       // The comments go in once, then again only when the user changed them (a fresh session hears them anew).
       const changed = first || comments.text !== (session.sentComments ?? '');
+      // The base goes in with the digest, then again (a note and the digest under it) once the user switched it.
+      const base = digest.base()?.asked;
+      const baseNote = base === undefined || base === session.describedBase ? undefined : session.describedBase === undefined ? 'named' : 'switched';
       const prompt = turn.kind === 'greeting'
         ? this.prompts.greeting(digest, comments.text, run)
         : this.prompts.message({
           digest, first, text: turn.text, context: turn.context, notes, fixes: session.fixes, done: turn.reopened,
-          comments: comments.text, commentsChanged: changed, ...run !== undefined ? { run } : {},
+          comments: comments.text, commentsChanged: changed, ...baseNote !== undefined ? { baseNote } : {}, ...run !== undefined ? { run } : {},
         });
       const result = await this.agent.run({
         systemPrompt: source.systemPrompt,
@@ -420,6 +433,7 @@ export class ReviewBuddy {
       }
       if (result.ok) {
         session.sentComments = comments.text;
+        session.describedBase = base;
       }
       if (result.ok || abort.signal.aborted) {
         return { status: 'idle' };

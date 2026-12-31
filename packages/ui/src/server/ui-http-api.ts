@@ -29,7 +29,7 @@ import type {
   StartedRun,
 } from '../contract/ui-api-contract.js';
 import type { BuddyContext, FixPatch, OutputCommentBody } from '../contract/ui-api-contract.js';
-import type { ReviewBuddy } from './buddy/review-buddy.js';
+import type { ReviewBuddy, SendResult } from './buddy/review-buddy.js';
 import type { LiveRunRegistry } from './live-run-registry.js';
 import { ReviewBaseUnavailable } from './review/review-service.js';
 import type { ReviewService } from './review/review-service.js';
@@ -439,9 +439,10 @@ export class UiHttpApi {
     return found(await this.buddy.runFixes(runId), `run ${runId}`);
   }
 
-  private async buddyStart({ params }: RouteRequest): Promise<Reply> {
+  private async buddyStart({ params, request }: RouteRequest): Promise<Reply> {
     const [runId = '', repo = ''] = params;
-    return found(await this.buddy.start(runId, repo), `review subject ${repo} in run ${runId}`);
+    const base = bodyReviewBase(await readJson(request));
+    return withReviewBase(async () => found(await this.buddy.start(runId, repo, base), `review subject ${repo} in run ${runId}`));
   }
 
   private async buddyMessage({ params, request }: RouteRequest): Promise<Reply> {
@@ -451,18 +452,11 @@ export class UiHttpApi {
     if (typeof text !== 'string') {
       throw new BadRequest('`text` must be a string');
     }
-    const sent = await this.buddy.send(runId, repo, text, buddyContext(body['context']), body['voice'] === true);
-    if (sent === undefined) {
-      return notFound(`review subject ${repo} in run ${runId}`);
-    }
-    switch (sent.kind) {
-      case 'accepted':
-        return { status: 202, body: sent.view };
-      case 'busy':
-        return message(409, 'the buddy is still answering: wait for it, or stop it');
-      case 'empty':
-        throw new BadRequest('`text` is empty');
-    }
+    const base = bodyReviewBase(body);
+    return withReviewBase(async () => {
+      const sent = await this.buddy.send(runId, repo, text, buddyContext(body['context']), body['voice'] === true, base);
+      return sent === undefined ? notFound(`review subject ${repo} in run ${runId}`) : sentReply(sent);
+    });
   }
 
   private async buddyStop({ params }: RouteRequest): Promise<Reply> {
@@ -690,6 +684,30 @@ function reviewBaseParam(url: URL): ReviewBase | undefined {
     throw new BadRequest('`base` is `run` or `parent`');
   }
   return base;
+}
+
+/** A buddy body's `base`: absent for the run's default (or the base last shown); anything but `run` or `parent` is a bad request. */
+function bodyReviewBase(body: Record<string, unknown>): ReviewBase | undefined {
+  const base = body['base'];
+  if (base === undefined) {
+    return undefined;
+  }
+  if (!isReviewBase(base)) {
+    throw new BadRequest('`base` is `run` or `parent`');
+  }
+  return base;
+}
+
+/** A sent message's reply: 202 with the view, 409 while a turn runs. */
+function sentReply(sent: SendResult): Reply {
+  switch (sent.kind) {
+    case 'accepted':
+      return { status: 202, body: sent.view };
+    case 'busy':
+      return message(409, 'the buddy is still answering: wait for it, or stop it');
+    case 'empty':
+      throw new BadRequest('`text` is empty');
+  }
 }
 
 /** Answers a base the run doesn't offer with 422. */
