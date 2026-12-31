@@ -288,12 +288,16 @@ export function baseToggle(review: Pick<RunReview, 'base'>, runBases: readonly s
 
 /**
  * Why a PR isn't shown against the parent run although the review asked for it: `new in this run:
- * vs main` (the slice or repo is new), `parent's commit is gone: vs main`. Undefined without a fallback.
+ * vs main` (the slice or repo is new), `parent's commit is gone: vs main`, or `couldn't replay the
+ * parent's slice: vs parent's slice tip`. Undefined without a fallback.
  */
 export function baseFallbackNote(pr: Pick<PrSummary, 'resolvedBase'>): string | undefined {
   const resolved = pr.resolvedBase;
   if (resolved.fallback === undefined) {
     return undefined;
+  }
+  if (resolved.fallback === 'parent-conflict') {
+    return "couldn't replay the parent's slice: vs parent's slice tip";
   }
   return resolved.fallback === 'parent-gone' ? `parent's commit is gone: ${resolved.label}` : `new in this run: ${resolved.label}`;
 }

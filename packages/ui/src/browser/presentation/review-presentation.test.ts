@@ -127,6 +127,8 @@ describe('review-presentation', () => {
       expect(baseFallbackNote(fell('new-slice'))).toBe('new in this run: vs main');
       expect(baseFallbackNote(fell('new-repo'))).toBe('new in this run: vs main');
       expect(baseFallbackNote(fell('parent-gone'))).toBe("parent's commit is gone: vs main");
+      const conflict = summary({ resolvedBase: { asked: 'parent', used: 'parent', sha: 'p', label: 'vs patch branch', fallback: 'parent-conflict' } });
+      expect(baseFallbackNote(conflict)).toBe("couldn't replay the parent's slice: vs parent's slice tip");
     });
   });
 });

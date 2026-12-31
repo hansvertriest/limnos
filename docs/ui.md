@@ -173,7 +173,10 @@ the top of its branches (see [Review (dyffle)](ui-http-api.md#review-dyffle)).
   the server's default shows (the parent for a patch rerun). A stale `base=parent` that the run
   doesn't offer (`422`) falls back to the default and the URL is replaced. A PR that can't be
   compared against the parent shows why, in its header and on its picker row: **new in this run: vs
-  main** (a new slice or repo) or **parent's commit is gone: vs main**. Comments, viewed marks and the
+  main** (a new slice or repo), **parent's commit is gone: vs main**, or **couldn't replay the
+  parent's slice: vs parent's slice tip** (a slice compared with the parent's plain slice tip,
+  earlier slices' changes included). Against the parent a slice shows only its own change, not an
+  earlier slice's again. Comments, viewed marks and the
   buddy's conversation and fix list are the same under both bases; the buddy reads the PR against
   the base shown (see [Review base](ui-http-api.md#review-base)).
 - **Phone.** The list and the pane stack: the list first, a file or symbol opens full width with

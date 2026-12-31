@@ -132,6 +132,9 @@ export class BuddyPrompts {
     if (base.fallback === undefined) {
       return base.label;
     }
+    if (base.fallback === 'parent-conflict') {
+      return `${base.label}, against the parent's plain slice tip: its change couldn't be replayed onto this run's previous slice, so this diff also holds the earlier slices' changes`;
+    }
     const why = base.fallback === 'parent-gone' ? "the parent run's commit is gone" : base.fallback === 'new-slice' ? 'this slice is new in this run' : 'this repo is new in this run';
     return `${base.label} (the parent run was asked for, but ${why})`;
   }

@@ -1,7 +1,7 @@
 /**
  * @mechanic pr-review
  * @responsibility Turn a run's repos into reviewable PRs, one per slice of a stack (slice n's branch against slice n−1's head, the first against the run's base) or one per repo without slices, each change tied to the node that made it, with dyffle's symbols and checks when the project supports them.
- * @hides Choosing each PR's head from the run's refs (slice branches in key order, else the run branch) and asking pr-base-selector for its base under the review base asked (the run's default when none is), the PR ids (`<repo>`, `<repo>:<slice index>`) and the stable key each PR's review is stored under (a repo's first PR is `<repo>` before and after its first slice branch exists, and that id keeps finding it), reading git (log, diff, blame), attributing commits and lines to nodes (against a base outside the head's history, a parent run's tip: the diff of the two trees, the head's commits the base doesn't hold, by change, not SHA, and no reverse blame), the background dyffle analysis and its on-disk cache, keeping built reviews in memory by run, repo, base and head SHA (never the base kind), run and node state and checks status, and the plain-diff fallback for unsupported projects or a failed analysis.
+ * @hides Choosing each PR's head from the run's refs (slice branches in key order, else the run branch) and asking pr-base-selector for its base under the review base asked (the run's default when none is), the PR ids (`<repo>`, `<repo>:<slice index>`) and the stable key each PR's review is stored under (a repo's first PR is `<repo>` before and after its first slice branch exists, and that id keeps finding it), reading git (log, diff, blame), attributing commits and lines to nodes (against a base outside the head's history, a parent run's tip or its slice replayed: the diff of the two trees, the head's commits the parent's real tip doesn't hold, by change (patch-id), not SHA, so a replayed commit is held while one whose replay the agent had to resolve has a new patch and counts as unheld, and no reverse blame), keeping which commits exist and which replays were made by SHA, so a poll spawns no git for them, the background dyffle analysis and its on-disk cache, keeping built reviews in memory by run, repo, base and head SHA (never the base kind), run and node state and checks status, and the plain-diff fallback for unsupported projects or a failed analysis.
  * @interface list(run id, base?) → run review (the base offer and the base shown, a summary per PR with its resolved base) | undefined; prs(run id, base?) / pr(run id, PR id, base?) → the resolved PRs; review(run id, PR id, base?) → PR review | undefined; viewerIndex / source / settled (…, base?). A missing base is the run's default; a base the run doesn't offer throws ReviewBaseUnavailable. The PR ids and stable keys are the same under every base. Both answer at once: checks still indexing are reported as such, with the plain diff.
  * @dependsOn engine-api, ui-api-contract, pr-base-selector, review-base
  * @rejected Reading `runs/` for the branch state: the engine's getRun and getRefs give it (r20). Running dyffle on the run's worktree: a running step changes it; temp worktrees at the commits are stable.
@@ -18,7 +18,7 @@ import type { GitCommit, GitReader } from './git-repo.js';
 import { LineAttribution } from './line-attribution.js';
 import type { FileLines } from './line-attribution.js';
 import { PrBaseSelector } from './pr-base-selector.js';
-import type { RunBases } from './pr-base-selector.js';
+import type { BaseGit, RunBases } from './pr-base-selector.js';
 import { PrReviewBuilder } from './pr-review-builder.js';
 import type { StepOrder } from './pr-review-builder.js';
 import { ProjectSupport } from './project-support.js';
@@ -27,6 +27,8 @@ import { StepAttribution } from './step-attribution.js';
 
 /** How many PRs' git data (commits, parsed diff) stay in memory. */
 const KEEP_GIT_DATA = 16;
+/** How many known commits and replayed bases stay in memory (SHAs only, so cheap). */
+const KEEP_KNOWN_COMMITS = 512;
 /** How many built PR reviews stay in memory: a buddy turn and a Log fix reuse the review they see. */
 const KEEP_REVIEWS = 8;
 
@@ -48,6 +50,11 @@ export interface Pr {
   readonly baseSha: string;
   /** The review base asked, the one used and why they differ (pr-base-selector decides). */
   readonly resolvedBase: ResolvedReviewBase;
+  /**
+   * The real commit whose history says which of the head's commits are already there: `baseSha`,
+   * except for a replayed parent slice (a synthetic commit), where it is the parent's slice tip.
+   */
+  readonly heldSha: string;
   /** The run base (the previous slice's branch, else the run's base), which the PR's commits are owned from. */
   readonly runBase: { readonly branch: string; readonly sha: string };
   readonly headBranch: string;
@@ -96,6 +103,8 @@ export class ReviewService {
   private readonly support = new Map<string, Promise<Support>>();
   private readonly viewerJson = new Map<string, Promise<{ readonly json: string; readonly files: ReadonlySet<string>; readonly symbols: number; readonly generatedAt: string }>>();
   private readonly projects = new ProjectSupport();
+  private readonly existing = new Map<string, true>();
+  private readonly replays = new Map<string, Promise<string | undefined>>();
 
   constructor(
     private readonly engine: Engine,
@@ -305,12 +314,12 @@ export class ReviewService {
     // The source repo shares its objects and branches with the run's worktree; it is never changed.
     const git = this.gitFor(binding.path);
     const common = { run, nodes, binding, git };
-    const exists = (sha: string): Promise<boolean> => git.commitExists(sha);
-    const withBase = async (position: { slice?: { key: string; id: string } }): Promise<Pick<Pr, 'baseBranch' | 'baseSha' | 'resolvedBase' | 'runBase'>> => {
+    const baseGit = this.baseGit(binding.path, git);
+    const withBase = async (position: { slice?: { key: string; id: string } }): Promise<Pick<Pr, 'baseBranch' | 'baseSha' | 'resolvedBase' | 'heldSha' | 'runBase'>> => {
       const at = { binding, refs, ...position };
-      const chosen = await bases.resolve(at, base, exists);
-      const runBase = base === 'run' ? chosen : await bases.resolve(at, 'run', exists);
-      return { baseBranch: chosen.branch, baseSha: chosen.resolved.sha, resolvedBase: chosen.resolved, runBase: { branch: runBase.branch, sha: runBase.resolved.sha } };
+      const chosen = await bases.resolve(at, base, baseGit);
+      const runBase = base === 'run' ? chosen : await bases.resolve(at, 'run', baseGit);
+      return { baseBranch: chosen.branch, baseSha: chosen.resolved.sha, resolvedBase: chosen.resolved, heldSha: chosen.held, runBase: { branch: runBase.branch, sha: runBase.resolved.sha } };
     };
     const keys = Object.keys(refs?.slices ?? {}).sort();
     if (refs === undefined || keys.length === 0) {
@@ -332,23 +341,54 @@ export class ReviewService {
     return prs;
   }
 
+  /**
+   * What pr-base-selector reads of a repo, kept by commit: a commit that exists stays (a missing one
+   * is asked again), and a replay of the same three commits is the same commit, so the viewer's poll
+   * spawns no git for either.
+   */
+  private baseGit(dir: string, git: GitReader): BaseGit {
+    return {
+      commitExists: async sha => {
+        const key = `${dir}\0${sha}`;
+        if (this.existing.has(key)) {
+          return true;
+        }
+        const exists = await git.commitExists(sha);
+        if (exists) {
+          remember(this.existing, key, true, KEEP_KNOWN_COMMITS);
+        }
+        return exists;
+      },
+      replay: (from, onto, tip) => {
+        const key = [dir, from, onto, tip].join('\0');
+        let replayed = this.replays.get(key);
+        if (replayed === undefined) {
+          replayed = git.replay(from, onto, tip);
+          remember(this.replays, key, replayed, KEEP_KNOWN_COMMITS);
+        }
+        return replayed;
+      },
+    };
+  }
+
   private data(pr: Pr): Promise<GitData> {
-    const key = [pr.binding.path, pr.baseSha, pr.runBase.sha, pr.headSha].join('\0');
+    const key = [pr.binding.path, pr.baseSha, pr.heldSha, pr.runBase.sha, pr.headSha].join('\0');
     let data = this.gitData.get(key);
     if (data === undefined) {
       data = (async (): Promise<GitData> => {
-        const { git, baseSha, headSha, runBase } = pr;
+        const { git, baseSha, heldSha, headSha, runBase } = pr;
         const history = await git.commits(runBase.sha, headSha);
         const diff = parseUnifiedDiff(await git.diff(baseSha, headSha));
         if (baseSha === runBase.sha) {
           return { commits: history, diff, history, baseIsAncestor: true };
         }
-        // Another base (a parent run's tip): the head's commits it doesn't hold. A patch replays the
-        // parent's commits with new SHAs, so those are told apart by their change, not their SHA.
-        if (await git.isAncestor(baseSha, headSha)) {
-          return { commits: await git.commits(baseSha, headSha), diff, history, baseIsAncestor: true };
+        // Another base (a parent run's tip, or its slice replayed): the head's commits the parent
+        // doesn't hold. A patch replays the parent's commits with new SHAs, so those are told apart
+        // by their change, not their SHA; a replayed base is never in the head's history.
+        if (await git.isAncestor(heldSha, headSha)) {
+          return { commits: await git.commits(heldSha, headSha), diff, history, baseIsAncestor: heldSha === baseSha };
         }
-        const unheld = await git.unheld(baseSha, headSha);
+        const unheld = await git.unheld(heldSha, headSha);
         return { commits: history.filter(commit => unheld.has(commit.sha)), diff, history, baseIsAncestor: false };
       })();
       // A failed read is not kept, so the next request tries again.

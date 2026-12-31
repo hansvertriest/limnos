@@ -412,6 +412,68 @@ describe('a patch rerun under the parent base', () => {
     expect((await reviews.list(run.id, 'run'))?.base.shown).toBe('run');
   });
 
+  it('compares each later slice with the parent\'s same slice replayed onto this run\'s previous slice', async () => {
+    const STACK = `name: stack-review
+inputs:
+  a: { type: git, base: main }
+steps:
+  - id: slice
+    kind: agent
+    prompt: Slice the work.
+    git: { commit: none }
+    outputs:
+      - { name: slices, file: slices.json, type: slices }
+  - id: build
+    foreach:
+      slices: { step: slice, output: slices }
+    steps:
+      - id: implement
+        kind: command
+        run: implement {{slice.id}}
+`;
+    const slices = { 'Slice the work.': { 'slices.json': JSON.stringify({ slices: ['model', 'api', 'ui'].map(id => ({ id, title: id, description: 'd' })) }) } };
+    const edits = (model: string): Record<string, RepoEdits> => ({
+      'implement model': { a: { 'model.txt': model } },
+      'implement api': { a: { 'api.txt': 'a\n' } },
+      'implement ui': { a: { 'ui.txt': 'u\n' } },
+    });
+    await seedRepo(project, { 'app.txt': 'one\n' });
+    await setUp(new ScriptedExecutor(edits('m\n'), [], slices));
+    await writeFile(join(project.root, 'pipelines/stack-review.yaml'), STACK);
+    const first = await engine.startRun({ pipeline: 'pipelines/stack-review.yaml', repos: { a: 'a' } });
+    if (!first.ok) {
+      throw new Error(JSON.stringify(first.errors));
+    }
+    const parentId = (await first.handle.done).id;
+    // Only slice 1 changes; slices 2 and 3 are replayed onto it with new SHAs.
+    await setUp(new ScriptedExecutor(edits('m2\n'), [], slices));
+    const started = await engine.rerun({ parent: parentId, from: { step: 'build', slice: { index: 1 } }, mode: 'patch', extraContext: { texts: ['Model 2.'] } });
+    if (!started.ok) {
+      throw new Error(JSON.stringify(started.errors));
+    }
+    const run = await started.handle.done;
+    expect(run.status, run.error).toBe('succeeded');
+    const parentRefs = await engine.getRefs(parentId, 'a');
+
+    const list = await reviews.list(run.id, 'parent');
+    expect(list?.prs.map(pr => [pr.id, pr.files, pr.commits, pr.steps, pr.resolvedBase.used, pr.resolvedBase.fallback])).toEqual([
+      ['a:1', 1, 1, ['build/01-model/implement'], 'parent', undefined],
+      ['a:2', 0, 0, [], 'parent', undefined],
+      ['a:3', 0, 0, [], 'parent', undefined],
+    ]);
+    // Slice 1 sits on the same base as the parent's: its base is the parent's slice tip as it is.
+    expect(list?.prs[0]?.baseSha).toBe(parentRefs?.slices['01-model']?.sha);
+    // Slice 2's base is no branch's commit: the parent's slice 2 replayed onto this run's slice 1.
+    expect(list?.prs[1]?.baseSha).not.toBe(parentRefs?.slices['02-api']?.sha);
+    expect(list?.prs[1]?.base).toBe(`limnos/${parentId}/02-api`);
+    expect((await reviews.review(run.id, 'a:1', 'parent'))?.files[0]?.hunks[0]?.lines.filter(line => line.t !== ' ')).toEqual([{ t: '-', text: 'm', o: 1 }, { t: '+', text: 'm2', n: 1 }]);
+    expect((await reviews.review(run.id, 'a:2', 'parent'))?.files).toEqual([]);
+    // The same replay is the same commit: asking again (or after a restart) gives the same base.
+    expect((await new ReviewService(engine, jobs).pr(run.id, 'a:2', 'parent'))?.baseSha).toBe(list?.prs[1]?.baseSha);
+    // Against the run base each slice still shows its own work.
+    expect((await reviews.list(run.id, 'run'))?.prs.map(pr => pr.files)).toEqual([1, 1, 1]);
+  });
+
   it('refuses the parent base for a run without a parent', async () => {
     await seedRepo(project, { 'app.py': 'print("a")\n' });
     await setUp(new ScriptedExecutor({}));

@@ -6,6 +6,12 @@ const run = promisify(execFile);
 /** Big diffs and blames fit; git's own output for a huge PR is the limit, not ours. */
 const MAX_BUFFER = 256 * 1024 * 1024;
 
+/** Who made a replayed base commit, and when: fixed, so the commit's SHA depends only on its tree and parent. */
+const REPLAY_IDENTITY = {
+  GIT_AUTHOR_NAME: 'limnos', GIT_AUTHOR_EMAIL: 'limnos@localhost', GIT_AUTHOR_DATE: '@0 +0000',
+  GIT_COMMITTER_NAME: 'limnos', GIT_COMMITTER_EMAIL: 'limnos@localhost', GIT_COMMITTER_DATE: '@0 +0000',
+};
+
 /** A commit on a PR: its full SHA and its subject line. */
 export interface GitCommit {
   readonly sha: string;
@@ -36,9 +42,15 @@ export interface GitReader {
    * `base` makes the same change (a replayed commit with a new SHA is held).
    */
   unheld(base: string, head: string): Promise<Set<string>>;
+  /**
+   * `tip`'s change since `from` replayed onto `onto`, as a commit on `onto` whose tree is git's
+   * three-way merge (`merge-tree --write-tree`); undefined when the merge conflicts or fails. The
+   * commit's author, committer and date are fixed, so the same SHAs always give the same commit.
+   */
+  replay(from: string, onto: string, tip: string): Promise<string | undefined>;
 }
 
-/** `git` on one repo, through the CLI (Adapter). Never changes the repo. */
+/** `git` on one repo, through the CLI (Adapter). Never moves a ref: `replay` only writes objects no ref names. */
 export class GitRepo implements GitReader {
   constructor(private readonly dir: string) {}
 
@@ -84,6 +96,19 @@ export class GitRepo implements GitReader {
     return new Set(text.split('\n').filter(line => line !== ''));
   }
 
+  public async replay(from: string, onto: string, tip: string): Promise<string | undefined> {
+    try {
+      const tree = (await this.git(['merge-tree', '--write-tree', '--no-messages', '--merge-base', from, onto, tip])).split('\n')[0]?.trim() ?? '';
+      if (!/^[0-9a-f]{40,64}$/.test(tree)) {
+        return undefined;
+      }
+      const commit = await this.git(['commit-tree', '--no-gpg-sign', '-p', onto, '-m', `limnos review base: ${tip} replayed onto ${onto}`, tree], REPLAY_IDENTITY);
+      return commit.trim();
+    } catch {
+      return undefined;
+    }
+  }
+
   private async succeeds(args: readonly string[]): Promise<boolean> {
     try {
       await this.git(args);
@@ -93,8 +118,8 @@ export class GitRepo implements GitReader {
     }
   }
 
-  private async git(args: readonly string[]): Promise<string> {
-    const env = { ...process.env };
+  private async git(args: readonly string[], extraEnv: Readonly<Record<string, string>> = {}): Promise<string> {
+    const env = { ...process.env, ...extraEnv };
     delete env['GIT_DIR'];
     delete env['GIT_WORK_TREE'];
     const { stdout } = await run('git', args, { cwd: this.dir, encoding: 'utf8', maxBuffer: MAX_BUFFER, env });

@@ -441,7 +441,7 @@ export interface PrSummary {
 
 /**
  * @entity review-base
- * @holds Which base a run's PRs are compared against in the review, as a view parameter: `run` (the run's own base: a PR against the run's base commit, slice n against slice n−1's head; today's diff, shown as "vs main" with the run's base ref) or `parent` (the parent run's result: each PR against the parent's tip for the same repo, or for a slice PR the parent's slice with the same slice id; shown as "vs patch branch"). Per run it has an offer: whether `parent` is offered (only for a rerun whose parent's refs can be read), the default (`parent` for a patch rerun, `run` otherwise), and the parent's id and mode. Per PR it has a resolved base: the base asked for, the base used, its commit SHA and short label, and a fallback reason when `parent` fell back to the run base (`new-slice`: the parent has no slice with this id; `new-repo`: the parent has no such repo; `parent-gone`: the parent's commit is no longer in the repository).
+ * @holds Which base a run's PRs are compared against in the review, as a view parameter: `run` (the run's own base: a PR against the run's base commit, slice n against slice n−1's head; today's diff, shown as "vs main" with the run's base ref) or `parent` (the parent run's result: each PR against the parent's tip for the same repo, or for a slice PR the parent's slice with the same slice id; shown as "vs patch branch"). Per run it has an offer: whether `parent` is offered (only for a rerun whose parent's refs can be read), the default (`parent` for a patch rerun, `run` otherwise), and the parent's id and mode. Per PR it has a resolved base: the base asked for, the base used, its commit SHA and short label, and a fallback reason when `parent` fell back to the run base (`new-slice`: the parent has no slice with this id; `new-repo`: the parent has no such repo; `parent-gone`: the parent's commit is no longer in the repository) or to the parent's plain slice tip (`parent-conflict`: the parent's slice couldn't be replayed onto this run's previous slice). A slice PR under `parent` is compared with the parent's same slice replayed onto this run's previous slice (or, for the first slice, onto this run's base), so it shows only its own change.
  * @invariant Never part of a PR's id, its stable key, a subject key or a review folder: comments, viewed marks, the buddy's conversation and the fix list are one set per PR whichever base is shown.
  * @invariant The parent base is always the direct parent run, never an ancestor further up the chain.
  * @invariant A parent base is taken from the SHA the parent's refs recorded, never from its branch name, so a deleted branch doesn't matter while the commit exists.
@@ -461,10 +461,12 @@ export function isReviewBase(value: unknown): value is ReviewBase {
 
 /**
  * Why a PR asked for `parent` shows the run base: the slice or the repo is new in this run, or the
- * parent's commit is no longer in the repository.
+ * parent's commit is no longer in the repository; or (`parent-conflict`, still `used: 'parent'`) why
+ * a slice PR shows the parent's plain slice tip: its change couldn't be replayed onto this run's
+ * previous slice, so the diff also holds the earlier slices' changes.
  * @entity review-base
  */
-export type ReviewBaseFallback = 'new-slice' | 'new-repo' | 'parent-gone';
+export type ReviewBaseFallback = 'new-slice' | 'new-repo' | 'parent-gone' | 'parent-conflict';
 
 /**
  * The bases a run's review offers. `offered` is whether `parent` is (a rerun whose parent's record
@@ -481,7 +483,8 @@ export interface ReviewBaseOffer {
 /**
  * One PR's base under a review base: `asked` the base asked for (the default applied), `used` the
  * one it got (`run` when `parent` fell back, with the reason in `fallback`), its commit and label
- * ("vs patch branch", "vs parent run", "vs main").
+ * ("vs patch branch", "vs parent run", "vs main"). Under `parent` a later slice's commit is
+ * synthetic: the parent's same slice replayed onto this run's previous slice (no branch holds it).
  * @entity review-base
  */
 export interface ResolvedReviewBase {

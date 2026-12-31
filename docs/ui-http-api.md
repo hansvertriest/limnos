@@ -152,18 +152,30 @@ comments or its buddy log, so one set of comments, viewed marks and fixes serves
 - `run`: the run's own base, as above (a slice PR against slice n−1's head). The label is
   `vs <base ref>`, e.g. "vs main".
 - `parent`: the direct parent's tip for the same repo, read from its `refs.json` SHA, never from the
-  branch name. A slice PR is compared against the parent's slice **with the same slice id**. The
+  branch name. A slice PR is compared against the parent's slice **with the same slice id**,
+  replayed onto what this run's slice sits on (its previous slice, or the run's base for the first):
+  `git merge-tree --write-tree --merge-base <what the parent's slice sat on> <what this one sits on>
+  <the parent's slice>`, wrapped in a commit with a fixed author and date (so the same SHAs give the
+  same commit; no ref names it). A slice PR therefore shows only its own change against the parent's
+  same slice, never an earlier slice's change again; when both sit on the same commit the parent's
+  slice tip is the base as it is. `baseSha` is then that synthetic commit and `base` the parent's
+  slice branch. Repo PRs (no slices) take the parent's run-branch tip directly. The
   label is "vs patch branch" when the parent was a patch rerun, "vs parent run" for a reforge. The
   parent's tip and the head are compared as two trees, not from their merge-base: a patch rerun's
   replayed commits have new SHAs, so a merge-base diff would show everything again. Attribution
-  counts only the head's commits and lines that differ from that base.
+  counts only the head's commits the parent's real tip doesn't hold, by change (patch-id), not SHA:
+  a replayed commit is held, while one whose replay hit a conflict the agent resolved has a new
+  patch and counts as unheld, so its step shows as changed against the parent.
 - **Offer.** `RunReview.base` is `{ offered, default, shown, parent?: { id, mode } }`. `parent` is
   offered only for a rerun whose parent's record and refs can be read. The default is `parent` for a
   patch rerun and `run` otherwise; only the server decides it.
 - **Per PR.** `PrSummary.resolvedBase` is `{ asked, used, sha, label, fallback? }`. When `parent`
   can't be used the PR falls back to `run`, with `fallback` set: `new-slice` (the parent has no
   slice with this id), `new-repo` (the parent has no such repo) or `parent-gone` (the parent's
-  commit is no longer in the repository).
+  commit is no longer in the repository). One fallback keeps `used: 'parent'`: `parent-conflict`,
+  when the parent's slice can't be replayed cleanly onto this run's previous slice; the PR is then
+  compared with the parent's plain slice tip, which also holds the earlier slices' changes, and the
+  screen notes "couldn't replay the parent's slice: vs parent's slice tip".
 - Caches are keyed by the resolved base and head SHAs, so switching back and forth is served from
   cache. The viewer path carries the base as a segment (`/review-viewer/<token>/<run>/<pr>/<base>/`),
   and so does the PR page's stream topic. The buddy's `start` and `messages` bodies take `base?`,
