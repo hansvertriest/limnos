@@ -1792,9 +1792,9 @@ async function checkNotch() {
       views.push({ ...view, page, context, found });
     }
     const compositor = await (await browser.newContext({ viewport: { width: size.width + 360, height: size.height + 24 }, deviceScaleFactor: 2 })).newPage();
-    const shootState = async state => {
-      // The expand settles and the 500 ms projection catches up.
-      await new Promise(done => setTimeout(done, 1200));
+    const shootState = async (state, waitMs = 1200) => {
+      // The expand settles and the 500 ms projection catches up (shorter for a moment of the run-start flare).
+      await new Promise(done => setTimeout(done, waitMs));
       await Promise.all(views.map(async view => {
         view.shot = await view.page.screenshot({ omitBackground: true });
       }));
@@ -1807,7 +1807,12 @@ async function checkNotch() {
 
     await shootState('dormant');
 
+    // The run-start flare (IGNITED) of the first run: mid-blast, then at its name ("Checkout v2" is
+    // wider than the ear, so it scrolls). Each wait counts from the run's start.
     const forge = await api.start('notch-forge', 'Checkout v2.md');
+    const ignitedAt = Date.now();
+    await shootState('ignite-blast', 550);
+    await shootState('ignite-name', Math.max(0, ignitedAt + 2100 - Date.now()));
     await until('the forge run in its second slice', async () => nodeStatus(await api.run(forge), 'build/02-session-store/implement') === 'running');
     await shootState('erupt-stack');
     await until('the forge run to end', async () => (await api.run(forge)).run.status !== 'running');

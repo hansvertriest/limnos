@@ -5,7 +5,26 @@ the notch: the strata of each run's steps, `+n` for more runs, and the FORGED / 
 run ends. On hover the shell expands it into a 440 × 176 panel that shows a magma cone per run, named
 by its scoping doc (the pipeline smaller below it; the pipeline alone for a run without a doc), the
 vents and lava tubes of its steps and slices, cost and commits, a ticker of the newest agent
-message under its run's doc name, and the recently ended runs by doc name. Design: a4 "Design: Notch model" (v2) and a3 "Design: Forge notch" (v5, section 2).
+message under its run's doc name, and the recently ended runs by doc name.
+
+When a run goes into the fire after the notch connected, it **ignites** (a8 "Design: Notch run-start
+animation", concept A · Flare, 2 s). Collapsed, the lip dims and the notch trembles, then the lip
+goes white hot, flame wings burst up both ears over the menu bar, bombs arc out and a jet pours
+under the lip. The fire then draws back into the left ear, where the new strata column flashes up
+layer by layer. **IGNITED** flares in the right ear and then types the doc's name (the pipeline
+without a doc). A name wider than the ear (86 pt) scrolls as a marquee. Expanded, the ground cracks,
+a fire pillar shoots up, the cone rises out of it, its name types in hot and the ticker row becomes
+an `IGNITED <doc> · <pipeline>` banner. The rules:
+
+- A start while another flare plays waits until that one is 60 % along, then skips its wind-up.
+  The ear shows the newest name.
+- A run beyond the 3 shown still flares, with no column.
+- If a run ends during its flare, FORGED / CRACKED follows once the flare is over.
+- Nothing is drawn inside a real notch.
+- Under reduced motion there is one flash of the lip, then the settled state, with the name held
+  for as long as the ignite lasts (the flare plus a 2.5 s hold).
+
+Design: a4 "Design: Notch model" (v2) and a3 "Design: Forge notch" (v5, section 2).
 
 ## How it fits
 
@@ -41,12 +60,13 @@ message under its run's doc name, and the recently ended runs by doc name. Desig
 
 | file | what |
 | --- | --- |
-| `notch-view-state.ts` | what the notch shows at one moment: per run its scoping doc's name (null without one) and its pipeline |
-| `notch-fold.ts` | run list + run frames → model → `NotchViewState` (pure; frames go through the kit's `RunViewReducer`) |
+| `notch-view-state.ts` | what the notch shows at one moment: per run its scoping doc's name (null without one) and its pipeline; the ignites |
+| `notch-fold.ts` | run list + run frames → model → `NotchViewState` (pure; frames go through the kit's `RunViewReducer`); detects and queues ignites |
 | `notch-view-store.ts` | follows the runs topic and up to 3 run topics, re-projects every 500 ms |
 | `notch-frame.ts`, `notch-art.ts`, `notch-scene.ts` | state + geometry + tick → one frame of toned primitives (pure, seeded, stepping the shared `EruptionRhythm`) |
+| `notch-ignite.ts` | the run-start flare: its tick timeline per ignite and the pieces the scene composes (part of notch-scene) |
 | `notch-renderer.ts`, `notch-palette.ts` | paints a frame on a canvas: palette, heat tint, block font, devicePixelRatio |
-| `notch-page.ts` | the entry: query, store, 12 fps loop (paused while hidden, still frames under reduced motion), the hook |
+| `notch-page.ts` | the entry: query, store, 12 fps loop (paused while hidden, still frames under reduced motion, with a flare's one lip flash shown for 400 ms), the hook |
 | `node/notch-launcher.ts` | the Node entry: `staticDir`, `shellProblem`, `launchShell` (tested with a fake spawn) |
 | `../macos/Sources/LimnosNotch/` | the Swift shell: `NotchPlacement`, `NotchPanel`, `NotchWebView`, `HoverMonitor`, `StdinWatcher`, `NotchShell` |
 
@@ -70,5 +90,6 @@ without one, hover, Spaces and full-screen apps, and that it quits on Ctrl-C and
 killed.
 
 In the page's console, `window.limnosNotch.setExpanded(true)` opens the panel and `false` closes it.
-`?w=200&h=32&real=1` draws for a real notch (its pixels hidden) instead of the faked one. Tests run
+`npm run check -- --notch` shoots every state, including a flare mid-blast (`ignite-blast-*`) and at
+its name (`ignite-name-*`), into `check-output/notch/`. `?w=200&h=32&real=1` draws for a real notch (its pixels hidden) instead of the faked one. Tests run
 from the root with `npm test`.
