@@ -1,8 +1,8 @@
 /**
  * @mechanic buddy-view-store
- * @responsibility Hold one review subject's Review Buddy in the browser (a PR's or a step's): follow its stream, start it when the subject opens, send messages (the subject is the context), answer fix cards, edit and remove fixes, and expose whether the review is done.
- * @hides A reducer behind a small reactive store (Preact signals). Hides the buddy stream by subject key (snapshot, entries, reply deltas, status, fixes), asking the server to greet once per subject, building the context of a message (the finding asked about for a PR; the output, line or output comment asked about for a step), the overlay's open/collapsed state (open by default only on a screen of at least 1280 px, then as the user left it) and tab, and turning failed calls into one message the overlay shows.
- * @interface open(runId, subject key, base?), close(); setBase(base) (the review base shown, sent with every start and message of a PR subject, and on a switch at once as a start; the stream and the conversation stay); send(), stop(), finish(), decide(proposal, decision), updateFix(id, patch), removeFix(id), saveFixToProject(id) → the project file written; setOpen, setTab, compose(text), ask(finding or output context?); onStepReview(listener) hears a step's output review from its stream's `comments` frames; the `state`, `done` and `fixes` signals.
+ * @responsibility Hold one review subject's Review Buddy in the browser (a PR's or a step's): follow its stream, start it when the subject opens or, on a phone, only when the user opens its sheet, send messages (the subject is the context), answer fix cards, edit and remove fixes, and expose whether the review is done.
+ * @hides A reducer behind a small reactive store (Preact signals). Hides the buddy stream by subject key (snapshot, entries, reply deltas, status, fixes), asking the server to greet once per subject and never for a subject that is only followed (following costs no agent turn; a switch of base then waits for the first start or message), building the context of a message (the finding asked about for a PR; the output, line or output comment asked about for a step), the overlay's open/collapsed state (open by default only on a screen of at least 1280 px, then as the user left it) and tab, and turning failed calls into one message the overlay shows.
+ * @interface open(runId, subject key, base?) follows the subject and starts its buddy (also one only followed so far); follow(runId, subject key, base?) the same without the start: fixes, done, the step's `comments` frames, finish() and send() all work, and a message sent first takes the greeting's place; close(); setBase(base) (the review base shown, sent with every start and message of a PR subject, and on a switch at once as a start when the conversation has started; the stream and the conversation stay); send(), stop(), finish(), decide(proposal, decision), updateFix(id, patch), removeFix(id), saveFixToProject(id) → the project file written; setOpen, setTab, compose(text), ask(finding or output context?); onStepReview(listener) hears a step's output review from its stream's `comments` frames; the `state`, `done` and `fixes` signals.
  * @dependsOn ui-api-client, ui-api-contract, buddy-view-state, review-subject, review-base
  * @rejected Reply text in component state: the review head (fix count, done) and the voice conversation read the same conversation.
  */
@@ -40,6 +40,11 @@ export class BuddyStore {
    * doesn't pop it open again. Until they choose, it opens only on a wide screen.
    */
   private collapsed: boolean | undefined;
+  /**
+   * Whether the subject's conversation was started from here (a start or a message), not only followed: starting costs an
+   * agent turn, so nothing but `open` and `send` may be the first to do it.
+   */
+  private started = false;
   /** The review base the PR is shown against; undefined until the review knows it. */
   private base: ReviewBase | undefined;
 
@@ -65,29 +70,39 @@ export class BuddyStore {
   /**
    * Follows a subject's buddy by its key and asks it to greet (once per subject, the server decides);
    * a no-op when it is already open, but for a new `base` (the review base the PR is shown against).
+   * A subject that was only followed so far starts now.
    */
   public open(runId: string, subject: string, base?: ReviewBase): void {
-    const state = this.current.value;
-    if (base !== undefined) {
-      if (state?.runId === runId && state.subject === subject) {
-        this.setBase(base);
-      } else {
-        this.base = base;
-      }
+    this.follow(runId, subject, base);
+    if (!this.started) {
+      this.started = true;
+      void this.call(runId, subject, () => this.api.startBuddy(runId, subject, this.baseOf(subject)));
     }
+  }
+
+  /**
+   * The same without the start, so it costs no agent turn (a phone's screens, r46): the fixes, `done`
+   * and a step's comments come in, `finish` works, and a message sent first takes the greeting's place.
+   */
+  public follow(runId: string, subject: string, base?: ReviewBase): void {
+    const state = this.current.value;
     if (state?.runId === runId && state.subject === subject) {
+      if (base !== undefined) {
+        this.setBase(base);
+      }
       return;
     }
     this.close();
+    this.base = base ?? this.base;
     this.current.value = this.reducer.initial(runId, subject, this.collapsed === undefined ? this.wide() : !this.collapsed);
     this.unsubscribe = this.api.streamBuddy(runId, subject, frame => this.onFrame(runId, subject, frame));
-    void this.call(runId, subject, () => this.api.startBuddy(runId, subject, this.baseOf(subject)));
   }
 
   /**
    * The review base the PR is shown against: sent with its every start and message; the stream and
    * the conversation stay. A switch also tells the server at once (a start, which greets no one
-   * twice), so a fix card answered or a fix edited before the next message reads the PR as shown.
+   * twice), so a fix card answered or a fix edited before the next message reads the PR as shown. For
+   * a subject that is only followed that start would be the first, so it waits for one.
    */
   public setBase(base: ReviewBase): void {
     if (this.base === base) {
@@ -95,7 +110,7 @@ export class BuddyStore {
     }
     this.base = base;
     const state = this.current.value;
-    if (state !== null && this.baseOf(state.subject) !== undefined) {
+    if (state !== null && this.started && this.baseOf(state.subject) !== undefined) {
       const { runId, subject } = state;
       void this.call(runId, subject, () => this.api.startBuddy(runId, subject, base));
     }
@@ -115,6 +130,7 @@ export class BuddyStore {
   public close(): void {
     this.unsubscribe?.();
     this.unsubscribe = undefined;
+    this.started = false;
     this.current.value = null;
   }
 
@@ -149,9 +165,14 @@ export class BuddyStore {
       return false;
     }
     const context = buddyContext(state);
+    // From here on a start would come second, and make the buddy greet over the message.
+    const first = !this.started;
+    this.started = true;
     const sent = await this.call(state.runId, state.subject, () => this.api.sendBuddy(state.runId, state.subject, message, context, options.voice === true, this.baseOf(state.subject)));
     if (sent) {
       this.dispatchFor(state.runId, state.subject, { type: 'sent' });
+    } else if (first && this.current.value?.runId === state.runId && this.current.value.subject === state.subject) {
+      this.started = false;
     }
     return sent;
   }

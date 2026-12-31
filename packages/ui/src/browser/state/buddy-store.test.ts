@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { BuddyContext, BuddyFrame, BuddyView, ReviewBase, SavedFix } from '../../contract/ui-api-contract';
 import { BuddyStore } from './buddy-store';
 import type { BuddyApi } from './buddy-store';
-import { buddyView } from './review-fixtures.test-support';
+import { buddyView, reviewFix } from './review-fixtures.test-support';
 
 /** A fake server: records calls, lets the test push frames and hold answers back. */
 class FakeBuddyApi implements BuddyApi {
@@ -203,5 +203,60 @@ describe('buddy-store', () => {
     await store.send('a step');
     expect(api.startBases.at(-1)).toBeUndefined();
     expect(api.sent.at(-1)?.base).toBeUndefined();
+  });
+
+  it('follows a subject without starting its buddy, also when its base changes, until it is opened', async () => {
+    const api = new FakeBuddyApi();
+    const store = new BuddyStore(api);
+    store.follow('r', 'backend', 'parent');
+    api.streams.get('backend')?.({ type: 'snapshot', view: buddyView({ fixes: [reviewFix('f1')] }) });
+    expect(store.fixes.value).toHaveLength(1);
+    store.follow('r', 'backend', 'run');
+    store.setBase('parent');
+    store.follow('r', '~steps/plan');
+    store.follow('r', 'backend', 'run');
+    expect(await store.finish()).toBe(true);
+    expect(api.starts).toEqual([]);
+
+    store.open('r', 'backend');
+    expect(api.starts).toEqual(['backend']);
+    expect(api.startBases).toEqual(['run']);
+    expect(store.fixes.value).toBeDefined();
+    store.open('r', 'backend');
+    store.follow('r', 'backend');
+    expect(api.starts).toEqual(['backend']);
+    // Started, so a switch of base tells the server at once again.
+    store.setBase('parent');
+    expect(api.startBases).toEqual(['run', 'parent']);
+  });
+
+  it('starts each subject it opens, also after following it before', () => {
+    const api = new FakeBuddyApi();
+    const store = new BuddyStore(api);
+    store.follow('r', 'backend');
+    store.open('r', 'backend');
+    store.follow('r', 'frontend');
+    expect(api.starts).toEqual(['backend']);
+    store.open('r', 'frontend');
+    expect(api.starts).toEqual(['backend', 'frontend']);
+  });
+
+  it('lets a message sent first take the greeting\'s place, and still starts when it failed', async () => {
+    const api = new FakeBuddyApi();
+    const store = new BuddyStore(api);
+    store.follow('r', 'backend', 'run');
+    const sending = store.send('Line 3 is wrong');
+    // Opened while the message is on its way: a start now could greet first and refuse it as busy.
+    store.open('r', 'backend');
+    expect(await sending).toBe(true);
+    store.open('r', 'backend');
+    expect(api.starts).toEqual([]);
+    expect(api.sent).toEqual([{ text: 'Line 3 is wrong', base: 'run' }]);
+
+    api.failSend = 'no network';
+    store.follow('r', 'frontend');
+    expect(await store.send('hello')).toBe(false);
+    store.open('r', 'frontend');
+    expect(api.starts).toEqual(['frontend']);
   });
 });
