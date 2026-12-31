@@ -214,6 +214,41 @@ steps:
       sleep 600
 `;
 
+/** Many slices, so the run is much taller than a phone and has more steps than its progress bars have gaps for. */
+const TALL_SLICES = 25;
+const TALL = `name: check-tall
+description: A stack of ${TALL_SLICES} slices, for the scroll and the progress bars of a long run.
+inputs:
+  notes: { type: git, base: main }
+steps:
+  - id: slice
+    kind: agent
+    prompt: Cut it into many slices.
+    git: { commit: none }
+    outputs:
+      - { name: slices, file: slices.json, type: slices }
+  - id: build
+    foreach:
+      slices: { step: slice, output: slices }
+    steps:
+      - { id: implement, kind: command, cwd: output, git: { commit: none }, run: echo implemented }
+      - { id: verify, kind: command, cwd: output, git: { commit: none }, run: echo verified }
+      - { id: note, kind: command, cwd: output, git: { commit: none }, run: echo noted }
+`;
+
+/** A step that doesn't stop when asked, so a cancel takes the whole grace period. */
+const STUBBORN = `name: check-stubborn
+description: A step that ignores a soft cancel.
+inputs:
+  notes: { type: git, base: main }
+steps:
+  - id: grind
+    kind: command
+    cwd: output
+    git: { commit: none }
+    run: trap '' TERM; while true; do sleep 1; done
+`;
+
 const BROKEN = `name: Broken_Pipeline
 inputs:
   app: { type: git, base: main }
@@ -247,7 +282,7 @@ const AUDIT_SLICE = { id: 'audit-log', title: 'Audit log', description: 'Log eve
 const stubAgent = {
   async execute(invocation, sink) {
     const extra = await Promise.all(invocation.context.filter(entry => entry.origin === 'extra-context').map(entry => readFile(entry.path, 'utf8')));
-    const slices = extra.some(text => text.includes(ADD_SLICE)) ? { slices: [...SLICES.slices, AUDIT_SLICE] } : SLICES;
+    const slices = invocation.prompt.includes('many slices') ? { slices: Array.from({ length: TALL_SLICES }, (_, i) => ({ id: `part-${i + 1}`, title: `Part ${i + 1} of a feature with a title that takes a line of its own`, description: 'One part.' })) } : extra.some(text => text.includes(ADD_SLICE)) ? { slices: [...SLICES.slices, AUDIT_SLICE] } : SLICES;
     sink.message('assistant', 'I will read the scope and cut it into two stackable slices.');
     sink.message('tool', `Read ${invocation.context[0]?.path ?? 'scope.md'}`);
     sink.message('tool', `Write ${join(invocation.outputDir, 'slices.json')}`);
@@ -279,6 +314,8 @@ async function setUpProject({ empty = false } = {}) {
     await writeFile(join(root, 'pipelines/check-slow.yaml'), SLOW);
     await writeFile(join(root, 'pipelines/check-large.yaml'), LARGE);
     await writeFile(join(root, 'pipelines/check-crack.yaml'), CRACK);
+    await writeFile(join(root, 'pipelines/check-tall.yaml'), TALL);
+    await writeFile(join(root, 'pipelines/check-stubborn.yaml'), STUBBORN);
     await writeFile(join(root, 'pipelines/check-fire.yaml'), FIRE);
   }
   // `app` looks like a NestJS project, so its review runs dyffle; `notes` is plain, for the fallback.
@@ -357,6 +394,7 @@ async function makeRuns(root) {
     extraContext: { texts: [ADD_SLICE] },
   }), 'the rerun with a new slice');
   const large = await finish(await engine.startRun({ pipeline: 'pipelines/check-large.yaml', repos: { notes: join(root, 'notes') } }), 'the large run');
+  const tall = await finish(await engine.startRun({ pipeline: 'pipelines/check-tall.yaml', repos: { notes: join(root, 'notes') } }), 'the tall run');
   const cracked = await finish(await engine.startRun({ pipeline: 'pipelines/check-crack.yaml', repos: { app: join(root, 'app') }, bases: { app: 'feature-x' } }), 'the cracked run', 'failed');
   const cancelled = handleOf(await engine.startRun({ pipeline: 'pipelines/check-fire.yaml', inputs: { scope: 'Payments platform migration to the new ledger service.md' }, repos: { app: join(root, 'app') } }), 'the cancelled run');
   await new Promise(resolveStarted => {
@@ -370,7 +408,7 @@ async function makeRuns(root) {
   const pausing = await pausingRun(engine, root);
   const target = await targetRun(engine, root);
   return {
-    parent: parent.id, rerun: rerun.id, patch: patch.id, grown: grown.id, large: large.id, paused: paused.id, pausing: pausing.runId, target: target.runId, cracked: cracked.id, cancelled: cancelled.runId, fire: fire.runId,
+    parent: parent.id, rerun: rerun.id, patch: patch.id, grown: grown.id, large: large.id, tall: tall.id, paused: paused.id, pausing: pausing.runId, target: target.runId, cracked: cracked.id, cancelled: cancelled.runId, fire: fire.runId,
     stop: async () => {
       await pausing.stop();
       await target.stop();
@@ -699,6 +737,81 @@ async function intoAStepAndBack(page) {
   }
 }
 
+/**
+ * A long run at a small size: its bars are drawn, and ‹ from a step finds the place it was left at, also when what
+ * is above it changes height after the page is back (the slices' titles, read again, arrive late).
+ */
+async function tallRunAndBack(page) {
+  await page.setViewportSize({ width: 360, height: 740 });
+  const scroller = page.locator('.p-ct');
+  const scrollTop = () => scroller.evaluate(element => element.scrollTop);
+  const bar = await page.locator('.p-hd .p-bars i').first().boundingBox();
+  if (bar === null || bar.width < 1) {
+    throw new Error(`the progress bars are ${bar?.width ?? 0}px wide`);
+  }
+  await page.locator('button.p-row', { hasText: /^03/ }).click();
+  await scroller.evaluate(element => element.scrollTo(0, 700));
+  await page.waitForTimeout(200);
+  const left = await scrollTop();
+  if (left !== 700) {
+    throw new Error(`the run scrolled to ${left}px, not 700px`);
+  }
+  await page.locator('a.p-row', { hasText: 'verify' }).evaluate(link => link.click());
+  await page.locator('.p-top h1', { hasText: 'build:03/verify' }).waitFor({ timeout: 5000 });
+  await page.route('**/output/slices', async route => {
+    await new Promise(done => setTimeout(done, 400));
+    await route.continue();
+  });
+  await page.locator('.p-top a[aria-label="Back"]').click();
+  await page.locator('button.p-row', { hasText: /^03/ }).waitFor({ timeout: 5000 });
+  // Something above grows late, as an error's log or the review's summary does.
+  await page.locator('.p-hd').evaluate(head => setTimeout(() => {
+    head.style.paddingBottom = '160px';
+  }, 300));
+  await page.waitForTimeout(900);
+  if (Math.abs(await scrollTop() - left) > 1) {
+    throw new Error(`‹ opened the run at ${await scrollTop()}px, not at ${left}px where it was left`);
+  }
+  // From the first touch on the place is the user's.
+  await page.mouse.move(180, 400);
+  await page.mouse.wheel(0, 200);
+  await page.waitForTimeout(300);
+  if (await scrollTop() <= left) {
+    throw new Error('the user cannot scroll away from the place that was restored');
+  }
+  await page.setViewportSize({ width: 390, height: 844 });
+}
+
+/** An accepted cancel shows until the step has stopped: no Pause, Force cancel under ⋯, also after going into the step and back. */
+async function cancelling(page) {
+  const runId = await page.evaluate(async () => {
+    const response = await fetch('/api/runs', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ pipeline: 'pipelines/check-stubborn.yaml', repos: { notes: 'notes' } }) });
+    return (await response.json()).runId;
+  });
+  await go(page, `#/run/${runId}`);
+  await page.locator('.p-card.hot', { hasText: 'grind' }).waitFor({ timeout: 10000 });
+  // The shell has set its trap.
+  await page.waitForTimeout(500);
+  await page.getByRole('button', { name: 'More actions' }).click();
+  await page.getByRole('button', { name: 'Cancel run…' }).click();
+  await page.locator('dialog .p-bar button', { hasText: 'Cancel run' }).click();
+  const strip = page.locator('.p-strip', { hasText: 'Cancelling… the current step is being stopped' });
+  await strip.waitFor({ timeout: 2000 });
+  if (await page.locator('.p-bar button', { hasText: 'Pause' }).count() > 0) {
+    throw new Error('Pause is offered while the run is being cancelled');
+  }
+  await page.locator('.p-card.hot').click();
+  await page.locator('.p-top a[aria-label="Back"]').click();
+  await strip.waitFor({ timeout: 2000 });
+  await page.getByRole('button', { name: 'More actions' }).click();
+  await page.getByRole('button', { name: 'Force cancel…' }).click();
+  await page.locator('dialog .p-bar button', { hasText: 'Force cancel' }).click();
+  await page.locator('.p-word', { hasText: 'cancelled' }).waitFor({ timeout: 4000 });
+  if (await strip.count() > 0) {
+    throw new Error('the run ended and still says it is cancelling');
+  }
+}
+
 async function featureBaseInHeader(page) {
   if (await page.locator('#lm.phone').count() > 0) {
     await page.locator('button.p-row', { hasText: 'Branches' }).click();
@@ -889,6 +1002,7 @@ function screens(runs) {
     { name: 'run-slice', hash: `${run}?node=${encodeURIComponent('build/02-session-store')}` },
     { name: 'run-actions', hash: `#/run/${runs.fire}`, phoneOnly: true, ready: '.p-hd', act: page => runActionsSheet(page, runs.fire) },
     { name: 'run-steps', hash: `#/run/${runs.parent}`, phoneOnly: true, ready: '.p-hd', act: intoAStepAndBack },
+    { name: 'run-tall', hash: `#/run/${runs.tall}`, phoneOnly: true, ready: '.p-hd', act: tallRunAndBack },
     { name: 'run-paused', hash: `#/run/${runs.paused}`, ready: ':is(.rh button.pri, .p-hd)', act: page => phoneRun(page, { status: 'paused', actions: ['Resume', 'Review'], open: ['01 auth-api'] }) },
     { name: 'run-paused-slice', hash: `#/run/${runs.paused}?node=${encodeURIComponent('build/01-auth-api')}`, ready: ':is(.rh button.pri, .p-hd)' },
     { name: 'run-pausing', hash: `#/run/${runs.pausing}`, ready: ':is(.strip.pause, .p-strip.h)', act: page => phoneRun(page, { status: 'running', actions: ['Review so far'] }) },
@@ -961,6 +1075,7 @@ function screens(runs) {
       ...patchBaseScreens(runs.patch, runs.grown),
     ]),
     ...phoneReviewScreens(runs),
+    { name: 'run-cancelling', hash: '#/runs', phoneOnly: true, ready: '.p-card', act: cancelling },
   ];
 }
 
@@ -1705,6 +1820,34 @@ function phoneReviewScreens(runs) {
       await page.locator('.p-cmt', { hasText: 'A changed comment.' }).click();
       await sheet.getByRole('button', { name: 'Remove' }).click();
       await page.locator('.p-cmt', { hasText: 'A changed comment.' }).waitFor({ state: 'detached', timeout: 5000 });
+      // Closed without saving, the text is there the next time, on its own line only.
+      const typed = async () => sheet.locator('textarea').inputValue();
+      for (const close of [() => page.keyboard.press('Escape'), () => page.getByRole('button', { name: 'Close' }).click(), () => backClosesSheet(page)]) {
+        await page.locator('#L5').click();
+        await sheet.locator('textarea').fill('A saved comment would be gone from here.');
+        await close();
+        await page.waitForSelector('dialog.p-sheet', { state: 'detached', timeout: 5000 });
+      }
+      await page.locator('#L3').click();
+      if (await typed() !== '') {
+        throw new Error('the text typed on line 5 shows on line 3');
+      }
+      await page.getByRole('button', { name: 'Close' }).click();
+      await page.locator('#L5').click();
+      if (await typed() !== 'A saved comment would be gone from here.') {
+        throw new Error(`the closed comment sheet kept "${await typed()}"`);
+      }
+      await sheet.getByRole('button', { name: 'Save', exact: true }).click();
+      const kept = page.locator('.p-cmt', { hasText: 'A saved comment would be gone from here.' });
+      await kept.waitFor({ timeout: 5000 });
+      await page.locator('#L5').click();
+      if (await typed() !== '') {
+        throw new Error('a saved comment is still a draft');
+      }
+      await page.getByRole('button', { name: 'Close' }).click();
+      await kept.click();
+      await sheet.getByRole('button', { name: 'Remove' }).click();
+      await kept.waitFor({ state: 'detached', timeout: 5000 });
       await page.locator('#L3').click();
       await sheet.locator('textarea').fill('Name what is out of scope.');
     }) },
@@ -1797,7 +1940,27 @@ function phoneReviewScreens(runs) {
       await page.locator('.bded textarea').first().fill('An empty input passes through unnoticed.');
       await page.locator('.bded button', { hasText: 'Save' }).click();
       await page.locator('.bdfx', { hasText: 'passes through unnoticed' }).first().waitFor({ timeout: 5000 });
+      // An edit and a message that aren't saved or sent survive closing the sheet and another PR.
       await page.locator('.bdfx button', { hasText: 'edit' }).first().click();
+      await page.locator('.bded textarea').first().fill('Half an edit');
+      await page.getByRole('tab', { name: 'Chat' }).click();
+      await page.locator('.p-send textarea').fill('Half a message');
+      await page.getByRole('button', { name: 'Close' }).click();
+      await page.getByRole('button', { name: 'Previous PR' }).click();
+      await openPhoneBuddy(page);
+      if (await page.locator('.p-send textarea').inputValue() !== '') {
+        throw new Error('the message typed in one PR shows in another');
+      }
+      await page.getByRole('button', { name: 'Close' }).click();
+      await page.getByRole('button', { name: 'Next PR' }).click();
+      await openPhoneBuddy(page);
+      if (await page.locator('.p-send textarea').inputValue() !== 'Half a message') {
+        throw new Error('the unsent message is gone');
+      }
+      await page.getByRole('tab', { name: /Fixes/ }).click();
+      if (await page.locator('.bded textarea').first().inputValue() !== 'Half an edit') {
+        throw new Error('the unsaved edit of a fix is gone');
+      }
     } },
     // In the PR the desktop logged it in: the same change from two PRs can't be applied twice.
     { name: 'buddy-pipeline', hash: at(runs.rerun, { subject: 'app:1' }), ...inPlace, act: async page => {
@@ -1872,6 +2035,19 @@ function phoneReviewScreens(runs) {
       await sheet.locator('.p-bar button', { hasText: /^Patch from/ }).waitFor({ timeout: 5000 });
       if (await sheet.locator('.cli').count() > 0) {
         throw new Error('the phone shows a command line');
+      }
+      // Closing the sheet loses nothing of it.
+      await sheet.locator('[data-extra-context] textarea').fill('Only the first fix, please.');
+      await sheet.getByLabel('From').selectOption('slice');
+      await page.getByRole('button', { name: 'Close' }).click();
+      await page.waitForSelector('dialog.p-sheet', { state: 'detached', timeout: 5000 });
+      await page.locator('.p-bar button', { hasText: 'Rerun' }).click();
+      await sheet.locator('.p-bar button', { hasText: 'Patch from slice' }).waitFor({ timeout: 5000 });
+      await sheet.locator('[data-extra-context]', { hasText: 'edited' }).waitFor({ timeout: 5000 });
+      await sheet.locator('[data-extra-context] button').click();
+      const note = await sheet.locator('[data-extra-context] textarea').inputValue();
+      if (note !== 'Only the first fix, please.') {
+        throw new Error(`the closed rerun sheet kept "${note}"`);
       }
     } },
     { name: 'rerun-sheet-pipeline', hash: at(runs.rerun), ...inPlace, act: async page => {
@@ -2272,7 +2448,7 @@ const TAP_SCREENS = new Set([
   'home', 'home-empty', 'runs', 'phone-shell', 'sheet-back', 'new-run', 'new-run-pause-after', 'new-run-base', 'validate', 'rerun-patch', 'rerun-pause-after',
   'run-outputs', 'run-transcript', 'run-logs', 'run-commits', 'run-branches', 'run-slices', 'run-succeeded', 'run-running', 'run-failed', 'run-cancelled', 'run-cancel', 'run-call-failed', 'run-failed-step', 'run-reused',
   ...PHONE_REVIEW,
-  'run-slice', 'run-actions', 'run-steps', 'run-paused', 'run-paused-slice', 'run-pausing', 'run-will-pause', 'run-scrolled', 'run-feature-x',
+  'run-slice', 'run-actions', 'run-steps', 'run-tall', 'run-cancelling', 'run-paused', 'run-paused-slice', 'run-pausing', 'run-will-pause', 'run-scrolled', 'run-feature-x',
 ]);
 
 /**
