@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { HashCodec, pageKey } from './ui-router';
+import { HashCodec, levelKey, pageKey, parentOf } from './ui-router';
 import type { Route } from './ui-router';
 
 const codec = new HashCodec();
@@ -63,5 +63,37 @@ describe('ui-router page key', () => {
     expect(pageKey({ screen: 'runs' })).not.toBe(pageKey({ screen: 'new' }));
     expect(pageKey({ screen: 'review', runId: 'a' })).not.toBe(pageKey({ screen: 'review', runId: 'b' }));
     expect(pageKey({ screen: 'review', runId: 'a' })).not.toBe(pageKey({ screen: 'run', runId: 'a' }));
+  });
+});
+
+describe('ui-router phone levels', () => {
+  it('gives a run, each node, the review and each subject a page of its own', () => {
+    const routes: Route[] = [
+      { screen: 'home' }, { screen: 'runs' }, { screen: 'new' }, { screen: 'validate' },
+      { screen: 'run', runId: 'a' }, { screen: 'run', runId: 'b' },
+      { screen: 'run', runId: 'a', node: 'plan' }, { screen: 'run', runId: 'a', node: 'build/01-x/implement' },
+      { screen: 'rerun', runId: 'a' }, { screen: 'review', runId: 'a' },
+      { screen: 'review', runId: 'a', subject: 'web:1' }, { screen: 'review', runId: 'a', subject: 'web:2' },
+      { screen: 'review', runId: 'a', subject: '~steps/plan', output: 'scope' }, { screen: 'review', runId: 'a', subject: '~steps/plan', output: 'summary' },
+    ];
+    expect(new Set(routes.map(levelKey)).size).toBe(routes.length);
+  });
+
+  it('stays on the page for a tab, a form field, the review base, the view or a filter', () => {
+    expect(levelKey({ screen: 'run', runId: 'a', node: 'plan', tab: 'tx' })).toBe(levelKey({ screen: 'run', runId: 'a', node: 'plan' }));
+    expect(levelKey({ screen: 'rerun', runId: 'a', from: 'build:02', mode: 'patch' })).toBe(levelKey({ screen: 'rerun', runId: 'a' }));
+    expect(levelKey({ screen: 'review', runId: 'a', subject: 'web', base: 'run', view: 'classic' })).toBe(levelKey({ screen: 'review', runId: 'a', subject: 'web' }));
+    expect(levelKey({ screen: 'runs', pipeline: 'p' })).toBe(levelKey({ screen: 'runs' }));
+  });
+
+  it('leads up one level at a time, and nowhere from a root screen', () => {
+    expect(parentOf({ screen: 'review', runId: 'a', subject: 'web:2', view: 'classic', base: 'parent' })).toEqual({ screen: 'review', runId: 'a', base: 'parent' });
+    expect(parentOf({ screen: 'review', runId: 'a', base: 'parent' })).toEqual({ screen: 'run', runId: 'a' });
+    expect(parentOf({ screen: 'rerun', runId: 'a', from: 'plan' })).toEqual({ screen: 'run', runId: 'a' });
+    expect(parentOf({ screen: 'run', runId: 'a', node: 'plan', tab: 'tx' })).toEqual({ screen: 'run', runId: 'a' });
+    expect(parentOf({ screen: 'run', runId: 'a' })).toEqual({ screen: 'runs' });
+    for (const screen of ['home', 'runs', 'new', 'validate'] as const) {
+      expect(parentOf({ screen })).toBeUndefined();
+    }
   });
 });

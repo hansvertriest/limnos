@@ -1,8 +1,8 @@
 /**
  * @mechanic ui-router
  * @responsibility Map the browser's URL to a screen and its selection.
- * @hides Hash routes: home (`#/`, also any empty or unknown hash), runs, run/:id with node path and tab, new, validate, run/:id/rerun with from, mode and the repo whose fix list fills the extra context, run/:id/review with the subject shown (a PR, or a step and its output; the old `pr=` still reads) and the review base (`base=run|parent`, written only when the user picked one, so a link without it opens the run's default). Hides parsing and writing them, so a node, tab, review base or rerun form can be linked and survives a reload.
- * @interface the `route` signal { screen, … }; navigate(route, { replace? }); href(route).
+ * @hides Hash routes: home (`#/`, also any empty or unknown hash), runs, run/:id with node path and tab, new, validate, run/:id/rerun with from, mode and the repo whose fix list fills the extra context, run/:id/review with the subject shown (a PR, or a step and its output; the old `pr=` still reads) and the review base (`base=run|parent`, written only when the user picked one, so a link without it opens the run's default). Hides parsing and writing them, and the phone's levels: which screen each lies under (a PR or a step output under the review overview, that under its run, a run under the runs; a step and a rerun form under their run), and that each level, node and subject is a page of its own there, while on the desktop they share one page's scroll. So a node, tab, review base or rerun form can be linked and survives a reload.
+ * @interface the `route` signal { screen, … }; navigate(route, { replace? }); href(route); pageKey(route) → the desktop page it belongs to; for the phone's shell levelKey(route) → its page there, and parentOf(route) → the route ‹ goes to, or none on a root screen.
  * @rejected A router library: seven routes don't need one; and no URL state at all, which loses the selection on reload.
  */
 import { signal } from '@preact/signals';
@@ -30,6 +30,38 @@ export type Route =
  */
 export function pageKey(route: Route): string {
   return route.screen === 'run' || route.screen === 'rerun' || route.screen === 'review' ? `${route.screen}/${route.runId}` : route.screen;
+}
+
+/**
+ * The page a route shows on a phone, where each level is a page of its own: a run, one of its nodes,
+ * a review's overview and each subject in it. A tab, a form field, the review base or the pipeline
+ * filter stays on the same page.
+ */
+export function levelKey(route: Route): string {
+  switch (route.screen) {
+    case 'run':
+      return route.node === undefined ? pageKey(route) : `${pageKey(route)}/node/${route.node}`;
+    case 'review':
+      return route.subject === undefined ? pageKey(route) : `${pageKey(route)}/subject/${route.subject}${route.output === undefined ? '' : `/output/${route.output}`}`;
+    default:
+      return pageKey(route);
+  }
+}
+
+/** The route a phone's ‹ goes to: the level above, not the last page. None on a root screen. */
+export function parentOf(route: Route): Route | undefined {
+  switch (route.screen) {
+    case 'run':
+      return route.node === undefined ? { screen: 'runs' } : { screen: 'run', runId: route.runId };
+    case 'rerun':
+      return { screen: 'run', runId: route.runId };
+    case 'review':
+      return route.subject === undefined
+        ? { screen: 'run', runId: route.runId }
+        : { screen: 'review', runId: route.runId, ...route.base !== undefined ? { base: route.base } : {} };
+    default:
+      return undefined;
+  }
 }
 
 /**
