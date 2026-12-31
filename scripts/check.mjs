@@ -35,7 +35,7 @@
 // 7. With --notch, only the MacBook notch page instead (see checkNotch below): every state it
 //    reaches, collapsed and expanded, over a dark and a light menu bar, in check-output/notch/.
 //
-// Options: --keep (leave the temp project and print its path), --only <screen> (one screen),
+// Options: --keep (leave the temp project and print its path), --only <screen> (one screen, or more with commas),
 // --url <ui url> --run <id> [--pr <pr>] [--second <pr>] [--plain <pr>]: shoot only the review flow of run <id>
 // on a `limnos ui` that is already running (a real buddy session: it costs, and is slow).
 import { execFileSync } from 'node:child_process';
@@ -189,6 +189,8 @@ steps:
     cwd: output
     git: { commit: none }
     run: |
+      # Longer than the screen, so its end is not where the step's screen starts.
+      seq 1 60 | sed 's/^/quench degree /' >&2
       echo "the blade cracked in the quench" >&2
       exit 1
 `;
@@ -353,13 +355,19 @@ async function makeRuns(root) {
   }), 'the rerun with a new slice');
   const large = await finish(await engine.startRun({ pipeline: 'pipelines/check-large.yaml', repos: { notes: join(root, 'notes') } }), 'the large run');
   const cracked = await finish(await engine.startRun({ pipeline: 'pipelines/check-crack.yaml', repos: { app: join(root, 'app') }, bases: { app: 'feature-x' } }), 'the cracked run', 'failed');
+  const cancelled = handleOf(await engine.startRun({ pipeline: 'pipelines/check-fire.yaml', inputs: { scope: 'Payments platform migration to the new ledger service.md' }, repos: { app: join(root, 'app') } }), 'the cancelled run');
+  await new Promise(resolveStarted => {
+    cancelled.subscribe(event => event.type === 'StepStarted' && resolveStarted());
+  });
+  cancelled.cancel({ force: true });
+  await cancelled.done;
   // Left running until the screenshots are taken; `stop` cancels it.
   const fire = handleOf(await engine.startRun({ pipeline: 'pipelines/check-fire.yaml', inputs: { scope: 'Payments platform migration to the new ledger service.md' }, repos: { app: join(root, 'app') } }), 'the running run');
   const paused = await pausedRun(engine, root);
   const pausing = await pausingRun(engine, root);
   const target = await targetRun(engine, root);
   return {
-    parent: parent.id, rerun: rerun.id, patch: patch.id, grown: grown.id, large: large.id, paused: paused.id, pausing: pausing.runId, target: target.runId, cracked: cracked.id, fire: fire.runId,
+    parent: parent.id, rerun: rerun.id, patch: patch.id, grown: grown.id, large: large.id, paused: paused.id, pausing: pausing.runId, target: target.runId, cracked: cracked.id, cancelled: cancelled.runId, fire: fire.runId,
     stop: async () => {
       await pausing.stop();
       await target.stop();
@@ -508,7 +516,118 @@ async function phoneShell(page, runId) {
   await page.waitForSelector('dialog.p-sheet[open]', { timeout: 5000 });
 }
 
+/**
+ * A run on the phone: its status, its bottom bar (the main action, the one next to it, then ⋯), the
+ * card of the step it is on or stopped at, and which slices start open. Nothing to do on the desktop.
+ */
+async function phoneRun(page, { status, actions, card, open }) {
+  if (await page.locator('#lm.phone').count() === 0) {
+    return;
+  }
+  const same = (what, found, wanted) => {
+    if (JSON.stringify(found) !== JSON.stringify(wanted)) {
+      throw new Error(`the ${status} run's ${what}: ${JSON.stringify(found)}, not ${JSON.stringify(wanted)}`);
+    }
+  };
+  await page.locator('.p-bar .grow', { hasText: actions[0] }).waitFor({ timeout: 15000 });
+  same('status', await page.locator('.p-word').textContent(), status);
+  same('actions', await page.locator('.p-bar > *').allTextContents(), [...actions, '⋯']);
+  if (card !== undefined) {
+    await page.locator('.p-card', { hasText: card }).waitFor({ timeout: 5000 }).catch(async () => {
+      throw new Error(`the ${status} run's card says "${(await page.locator('.p-card').allTextContents()).join(' | ')}"`);
+    });
+  }
+  if (open !== undefined) {
+    same('open slices', await page.locator('button.p-row[aria-expanded=true] .mono').allTextContents(), open);
+  }
+  if (new URL(page.url()).hash.includes('node=')) {
+    throw new Error(`opening a run went on to a step: ${page.url()}`);
+  }
+}
+
+/** On the phone a failed step opens at the end of its log; on its side the log is longer than the screen. */
+async function failedStepAtEnd(page) {
+  if (await page.locator('#lm.phone').count() === 0) {
+    return;
+  }
+  await page.locator('pre.log', { hasText: 'the blade cracked in the quench' }).waitFor({ timeout: 5000 });
+  const left = await page.locator('.p-ct').evaluate(scroller => scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop);
+  if (left > 1) {
+    throw new Error(`the failed step opened ${left}px above the end of its log`);
+  }
+}
+
+/** The ⋯ of a run: Cancel is off for a run started elsewhere, and Copy id works without `navigator.clipboard` (plain http on the LAN). */
+async function runActionsSheet(page, runId) {
+  await page.evaluate(() => Object.defineProperty(navigator, 'clipboard', { value: undefined, configurable: true }));
+  await page.getByRole('button', { name: 'More actions' }).click();
+  const sheet = page.locator('dialog.p-sheet[open]');
+  await sheet.getByRole('button', { name: /Copy id/ }).click();
+  await sheet.getByText('Copied').waitFor({ timeout: 5000 });
+  // What was copied, pasted into a field of the sheet.
+  const field = await sheet.locator('.p-shb').evaluateHandle(body => body.appendChild(body.ownerDocument.createElement('input')));
+  await field.focus();
+  await page.keyboard.press('ControlOrMeta+V');
+  const pasted = await field.evaluate(input => input.value);
+  await field.evaluate(input => input.remove());
+  if (pasted !== runId) {
+    throw new Error(`Copy id copied "${pasted}", not ${runId}`);
+  }
+  if (!await sheet.getByRole('button', { name: /Cancel run.*Ctrl-C/ }).isDisabled()) {
+    throw new Error('Cancel is on for a run this server didn\'t start');
+  }
+}
+
+/** Cancel asks first; a paused run has no step to force. */
+async function askToCancel(page) {
+  await page.getByRole('button', { name: 'More actions' }).click();
+  await page.getByRole('button', { name: 'Cancel run…' }).click();
+  const sheet = page.locator('dialog.p-sheet[open]', { hasText: 'Cancel this run?' });
+  await sheet.getByRole('button', { name: 'Keep it paused' }).waitFor({ timeout: 5000 });
+  if (await sheet.locator('input[type=checkbox]').count() > 0) {
+    throw new Error('Force is offered for a paused run');
+  }
+}
+
+/** A pause the server refuses says why above the bottom bar, and Pause works again. */
+async function failedPause(page) {
+  await page.route('**/pause', route => route.fulfill({ status: 500, json: { message: 'the run folder is read-only' } }));
+  const pause = page.locator('.p-bar button', { hasText: 'Pause' });
+  await pause.click();
+  await page.locator('.p-notice', { hasText: 'the run folder is read-only' }).waitFor({ timeout: 5000 });
+  if (await pause.isDisabled()) {
+    throw new Error('Pause stays off after a failed call');
+  }
+}
+
+/** A slice unfolds, its step opens at the top on a screen of its own, and ‹ finds the slice open and the scroll as it was. */
+async function intoAStepAndBack(page) {
+  const scroller = page.locator('.p-ct');
+  const scrollTop = () => scroller.evaluate(element => element.scrollTop);
+  await page.locator('button.p-row', { hasText: '02 session-store' }).click();
+  await page.locator('button.p-row', { hasText: 'Details' }).click();
+  const step = page.locator('a.p-row', { hasText: 'verify' });
+  await scroller.evaluate(element => element.scrollTo(0, 150));
+  const left = await scrollTop();
+  await step.click();
+  await page.locator('.p-top h1', { hasText: 'build:02/verify' }).waitFor({ timeout: 5000 });
+  if (left === 0 || await scrollTop() !== 0) {
+    throw new Error(`the run was left at ${left}px and the step opened at ${await scrollTop()}px`);
+  }
+  await page.locator('.tab', { hasText: 'Commits' }).click();
+  await page.locator('.p-top a[aria-label="Back"]').click();
+  await step.waitFor({ timeout: 5000 });
+  if (Math.abs(await scrollTop() - left) > 1) {
+    throw new Error(`‹ opened the run at ${await scrollTop()}px, not at ${left}px where it was left`);
+  }
+}
+
 async function featureBaseInHeader(page) {
+  if (await page.locator('#lm.phone').count() > 0) {
+    await page.locator('button.p-row', { hasText: 'Branches' }).click();
+    await page.locator('.p-kv dt', { hasText: 'feature-x@' }).waitFor({ timeout: 5000 });
+    return;
+  }
   await page.locator('.facts', { hasText: 'feature-x@' }).first().waitFor({ timeout: 10000 }).catch(async () => {
     throw new Error(`the run header doesn't show feature-x@…: ${await page.locator('.facts').first().textContent()}`);
   });
@@ -682,11 +801,22 @@ function screens(runs) {
     { name: 'run-commits', hash: `${run}?node=${encodeURIComponent(slice)}&tab=commits` },
     { name: 'run-branches', hash: `${run}?node=build&tab=br` },
     { name: 'run-slices', hash: `${run}?node=build&tab=sl` },
-    { name: 'run-paused', hash: `#/run/${runs.paused}`, ready: '.rh button.pri' },
-    { name: 'run-paused-slice', hash: `#/run/${runs.paused}?node=${encodeURIComponent('build/01-auth-api')}`, ready: '.rh button.pri' },
-    { name: 'run-pausing', hash: `#/run/${runs.pausing}`, ready: '.strip.pause' },
+    { name: 'run-succeeded', hash: `#/run/${runs.parent}`, ready: ':is(.rh, .p-hd)', act: page => phoneRun(page, { status: 'succeeded', actions: ['Review changes'], open: [] }) },
+    { name: 'run-running', hash: `#/run/${runs.fire}`, ready: ':is(.rh, .p-hd)', act: page => phoneRun(page, { status: 'running', actions: ['Review so far', 'Pause'], card: /^Now.*smelt/ }) },
+    { name: 'run-failed', hash: `#/run/${runs.cracked}`, ready: ':is(.rh, .p-hd)', act: page => phoneRun(page, { status: 'failed', actions: ['Reforge…', 'Review'], card: /temper.*exited with code 1.*the blade cracked in the quench/ }) },
+    { name: 'run-cancelled', hash: `#/run/${runs.cancelled}`, ready: ':is(.rh, .p-hd)', act: page => phoneRun(page, { status: 'cancelled', actions: ['Reforge…', 'Review'], card: /cancelled during smelt/ }) },
+    { name: 'run-cancel', hash: `#/run/${runs.paused}`, phoneOnly: true, ready: '.p-hd', act: askToCancel },
+    { name: 'run-call-failed', hash: `#/run/${runs.fire}`, phoneOnly: true, ready: '.p-hd', act: failedPause, expect: [{ method: 'POST', path: `/api/runs/${runs.fire}/pause`, status: 500 }] },
+    { name: 'run-failed-step', hash: `#/run/${runs.cracked}?node=temper&tab=logs`, act: failedStepAtEnd },
+    { name: 'run-reused', hash: run, ready: ':is(.rh, .p-hd)', act: page => phoneRun(page, { status: 'succeeded', actions: ['Review changes'] }) },
+    { name: 'run-slice', hash: `${run}?node=${encodeURIComponent('build/02-session-store')}` },
+    { name: 'run-actions', hash: `#/run/${runs.fire}`, phoneOnly: true, ready: '.p-hd', act: page => runActionsSheet(page, runs.fire) },
+    { name: 'run-steps', hash: `#/run/${runs.parent}`, phoneOnly: true, ready: '.p-hd', act: intoAStepAndBack },
+    { name: 'run-paused', hash: `#/run/${runs.paused}`, ready: ':is(.rh button.pri, .p-hd)', act: page => phoneRun(page, { status: 'paused', actions: ['Resume', 'Review'], open: ['01 auth-api'] }) },
+    { name: 'run-paused-slice', hash: `#/run/${runs.paused}?node=${encodeURIComponent('build/01-auth-api')}`, ready: ':is(.rh button.pri, .p-hd)' },
+    { name: 'run-pausing', hash: `#/run/${runs.pausing}`, ready: ':is(.strip.pause, .p-strip.h)', act: page => phoneRun(page, { status: 'running', actions: ['Review so far'] }) },
     // The runs list's "will pause after wait" pill is on the `runs` screen above.
-    { name: 'run-will-pause', hash: `#/run/${runs.target}`, ready: '.strip.pause' },
+    { name: 'run-will-pause', hash: `#/run/${runs.target}`, ready: ':is(.strip.pause, .p-strip.h)', act: page => phoneRun(page, { status: 'running', actions: ['Review so far', 'Pause now'] }) },
     {
       // The run screen scrolled to its end, as the viewport shows it: one page scroll, the node tabs
       // stuck under the top bar, and no inner scroll area on the timeline or the node detail.
@@ -721,7 +851,7 @@ function screens(runs) {
     { name: 'new-run-pause-after', hash: '#/new?pipeline=pipelines%2Fcheck-demo.yaml', act: choosePauseAfter },
     { name: 'new-run-base', hash: '#/new?pipeline=pipelines%2Fcheck-demo.yaml', act: chooseBase },
     // The cracked run started from `feature-x`: its header names that base.
-    { name: 'run-feature-x', hash: `#/run/${runs.cracked}`, ready: '.facts', act: featureBaseInHeader },
+    { name: 'run-feature-x', hash: `#/run/${runs.cracked}`, ready: ':is(.facts, .p-hd)', act: featureBaseInHeader },
     {
       name: 'validate',
       hash: '#/validate?path=pipelines%2Fbroken.yaml',
@@ -1535,6 +1665,8 @@ const PHONE_SIZES = [{ width: 320, height: 700 }, { width: 360, height: 740 }, {
 /** The screens built for the phone, whose buttons, links and fields are held to 44 px. Add a screen when it gets its phone version. */
 const TAP_SCREENS = new Set([
   'home', 'home-empty', 'runs', 'phone-shell', 'new-run', 'new-run-pause-after', 'new-run-base', 'validate', 'rerun-patch', 'rerun-pause-after',
+  'run-outputs', 'run-transcript', 'run-logs', 'run-commits', 'run-branches', 'run-slices', 'run-succeeded', 'run-running', 'run-failed', 'run-cancelled', 'run-cancel', 'run-call-failed', 'run-failed-step', 'run-reused',
+  'run-slice', 'run-actions', 'run-steps', 'run-paused', 'run-paused-slice', 'run-pausing', 'run-will-pause', 'run-scrolled', 'run-feature-x',
 ]);
 
 /**
@@ -1600,7 +1732,7 @@ async function shoot(url, list) {
         // Init scripts run in every frame; dyffle's sandboxed frame has no storage, so only the app's.
         // eslint-disable-next-line no-undef -- runs in the browser
         await context.addInitScript(stored => window === window.top && localStorage.setItem('limnos.theme', stored), theme.stored);
-        for (const screen of list.filter(s => (only === undefined || s.name === only) && (s.phoneOnly !== true || vp.name === 'phone'))) {
+        for (const screen of list.filter(s => (only === undefined || only.split(',').includes(s.name)) && (s.phoneOnly !== true || vp.name === 'phone'))) {
           const label = `${screen.name}-${vp.name}-${theme.name}`;
           const found = [];
           const page = await context.newPage();
