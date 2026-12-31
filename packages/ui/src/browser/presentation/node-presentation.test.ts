@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Pipeline, Run, StepRun } from '../../contract/ui-api-contract';
 import {
-  axisTicks, cancelAction, crackTarget, displayNode, displayRun, displaySummary, formatDuration, formatTokens, formatUsd, pauseAction, pauseTargetText, previewActionDisplay, repoContextRows, runName, scopingDoc, sliceDisplay, slicesOf, stackDisplay, STALE_AFTER_MS, stepWarningRows,
+  axisTicks, cancelAction, crackTarget, displayNode, displayRun, displaySummary, formatDuration, formatTokens, formatUsd, pauseAction, pauseTargetText, previewActionDisplay, repoContextRows, runName, runProgress, scopingDoc, sliceDisplay, slicesOf, stackDisplay, STALE_AFTER_MS, stepWarningRows,
   tabsFor, timelineRows, transcriptLine,
 } from './node-presentation';
 
@@ -55,6 +55,18 @@ describe('node-presentation', () => {
     expect(sliceDisplay([node('a', { status: 'reused' }), node('b', { status: 'succeeded' })]).status).toBe('succeeded');
     expect(sliceDisplay([node('a', { status: 'pending' })]).status).toBe('pending');
     expect(sliceDisplay([]).status).toBe('pending');
+  });
+
+  it('counts a run\'s progress over the nodes that work, and names the last one running', () => {
+    const nodes = [
+      node('scope'), node('slice', { status: 'reused' }), node('build', { kind: 'stack', status: 'running' }),
+      node('build/01-a/implement', { status: 'failed' }), node('build/02-b/implement', { status: 'running' }),
+      node('build/03-c/implement', { status: 'running' }), node('report', { status: 'pending' }), node('notes', { status: 'skipped' }),
+    ];
+    const progress = runProgress(nodes);
+    expect(progress).toMatchObject({ done: 3, total: 7 });
+    expect(progress.current?.path).toBe('build/03-c/implement');
+    expect(runProgress([])).toEqual({ done: 0, total: 0, current: undefined });
   });
 
   it('offers Cancel only for running runs this server owns (r23)', () => {

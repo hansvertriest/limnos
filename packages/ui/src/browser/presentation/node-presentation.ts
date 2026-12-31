@@ -1,8 +1,8 @@
 /**
  * @mechanic node-presentation
- * @responsibility Decide how a run or node is shown: its display status, metal, marks and labels.
+ * @responsibility Decide how a run or node is shown: its display status, metal, marks, labels and progress.
  * @hides Pure functions. Hides the mapping from stored state to what the user sees: cancelled derived from a failed status with the cancel error, reused shown as tempered (steel), succeeded as bronze, running as ember, a paused run as banked ember (still), skipped and pending as ash, the patch hammer, a running run not owned by this server with no event for 20 minutes shown as stale, durations, cost, the node label (the `step[:slice]` user form arrives with the run view, since the browser can't use step-path-codec), and how a run id reads: split for display only by the run entity's rule (the last three dash-separated parts are the stamp), the slug as the run's name and the hex suffix as its quiet tag; an old id, or any string it can't split, reads as itself. It never validates an id: that is the engine's.
- * @interface displayNode(node) / displayRun(run, liveness) / displaySummary(summary, mode?) → { status, tone, word, patched, warned } (`warned`: the step-warning count); runName(id) → { name (the slug, or the whole id when it has none), tag (the 3-hex suffix, or none), full (the id) }; scopingDoc(run, declared inputs?) → { name (the file name the user gave, extension kept), path (its full original path) } | none (the first required file input, else the first file input, else the first file value of the run); sliceDisplay(sub-nodes, runStatus?) and stackDisplay(stack, nodes) (their sub-nodes' warnings summed); stepWarningRows(node); timelineRows(nodes); repoContextRows(pipeline, repos, declaredFiles); transcriptLine(entry); previewActionDisplay(action); cancelAction(run, owned) (Cancel on a running run this server owns, and on any paused run); pauseAction(run, pauseRequested, nodes, pauseAfter) (a pending target is `target`, worded by pauseTargetText as r28 says); crackTarget(nodes) → where a failed run's link lands; axisTicks(total); formatDuration, formatUsd, formatTokens, shortSha.
+ * @interface displayNode(node) / displayRun(run, liveness) / displaySummary(summary, mode?) → { status, tone, word, patched, warned } (`warned`: the step-warning count); runName(id) → { name (the slug, or the whole id when it has none), tag (the 3-hex suffix, or none), full (the id) }; scopingDoc(run, declared inputs?) → { name (the file name the user gave, extension kept), path (its full original path) } | none (the first required file input, else the first file input, else the first file value of the run); sliceDisplay(sub-nodes, runStatus?) and stackDisplay(stack, nodes) (their sub-nodes' warnings summed); stepWarningRows(node); timelineRows(nodes); runProgress(nodes) → { done, total, current } (the nodes that aren't a stack: how many succeeded, were reused or failed, how many there are, and the last one running, or none); repoContextRows(pipeline, repos, declaredFiles); transcriptLine(entry); previewActionDisplay(action); cancelAction(run, owned) (Cancel on a running run this server owns, and on any paused run); pauseAction(run, pauseRequested, nodes, pauseAfter) (a pending target is `target`, worded by pauseTargetText as r28 says); crackTarget(nodes) → where a failed run's link lands; axisTicks(total); formatDuration, formatUsd, formatTokens, shortSha.
  * @dependsOn ui-api-contract
  * @rejected Status rules inside each screen's markup: the derived states (cancelled, tempered, stale) are exactly the ones that drift when written twice.
  */
@@ -292,6 +292,24 @@ export function repoContextRows(pipeline: Pipeline, repos: readonly string[] | u
     }
   }
   return rows;
+}
+
+/** How far a run is: the nodes that do work (a stack only groups them), how many are over, and the one running now. */
+export interface RunProgress<N extends StepRun = StepRun> {
+  readonly done: number;
+  readonly total: number;
+  /** The last node running, or none. */
+  readonly current: N | undefined;
+}
+
+/** A run's progress from its nodes: succeeded, reused and failed count as done. */
+export function runProgress<N extends StepRun>(nodes: readonly N[]): RunProgress<N> {
+  const leaves = nodes.filter(node => node.kind !== 'stack');
+  return {
+    done: leaves.filter(node => node.status === 'succeeded' || node.status === 'reused' || node.status === 'failed').length,
+    total: leaves.length,
+    current: leaves.filter(node => node.status === 'running').at(-1),
+  };
 }
 
 /** Where a link into a run lands: a node and, when it has one worth opening, a tab. */

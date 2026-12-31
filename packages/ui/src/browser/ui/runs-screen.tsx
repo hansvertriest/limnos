@@ -1,6 +1,6 @@
 import type { RunSummary, RunView } from '../../contract/ui-api-contract';
 import {
-  displayNode, displayRun, displaySummary, displaySummaryStatus, formatDuration, formatTime, formatUsd, lastActivity, pauseTargetText,
+  displayNode, displayRun, displaySummary, displaySummaryStatus, formatDuration, formatTime, formatUsd, lastActivity, pauseTargetText, runProgress,
 } from '../presentation/node-presentation';
 import { api, router, runsList } from '../services';
 import { OfflineBanner } from './offline-banner';
@@ -95,8 +95,7 @@ function RunRow({ run }: { readonly run: RunSummary }) {
 
 function LiveCard({ summary, view }: { readonly summary: RunSummary; readonly view: RunView | undefined }) {
   const leaves = view?.nodes.filter(node => node.kind !== 'stack') ?? [];
-  const current = leaves.filter(node => node.status === 'running').at(-1);
-  const done = leaves.filter(node => ['succeeded', 'reused', 'failed'].includes(node.status)).length;
+  const { done, total, current } = runProgress(view?.nodes ?? []);
   const run = view?.run;
   const pausing = summary.pauseRequested === true || view?.pauseRequested === true;
   const target = pausing ? undefined : view?.pauseAfter ?? summary.pauseAfter;
@@ -114,7 +113,7 @@ function LiveCard({ summary, view }: { readonly summary: RunSummary; readonly vi
         {target !== undefined && <span class="fnt"> · {pauseTargetText('')}<span class="mono">{target}</span></span>}
       </div>
       <div class="mx">
-        {view !== undefined && <span>{done} / {leaves.length} nodes</span>}
+        {view !== undefined && <span>{done} / {total} nodes</span>}
         <span>{formatDuration(now.value - Date.parse(summary.startedAt))}</span>
         <span>{formatUsd(summary.costUsd)}</span>
       </div>

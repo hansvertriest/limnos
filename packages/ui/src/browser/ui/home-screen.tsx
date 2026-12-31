@@ -3,7 +3,7 @@ import { useRef, useState } from 'preact/hooks';
 import type { RunSummary, RunView } from '../../contract/ui-api-contract';
 import type { Route } from '../router/ui-router';
 import {
-  crackTarget, displayNode, displayRun, displaySummaryStatus, formatDuration, formatTime, formatUsd, lastActivity,
+  crackTarget, displayNode, displayRun, displaySummaryStatus, formatDuration, formatTime, formatUsd, lastActivity, runProgress,
 } from '../presentation/node-presentation';
 import type { RunTarget } from '../presentation/node-presentation';
 import type { VolcanoActivity } from '../presentation/volcano-scene';
@@ -120,8 +120,7 @@ function Finished({ runs, none, row }: {
 /** A run in the fire: its progress, the node it is on, and the way into the live run view. */
 function FireCard({ summary, view }: { readonly summary: RunSummary; readonly view: RunView | undefined }) {
   const leaves = view?.nodes.filter(node => node.kind !== 'stack') ?? [];
-  const current = leaves.filter(node => node.status === 'running').at(-1);
-  const done = leaves.filter(node => ['succeeded', 'reused', 'failed'].includes(node.status)).length;
+  const { done, total, current } = runProgress(view?.nodes ?? []);
   const display = view === undefined
     ? displaySummaryStatus('running', summary.mode)
     : displayRun(view.run, { owned: view.owned, lastEventAt: lastActivity(view.run, view.nodes), now: now.value });
@@ -139,7 +138,7 @@ function FireCard({ summary, view }: { readonly summary: RunSummary; readonly vi
       {leaves.length > 0 && <div class="bars">{leaves.map(node => <i key={node.path} class={displayNode(node).tone} />)}</div>}
       <div class="cm">
         {current !== undefined && <span class="st">▸ {current.label}</span>}
-        {view !== undefined && <span>{done}/{leaves.length}</span>}
+        {view !== undefined && <span>{done}/{total}</span>}
         <span>{formatDuration(now.value - Date.parse(summary.startedAt))}</span>
         <span>{formatUsd(summary.costUsd)}</span>
       </div>
