@@ -1,7 +1,7 @@
 /**
  * @mechanic ui-router
  * @responsibility Map the browser's URL to a screen and its selection.
- * @hides Hash routes: home (`#/`, also any empty or unknown hash), runs, run/:id with node path and tab, new, validate, run/:id/rerun with from, mode and the repo whose fix list fills the extra context, run/:id/review with the subject shown (a PR, or a step and its output; the old `pr=` still reads). Hides parsing and writing them, so a node, tab or rerun form can be linked and survives a reload.
+ * @hides Hash routes: home (`#/`, also any empty or unknown hash), runs, run/:id with node path and tab, new, validate, run/:id/rerun with from, mode and the repo whose fix list fills the extra context, run/:id/review with the subject shown (a PR, or a step and its output; the old `pr=` still reads) and the review base (`base=run|parent`, written only when the user picked one, so a link without it opens the run's default). Hides parsing and writing them, so a node, tab, review base or rerun form can be linked and survives a reload.
  * @interface the `route` signal { screen, … }; navigate(route, { replace? }); href(route).
  * @rejected A router library: seven routes don't need one; and no URL state at all, which loses the selection on reload.
  */
@@ -17,9 +17,10 @@ export type Route =
   | { readonly screen: 'rerun'; readonly runId: string; readonly from?: string; readonly mode?: 'reforge' | 'patch'; readonly fixes?: string }
   /**
    * A run's review: the `subject` shown by its subject key (a PR's id, `<repo>` or `<repo>:<n>`, or
-   * `~steps/<storage path>` with the step's `output`), a PR in dyffle's `view` (diff, the default, or classic).
+   * `~steps/<storage path>` with the step's `output`), a PR in dyffle's `view` (diff, the default, or classic),
+   * and the review `base` the user picked (absent: the run's default, which only the server decides).
    */
-  | { readonly screen: 'review'; readonly runId: string; readonly subject?: string; readonly output?: string; readonly view?: 'diff' | 'classic' }
+  | { readonly screen: 'review'; readonly runId: string; readonly subject?: string; readonly output?: string; readonly view?: 'diff' | 'classic'; readonly base?: 'run' | 'parent' }
   | { readonly screen: 'new'; readonly pipeline?: string }
   | { readonly screen: 'validate'; readonly path?: string };
 
@@ -33,7 +34,7 @@ export function pageKey(route: Route): string {
 
 /**
  * Parses and writes `#/…` URLs:
- * `#/` (home), `#/runs?pipeline=`, `#/run/<id>?node=&tab=`, `#/run/<id>/rerun?from=&mode=&fixes=`, `#/run/<id>/review?subject=&output=&view=` (and the older `?pr=`),
+ * `#/` (home), `#/runs?pipeline=`, `#/run/<id>?node=&tab=`, `#/run/<id>/rerun?from=&mode=&fixes=`, `#/run/<id>/review?subject=&output=&view=&base=` (and the older `?pr=`),
  * `#/new?pipeline=`, `#/validate?path=`.
  */
 export class HashCodec {
@@ -62,6 +63,7 @@ export class HashCodec {
           ...optional('subject', query.get('subject') ?? query.get('pr')),
           ...optional('output', query.get('output')),
           ...query.get('view') === 'classic' ? { view: 'classic' as const } : {},
+          ...reviewBase(query.get('base')),
         };
       }
       return { screen: 'run', runId, ...optional('node', query.get('node')), ...optional('tab', query.get('tab')) };
@@ -89,7 +91,7 @@ export class HashCodec {
       case 'rerun':
         return `#/run/${encodeURIComponent(route.runId)}/rerun${queryOf({ from: route.from, mode: route.mode, fixes: route.fixes })}`;
       case 'review':
-        return `#/run/${encodeURIComponent(route.runId)}/review${queryOf({ subject: route.subject, output: route.output, view: route.view })}`;
+        return `#/run/${encodeURIComponent(route.runId)}/review${queryOf({ subject: route.subject, output: route.output, view: route.view, base: route.base })}`;
       case 'new':
         return `#/new${queryOf({ pipeline: route.pipeline })}`;
       case 'validate':
@@ -134,6 +136,11 @@ export class UiRouter {
 
 function optional<K extends string>(key: K, value: string | null): Partial<Record<K, string>> {
   return value === null || value === '' ? {} : { [key]: value } as Record<K, string>;
+}
+
+/** `base=run|parent`; any other value reads as none, so the server's default applies. */
+function reviewBase(value: string | null): { readonly base?: 'run' | 'parent' } {
+  return value === 'run' || value === 'parent' ? { base: value } : {};
 }
 
 function queryOf(params: Readonly<Record<string, string | undefined>>): string {

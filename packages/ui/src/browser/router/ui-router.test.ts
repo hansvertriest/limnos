@@ -19,6 +19,8 @@ describe('ui-router hash codec', () => {
       { screen: 'review', runId: 'release-2026-20261230-1412-a3f', subject: 'backend:2' },
       { screen: 'review', runId: '20261225-0812-4b8', subject: 'backend:2', view: 'classic' },
       { screen: 'review', runId: 'x', subject: '~steps/build/02-auth-api/implement', output: 'summary' },
+      { screen: 'review', runId: 'x', subject: 'backend:2', base: 'parent' },
+      { screen: 'review', runId: 'x', base: 'run' },
       { screen: 'new' },
       { screen: 'new', pipeline: 'pipelines/a.yaml' },
       { screen: 'validate', path: 'pipelines/a.yaml' },
@@ -26,6 +28,12 @@ describe('ui-router hash codec', () => {
     for (const route of routes) {
       expect(codec.parse(codec.format(route))).toEqual(route);
     }
+  });
+
+  it('reads only `run` or `parent` as a review base; anything else is the server\'s default', () => {
+    expect(codec.parse('#/run/x/review?base=parent')).toEqual({ screen: 'review', runId: 'x', base: 'parent' });
+    expect(codec.parse('#/run/x/review?base=main')).toEqual({ screen: 'review', runId: 'x' });
+    expect(codec.format({ screen: 'review', runId: 'x' })).toBe('#/run/x/review');
   });
 
   it('still reads the review link of before, `pr=`, as the subject', () => {
