@@ -321,6 +321,8 @@ has no write or shell tools.
 - **States.** Connecting (before the first snapshot), thinking (three dots), error (the reason, send
   again to retry), offline (the server can't be reached; the stream reconnects), and a failed call
   (send, decide, edit) shown as a dismissable line.
+- **An unsent message** stays with its subject, with what it asks about: it is in the composer again when
+  you come back to that PR or step (`BuddyStore`, in memory).
 - **An edit of a fix** that isn't saved stays when the Buddy closes or another subject is shown: the fix
   opens in its editor again, until Save or Cancel (`fixDrafts` in `services.ts`).
 - **Phone.** A sheet over the whole screen, started only when it is opened. See [On a phone](#on-a-phone).

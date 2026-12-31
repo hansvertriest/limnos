@@ -259,4 +259,43 @@ describe('buddy-store', () => {
     store.open('r', 'frontend');
     expect(api.starts).toEqual(['frontend']);
   });
+  it('keeps an unsent message per run and subject, with what it asks about', () => {
+    const store = new BuddyStore(new FakeBuddyApi());
+    store.follow('r', 'backend');
+    store.ask('broken reference');
+    store.compose('why this?');
+    store.follow('r', 'frontend');
+    expect(store.state.value).toMatchObject({ compose: '', about: null });
+    store.compose('and this?');
+    store.follow('r2', 'backend');
+    expect(store.state.value?.compose).toBe('');
+    store.close();
+    store.follow('r', 'backend');
+    expect(store.state.value).toMatchObject({ compose: 'why this?', about: { finding: 'broken reference' } });
+    store.compose('');
+    store.follow('r', 'frontend');
+    expect(store.state.value?.compose).toBe('and this?');
+    store.follow('r', 'backend');
+    expect(store.state.value).toMatchObject({ compose: '', about: null });
+  });
+
+  it('keeps no message that was sent, also when its subject was left meanwhile', async () => {
+    const api = new FakeBuddyApi();
+    const store = new BuddyStore(api);
+    store.follow('r', 'backend');
+    store.compose('hello');
+    const sending = store.send();
+    store.follow('r', 'frontend');
+    expect(await sending).toBe(true);
+    store.follow('r', 'backend');
+    expect(store.state.value?.compose).toBe('');
+
+    api.failSend = 'no network';
+    store.compose('again');
+    const failing = store.send();
+    store.follow('r', 'frontend');
+    expect(await failing).toBe(false);
+    store.follow('r', 'backend');
+    expect(store.state.value?.compose).toBe('again');
+  });
 });

@@ -1,7 +1,7 @@
 /**
  * @mechanic buddy-view-store
  * @responsibility Hold one review subject's Review Buddy in the browser (a PR's or a step's): follow its stream, start it when the subject opens or, on a phone, only when the user opens its sheet, send messages (the subject is the context), answer fix cards, edit and remove fixes, and expose whether the review is done.
- * @hides A reducer behind a small reactive store (Preact signals). Hides the buddy stream by subject key (snapshot, entries, reply deltas, status, fixes), asking the server to greet once per subject and never for a subject that is only followed (following costs no agent turn; a switch of base then waits for the first start or message), building the context of a message (the finding asked about for a PR; the output, line or output comment asked about for a step), the overlay's open/collapsed state (open by default only on a screen of at least 1280 px, then as the user left it) and tab, and turning failed calls into one message the overlay shows.
+ * @hides A reducer behind a small reactive store (Preact signals). Hides the buddy stream by subject key (snapshot, entries, reply deltas, status, fixes), asking the server to greet once per subject and never for a subject that is only followed (following costs no agent turn; a switch of base then waits for the first start or message), building the context of a message (the finding asked about for a PR; the output, line or output comment asked about for a step), the overlay's open/collapsed state (open by default only on a screen of at least 1280 px, then as the user left it) and tab, keeping an unsent message (and what it asks about) per run and subject, so it is there again when the subject is, and turning failed calls into one message the overlay shows.
  * @interface open(runId, subject key, base?) follows the subject and starts its buddy (also one only followed so far); follow(runId, subject key, base?) the same without the start: fixes, done, the step's `comments` frames, finish() and send() all work, and a message sent first takes the greeting's place; close(); setBase(base) (the review base shown, sent with every start and message of a PR subject, and on a switch at once as a start when the conversation has started; the stream and the conversation stay); send(), stop(), finish(), decide(proposal, decision), updateFix(id, patch), removeFix(id), saveFixToProject(id) → the project file written; setOpen, setTab, compose(text), ask(finding or output context?); onStepReview(listener) hears a step's output review from its stream's `comments` frames; the `state`, `done` and `fixes` signals.
  * @dependsOn ui-api-client, ui-api-contract, buddy-view-state, review-subject, review-base
  * @rejected Reply text in component state: the review head (fix count, done) and the voice conversation read the same conversation.
@@ -22,6 +22,10 @@ export const WIDE_PX = 1280;
 
 function wideScreen(): boolean {
   return globalThis.matchMedia?.(`(min-width: ${WIDE_PX}px)`).matches ?? true;
+}
+
+function draftKey(runId: string, subject: string): string {
+  return `${runId}\0${subject}`;
 }
 
 /** Hears a step's output review as the step buddy's stream brings it (another tab or device saved comments). */
@@ -45,6 +49,8 @@ export class BuddyStore {
    * agent turn, so nothing but `open` and `send` may be the first to do it.
    */
   private started = false;
+  /** The messages typed but not sent of the subjects left, by {@link draftKey}, until the page closes. */
+  private readonly drafts = new Map<string, Pick<BuddyState, 'compose' | 'about'>>();
   /** The review base the PR is shown against; undefined until the review knows it. */
   private base: ReviewBase | undefined;
 
@@ -94,7 +100,7 @@ export class BuddyStore {
     }
     this.close();
     this.base = base ?? this.base;
-    this.current.value = this.reducer.initial(runId, subject, this.collapsed === undefined ? this.wide() : !this.collapsed);
+    this.current.value = { ...this.reducer.initial(runId, subject, this.collapsed === undefined ? this.wide() : !this.collapsed), ...this.drafts.get(draftKey(runId, subject)) };
     this.unsubscribe = this.api.streamBuddy(runId, subject, frame => this.onFrame(runId, subject, frame));
   }
 
@@ -131,7 +137,21 @@ export class BuddyStore {
     this.unsubscribe?.();
     this.unsubscribe = undefined;
     this.started = false;
+    this.keepDraft();
     this.current.value = null;
+  }
+
+  private keepDraft(): void {
+    const state = this.current.value;
+    if (state === null) {
+      return;
+    }
+    const { compose, about } = state;
+    if (compose.trim() === '') {
+      this.drafts.delete(draftKey(state.runId, state.subject));
+    } else {
+      this.drafts.set(draftKey(state.runId, state.subject), { compose, about });
+    }
   }
 
   public setOpen(on: boolean): void {
@@ -171,6 +191,11 @@ export class BuddyStore {
     const sent = await this.call(state.runId, state.subject, () => this.api.sendBuddy(state.runId, state.subject, message, context, options.voice === true, this.baseOf(state.subject)));
     if (sent) {
       this.dispatchFor(state.runId, state.subject, { type: 'sent' });
+      // Sent after its subject was left: then it is no draft any more.
+      const key = draftKey(state.runId, state.subject);
+      if (this.drafts.get(key)?.compose.trim() === message) {
+        this.drafts.delete(key);
+      }
     } else if (first && this.current.value?.runId === state.runId && this.current.value.subject === state.subject) {
       this.started = false;
     }
