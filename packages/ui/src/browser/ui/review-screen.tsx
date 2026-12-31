@@ -207,7 +207,7 @@ function madeBy(pr: PrSummary): string[] {
   return pr.steps.map(path => nodes.find(node => node.path === path)?.label ?? path);
 }
 
-/** What a subject is called in prev / next and the phone's select. */
+/** What a subject is called in prev / next. */
 function shownName(state: ReviewState, shown: ReviewShown): string {
   if (shown.kind === 'step') {
     return stepOutputName(shown.path, shown.output ?? 'summary');
@@ -227,7 +227,7 @@ function isShown(state: ReviewState, shown: ReviewShown): boolean {
 /**
  * The picker: the Steps group (run order, stack slices nested, outputs viewed of present), then the
  * PRs per repo in stack order (or, when the PR list failed, its error and Retry in their place; when the run has none, an empty state),
- * and prev / next over both. On a phone, a select with a `Steps` optgroup.
+ * and prev / next over both.
  */
 function Picker({ state, view }: { readonly state: ReviewState; readonly view: View | undefined }) {
   const list = state.list;
@@ -236,14 +236,6 @@ function Picker({ state, view }: { readonly state: ReviewState; readonly view: V
   const step = (target: ReviewShown | undefined, label: string, rel: string) => target !== undefined
     ? <a class="sec" rel={rel} href={router.href(reviewLink(state, target, view))} title={shownName(state, target)}>{label}</a>
     : <span class="sec" aria-disabled="true">{label}</span>;
-  const rows = state.steps === null ? [] : stepGroups(state.steps);
-  // The phone's select: every subject, by its place in this list.
-  const options: ReviewShown[] = [
-    ...rows.flatMap(row => row.type === 'output' ? [{ kind: 'step' as const, path: row.path, output: row.output }] : []),
-    ...(list?.prs ?? []).map(pr => prShown(pr.id)),
-  ];
-  const selected = options.findIndex(option => isShown(state, option));
-  const stepOptions = options.filter(option => option.kind === 'step');
   return (
     <nav class="rvk" aria-label="Steps and PRs">
       <div class="rvkn">
@@ -252,18 +244,6 @@ function Picker({ state, view }: { readonly state: ReviewState; readonly view: V
         {step(prev, '‹ prev', 'prev')}
         {step(next, 'next ›', 'next')}
       </div>
-      <select aria-label="Subject" value={selected < 0 ? '' : String(selected)} onChange={e => router.navigate(reviewLink(state, options[Number((e.target as HTMLSelectElement).value)], view))}>
-        {stepOptions.length > 0 && (
-          <optgroup label="Steps">
-            {stepOptions.map((option, i) => <option key={`s${i}`} value={String(i)}>{shownName(state, option)}</option>)}
-          </optgroup>
-        )}
-        {groups.map(group => (
-          <optgroup key={group.repo} label={group.repo}>
-            {group.prs.map(pr => <option key={pr.id} data-pr={pr.id} value={String(options.findIndex(o => o.kind === 'pr' && o.pr === pr.id))}>{pr.repo} · {prName(pr, group.prs.length)}</option>)}
-          </optgroup>
-        ))}
-      </select>
       <div class="rvkl">
         <StepsGroup state={state} view={view} />
         {list === null && state.listError !== null && (

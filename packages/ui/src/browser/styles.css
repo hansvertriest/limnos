@@ -322,7 +322,6 @@ font-family:var(--sans);font-size:13px;line-height:1.4;color:var(--tx);backgroun
 #lm .strip.rvsum b{color:var(--tx);font-weight:600}
 #lm .strip.lvs{background:linear-gradient(90deg,color-mix(in srgb,var(--em) 10%,transparent),transparent 70%);color:var(--tx)}
 #lm .rvx{flex:1;display:flex;min-height:0}
-#lm .rvk select{display:none;margin:0 12px;max-width:calc(100% - 24px)}
 #lm .rvk{width:280px;flex:none;border-right:1px solid var(--ln);overflow:auto;padding:8px 0 20px;display:flex;flex-direction:column}
 #lm .rvkn{display:flex;gap:6px;align-items:center;padding:0 12px 8px}
 #lm .rvkn .sec{padding:3px 9px;font-size:12px;text-decoration:none}
