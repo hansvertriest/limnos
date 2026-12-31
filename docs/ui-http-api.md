@@ -62,8 +62,8 @@ All under `/api`.
 | `GET /runs/:id/nodes/:path/logs/stdout` (or `stderr`) | | `{ stream, text, tooLarge? }`; `text` is `null` when the node wrote nothing there, and when the log is `tooLarge` |
 | `GET /runs/:id/nodes/:path/context` | | `{ label, path, text?, tooLarge? }[]`: the files the engine wrote into the node's `context/` folder (text inputs, the current slice); a file over the shown limit has `tooLarge` instead of `text`, and is streamed by its index in this list |
 | `GET /runs/:id/nodes/:path/raw/output/:name` (or `raw/logs/:stream`, `raw/transcript`, `raw/context/:index`, `raw/instructions`) | | The file itself, streamed as `text/plain; charset=utf-8` (see [Files too large to show](#files-too-large-to-show)); `404` when the node has no such file |
-| `GET /runs/:id/review` | | `RunReview`: `{ runId, runStatus, partial, prs }`, one `PrSummary` per repo of the run (see [Review](#review-dyffle)) |
-| `GET /runs/:id/review/:repo` | | `PrReview`: the full review of one repo's PR; `404` for a repo the run doesn't have |
+| `GET /runs/:id/review?base=` | | `RunReview`: `{ runId, base, runStatus, partial, prs }`, one `PrSummary` per repo of the run (see [Review](#review-dyffle)), every PR against the review base `base` (`run` or `parent`; absent: the run's default). `400` for another value, `422` for `parent` when the run offers none (see [Review base](#review-base)) |
+| `GET /runs/:id/review/:repo?base=` | | `PrReview`: the full review of one repo's PR against the review base, as above; `404` for a repo the run doesn't have |
 | `GET /runs/:id/steps` | | `StepReviewList` `{ runId, entries, progress }`: the review's Steps group (see [Step review](#step-review)) |
 | `GET /runs/:id/steps/:path` | | `StepProvenance`: how the node's outputs were made; `404` for a node the Steps group doesn't list |
 | `GET /runs/:id/steps/:path/review` | | `OutputReview` `{ path, comments, overall, viewed }`: the user's review of the step's outputs |
@@ -143,6 +143,32 @@ else the run branch, because after a stack every repo stays on the top of its st
 still `running` is reviewed as far as it has committed, with `partial: true`; uncommitted work in
 its worktree is not part of it.
 
+### Review base
+
+A rerun's PRs can also be compared against its **parent run's result**. The review base is a view
+parameter, `?base=run|parent`. It is never part of a PR's id, its stable key, its review folder, its
+comments or its buddy log, so one set of comments, viewed marks and fixes serves both bases.
+
+- `run`: the run's own base, as above (a slice PR against slice n−1's head). The label is
+  `vs <base ref>`, e.g. "vs main".
+- `parent`: the direct parent's tip for the same repo, read from its `refs.json` SHA, never from the
+  branch name. A slice PR is compared against the parent's slice **with the same slice id**. The
+  label is "vs patch branch" when the parent was a patch rerun, "vs parent run" for a reforge. The
+  parent's tip and the head are compared as two trees, not from their merge-base: a patch rerun's
+  replayed commits have new SHAs, so a merge-base diff would show everything again. Attribution
+  counts only the head's commits and lines that differ from that base.
+- **Offer.** `RunReview.base` is `{ offered, default, shown, parent?: { id, mode } }`. `parent` is
+  offered only for a rerun whose parent's record and refs can be read. The default is `parent` for a
+  patch rerun and `run` otherwise; only the server decides it.
+- **Per PR.** `PrSummary.resolvedBase` is `{ asked, used, sha, label, fallback? }`. When `parent`
+  can't be used the PR falls back to `run`, with `fallback` set: `new-slice` (the parent has no
+  slice with this id), `new-repo` (the parent has no such repo) or `parent-gone` (the parent's
+  commit is no longer in the repository).
+- Caches are keyed by the resolved base and head SHAs, so switching back and forth is served from
+  cache. The viewer path carries the base as a segment (`/review-viewer/<token>/<run>/<pr>/<base>/`),
+  and so does the PR page's stream topic. The buddy's `start` and `messages` bodies take `base?`,
+  and the buddy reads the PR against it; a switch adds a short note and the new diff to its next prompt.
+
 **Which step made a change.** A node's `commits[repo]` is where that repo's branch stood after it,
 and the run's branches are linear, so each node owns the commits after the previous node's tip up
 to its own (a reused node owns its parent's commits, which the rerun restored). Commits past the
@@ -184,7 +210,8 @@ versions (once an hour old), and `git worktree prune`s a repo before its first c
 **Shapes** (all in the contract):
 
 - `PrSummary`: `repo`, `base`, `baseSha`, `headBranch`, `headSha`, `partial`, `commits`, `files`,
-  `additions`, `deletions`, `steps` (the nodes that committed in this repo), `checks`, and once
+  `additions`, `deletions`, `steps` (the nodes that committed in this repo), `checks`, `resolvedBase`
+  (see [Review base](#review-base)), and once
   ready `counts`: `{ symbols: { added, modified, removed }, brokenReferences, signatureChanges`
   (with callers outside the run)`, moduleDependencies` (new module deps plus new module and file
   cycles)`, affectedRoutes, untested, needsLook }`, where `needsLook` = broken references +

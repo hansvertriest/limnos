@@ -56,7 +56,7 @@ Routes are hashes (`ui-router`), so a reload or a shared link opens the same scr
 | `#/runs?pipeline=` | Runs: live cards, pipeline chips, every run newest first |
 | `#/run/<id>?node=&tab=` | Run view: header, timeline, detail of the selected node or slice |
 | `#/run/<id>/rerun?from=&mode=&fixes=` | Reforge / Patch form from a point (`build:02`), mode `reforge` or `patch`; `fixes=<repo>` fills the extra context with that PR's review fix list |
-| `#/run/<id>/review?repo=&file=&sym=` | Review: the run's PR in `repo`, its file `file` and changed symbol `sym` (a dyffle node id) |
+| `#/run/<id>/review?subject=&output=&view=&base=` | Review: the subject shown (a PR's id, or `~steps/<path>` with its `output`), a PR in dyffle's `view` (`diff` or `classic`), and the review base the user picked (`run` or `parent`; absent: the run's default) |
 | `#/new?pipeline=` | New run |
 | `#/validate?path=` | Validate |
 
@@ -164,6 +164,18 @@ the top of its branches (see [Review (dyffle)](ui-http-api.md#review-dyffle)).
   title is **Review so far**, the forging node shows as a live row, and the review polls every 5 s.
   No changes: why (no step committed to the repo, or the commits add up to nothing) and the steps
   that ran with their commit in that repo.
+- **Review base.** In a rerun's review, a run-wide toggle in the PR header switches every PR
+  between the parent run's result and the run base: **vs patch branch** (or **vs parent run** when
+  the parent was a reforge) and **vs main** (the repos' base ref, or **vs run base** when they start
+  from different refs). It shows only when the server offers the parent base (`RunReview.base.offered`);
+  a first run has none. Its options are links that write `base=` into the URL, and the URL is the
+  source of truth: a reload keeps the choice, every picker and review link keeps it, and without it
+  the server's default shows (the parent for a patch rerun). A stale `base=parent` that the run
+  doesn't offer (`422`) falls back to the default and the URL is replaced. A PR that can't be
+  compared against the parent shows why, in its header and on its picker row: **new in this run: vs
+  main** (a new slice or repo) or **parent's commit is gone: vs main**. Comments, viewed marks and the
+  buddy's conversation and fix list are the same under both bases; the buddy reads the PR against
+  the base shown (see [Review base](ui-http-api.md#review-base)).
 - **Phone.** The list and the pane stack: the list first, a file or symbol opens full width with
   **‹ Review** back.
 
