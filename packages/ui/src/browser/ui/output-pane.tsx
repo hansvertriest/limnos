@@ -3,7 +3,7 @@ import type { ComponentChildren } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import type { OutputLineComment } from '../../contract/ui-api-contract';
 import { formatUsd } from '../presentation/node-presentation';
-import { inlineSpans, outputFacts, provenanceSections } from '../presentation/output-presentation';
+import { inlineSpans, outputFacts, provenanceSections, tableGroups } from '../presentation/output-presentation';
 import type { InlineSpan, JsonNode, MarkdownRow, OutputPlan, ProvenanceSection, SliceCard } from '../presentation/output-presentation';
 import { plural, prName, stepOutputName } from '../presentation/review-presentation';
 import { outputView, router } from '../services';
@@ -105,7 +105,14 @@ function OutputHead({ state, view }: { readonly state: ReviewState; readonly vie
   );
 }
 
-function OutputTab({ view }: { readonly view: OutputViewState }) {
+/** Where a phone writes comments: a tap on a line, or on one of its comments, opens a sheet instead of a field in the page. */
+export interface LineTaps {
+  readonly onLine: (line: number) => void;
+  readonly onComment: (comment: OutputLineComment) => void;
+}
+
+/** The output rendered by type, or why it can't be shown, and the step's overall comment. */
+export function OutputTab({ view, taps }: { readonly view: OutputViewState; readonly taps?: LineTaps }) {
   switch (view.status) {
     case 'loading':
       return <Skeleton lines={8} full />;
@@ -119,7 +126,7 @@ function OutputTab({ view }: { readonly view: OutputViewState }) {
         </div>
       );
     case 'ready':
-      return view.plan === null ? null : <><PlanView plan={view.plan} view={view} /><OverallComment view={view} /></>;
+      return view.plan === null ? null : <><PlanView plan={view.plan} view={view} taps={taps} /><OverallComment view={view} /></>;
     case 'didnt-run':
       return <Empty title={view.words?.title ?? ''}>{view.words?.text}</Empty>;
     case 'too-large':
@@ -134,10 +141,10 @@ function OutputTab({ view }: { readonly view: OutputViewState }) {
   }
 }
 
-function PlanView({ plan, view }: { readonly plan: OutputPlan; readonly view: OutputViewState }) {
+function PlanView({ plan, view, taps }: { readonly plan: OutputPlan; readonly view: OutputViewState; readonly taps: LineTaps | undefined }) {
   switch (plan.kind) {
     case 'markdown':
-      return <MarkdownView plan={plan} view={view} />;
+      return <MarkdownView plan={plan} view={view} taps={taps} />;
     case 'slices':
       return <SlicesView cards={plan.cards} tree={plan.tree} />;
     case 'json':
@@ -154,29 +161,35 @@ function PlanView({ plan, view }: { readonly plan: OutputPlan; readonly view: Ou
   }
 }
 
-/** What a gutter row needs to take comments: the output view, and its comments by line. */
+/** What a gutter row needs to take comments: the output view, its comments by line, and on a phone where a tap goes. */
 interface Comments {
   readonly view: OutputViewState;
   readonly byLine: ReadonlyMap<number, readonly OutputLineComment[]>;
+  readonly taps?: LineTaps | undefined;
 }
 
 /**
  * One gutter row: the source line number (the comment anchor) and its content; where the output
- * takes comments, the number opens a composer, and the line's comments follow it.
+ * takes comments, the number opens a composer, and the line's comments follow it. With `taps` the
+ * whole row is the target, and writing happens where they lead.
  */
 function Line({ line, kind, comments, children }: { readonly line: number; readonly kind?: string; readonly comments?: Comments | undefined; readonly children: ComponentChildren }) {
   const commentable = comments !== undefined && canComment(comments.view, line);
   const thread = comments?.byLine.get(line) ?? [];
-  const composing = comments?.view.commentLine === line;
+  const taps = comments?.taps;
+  const composing = taps === undefined && comments?.view.commentLine === line;
+  const start = (): void => taps === undefined ? outputView.startComment(line) : taps.onLine(line);
   return (
     <>
       {commentable
-        ? <button class="ovno ovnc" id={`L${line}`} data-line={line} title={`Comment on line ${line}`} aria-label={`Comment on line ${line}`} onClick={() => outputView.startComment(line)}>{line}</button>
+        ? <button class="ovno ovnc" id={`L${line}`} data-line={line} title={`Comment on line ${line}`} aria-label={`Comment on line ${line}`} onClick={start}>{line}</button>
         : <span class="ovno" id={`L${line}`} data-line={line}>{line}</span>}
-      <div class={`ovc${kind !== undefined ? ` k-${kind}` : ''}${thread.length > 0 || composing ? ' cm' : ''}`}>{children}</div>
+      <div class={`ovc${kind !== undefined ? ` k-${kind}` : ''}${thread.length > 0 || composing ? ' cm' : ''}`} onClick={commentable && taps !== undefined ? start : undefined}>{children}</div>
       {(thread.length > 0 || composing) && (
         <div class="ovcm" data-comments={line}>
-          {thread.map(comment => <LineComment key={comment.id} comment={comment} />)}
+          {thread.map(comment => taps === undefined
+            ? <LineComment key={comment.id} comment={comment} />
+            : <button key={comment.id} type="button" class="p-cmt" data-comment={comment.id} onClick={() => taps.onComment(comment)}>{comment.text}</button>)}
           {composing && <Composer line={line} />}
         </div>
       )}
@@ -333,11 +346,12 @@ function Spans({ spans }: { readonly spans: readonly InlineSpan[] }) {
   );
 }
 
-function MarkdownView({ plan, view }: { readonly plan: Extract<OutputPlan, { kind: 'markdown' }>; readonly view: OutputViewState }) {
-  const comments = takesOutputComments(view) ? { view, byLine: commentsByLine(view) } : undefined;
+function MarkdownView({ plan, view, taps }: { readonly plan: Extract<OutputPlan, { kind: 'markdown' }>; readonly view: OutputViewState; readonly taps: LineTaps | undefined }) {
+  const comments = takesOutputComments(view) ? { view, byLine: commentsByLine(view), taps } : undefined;
   const jump = (line: number): void => {
     document.getElementById(`L${line}`)?.scrollIntoView({ block: 'start', behavior: 'smooth' });
   };
+  const line = (row: MarkdownRow) => <Line key={row.line} line={row.line} kind={row.kind} comments={comments}><MarkdownRowView row={row} /></Line>;
   return (
     <>
       {plan.contents.length > 1 && (
@@ -346,7 +360,11 @@ function MarkdownView({ plan, view }: { readonly plan: Extract<OutputPlan, { kin
         </nav>
       )}
       <div class="ovl ovmd">
-        {plan.rows.map(row => <Line key={row.line} line={row.line} kind={row.kind} comments={comments}><MarkdownRowView row={row} /></Line>)}
+        {taps === undefined
+          ? plan.rows.map(line)
+          : tableGroups(plan.rows).map(group => group.columns === undefined
+            ? group.rows.map(line)
+            : <div key={`t${group.rows[0]?.line ?? 0}`} class="ovl p-table" style={{ '--columns': group.columns }}>{group.rows.map(line)}</div>)}
       </div>
     </>
   );
@@ -413,7 +431,8 @@ function JsonTree({ node }: { readonly node: JsonNode }) {
   );
 }
 
-function MakingTab({ state, view }: { readonly state: ReviewState; readonly view: OutputViewState }) {
+/** How the step's outputs were made, from its provenance. */
+export function MakingTab({ state, view }: { readonly state: ReviewState; readonly view: OutputViewState }) {
   if (view.provenance === null) {
     if (view.status === 'didnt-run') {
       return <Empty title={view.words?.title ?? ''}>{view.words?.text}</Empty>;

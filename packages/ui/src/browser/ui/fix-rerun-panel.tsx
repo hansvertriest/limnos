@@ -1,6 +1,6 @@
 import { useEffect, useMemo } from 'preact/hooks';
 import { subjectKey } from '../../contract/ui-api-contract';
-import type { RerunMode, SubjectRef } from '../../contract/ui-api-contract';
+import type { RerunMode, RunStatus, SubjectRef } from '../../contract/ui-api-contract';
 import { plural } from '../presentation/review-presentation';
 import { api, buddy, fixNotes, router, runView } from '../services';
 import { FixRerun, MODE_HINTS, defaultPoint, pointChoices } from '../state/fix-rerun';
@@ -21,19 +21,7 @@ export function FixRerunPanel({ runId, subject, onClose }: {
   readonly subject: SubjectRef;
   readonly onClose: () => void;
 }) {
-  const view = runView.state.value;
-  const nodes = view?.nodes ?? [];
-  const status = view?.run.status;
-  const choices = pointChoices(nodes);
-  const panel = useMemo(
-    () => new FixRerun(api, runId, subject, defaultPoint(nodes, buddy.fixes.value, status, view?.run.pausedBefore) ?? choices[0]?.point ?? '', undefined, all => defaultPoint(runView.state.value?.nodes ?? [], all, runView.state.value?.run.status, runView.state.value?.run.pausedBefore)),
-    // The subject is parsed on every render: follow its key, not the object.
-    [runId, subjectKey(subject)],
-  );
-  useEffect(() => {
-    void panel.load();
-    return () => panel.dispose();
-  }, [panel]);
+  const { panel, choices, status, lists, launch, fullForm, fullFormHref } = useFixRerun(runId, subject, onClose);
   useEffect(() => {
     const onKey = (event: KeyboardEvent): void => {
       if (event.key === 'Escape') {
@@ -52,34 +40,11 @@ export function FixRerunPanel({ runId, subject, onClose }: {
   const shown = preview?.kind === 'ready' ? preview.preview : preview?.kind === 'loading' ? preview.last : undefined;
   const errors = form?.errors.value;
   const load = panel.fixes.value;
-  const suggested = panel.suggested;
   const fixes = panel.allFixes;
-  const lists = load.kind === 'ready'
-    ? [...load.fixes.steps.map(s => ({ key: s.path, name: s.label, fixes: s.fixes })), ...load.fixes.prs.map(r => ({ key: r.pr, name: r.title, fixes: r.fixes }))]
-    : [];
   const withFixes = lists.filter(r => r.fixes.length > 0);
   const unfinished = panel.unfinished;
   const pipeline = panel.suggestedPipeline;
-  const patchBlocked = panel.patchBlocked;
   const count = load.kind === 'ready' ? plural(fixes.length, 'fix', 'fixes') : 'fixes';
-
-  const launch = async (): Promise<void> => {
-    const newRun = await panel.launch();
-    if (newRun !== undefined) {
-      onClose();
-      router.navigate({ screen: 'run', runId: newRun });
-    }
-  };
-  const fullForm = (): void => {
-    panel.handOff(fixNotes);
-    router.navigate({ screen: 'rerun', runId, from: point, fixes: panel.subjectKey, ...mode !== null ? { mode } : {} });
-  };
-  const modeButton = (value: RerunMode, title: string, blocked?: string) => (
-    <button class={`mode${mode === value ? ' on' : ''}`} aria-pressed={mode === value} disabled={blocked !== undefined} title={blocked} onClick={() => panel.chooseMode(value)}>
-      <span class="rad" />
-      <span><b>{value === 'patch' && <Hammer />}{title}</b><small>{MODE_HINTS[value]}</small></span>
-    </button>
-  );
 
   return (
     <div class="frs" onClick={event => event.target === event.currentTarget && onClose()}>
@@ -112,11 +77,7 @@ export function FixRerunPanel({ runId, subject, onClose }: {
                 {choices.map(choice => <option key={choice.point} value={choice.point}>{choice.label}</option>)}
               </select>
               <div class="fnt" style={{ fontSize: '11.5px', marginTop: '4px' }}>
-                {suggested === undefined
-                  ? load.kind === 'loading' ? 'Loading the fix lists…' : 'No fix knows the step that made its code: pick the point.'
-                  : point === suggested
-                    ? status === 'failed' ? 'The earliest of the failed step and the steps the fixes point at, across all steps and PRs.' : 'The earliest step a fix points at, across all steps and PRs.'
-                    : `Changed by you. The suggested point is ${suggested}; fixes in steps before the point are not made again.`}
+                {pointHint(panel, status)}
               </div>
               {errors !== undefined && <FieldError errors={errors} field="from" />}
             </div>
@@ -124,11 +85,7 @@ export function FixRerunPanel({ runId, subject, onClose }: {
           <div class="fld">
             <div class="l">Mode<small>pick one</small></div>
             <div>
-              <div class="modes">
-                {modeButton('reforge', 'Reforge')}
-                {modeButton('patch', 'Patch', patchBlocked)}
-              </div>
-              {patchBlocked !== undefined && <div class="fnt" data-patch-blocked style={{ fontSize: '11.5px', marginTop: '4px' }}>Reforge only: {patchBlocked.charAt(0).toLowerCase()}{patchBlocked.slice(1)}</div>}
+              <FixModes panel={panel} />
               {errors !== undefined && <FieldError errors={errors} field="mode" />}
             </div>
           </div>
@@ -178,7 +135,7 @@ export function FixRerunPanel({ runId, subject, onClose }: {
           <div class="cli"><b>limnos rerun</b> {panel.commandLine}</div>
           {errors?.general.map((message, i) => <div key={i} class="ferr"><Ticked text={message} /></div>)}
           <p class="fnt" style={{ fontSize: '11.5px', marginTop: '12px' }}>
-            Need more (pipeline, inputs, stop after, files)? <a class="lnk" href={router.href({ screen: 'rerun', runId, from: point, fixes: panel.subjectKey, ...mode !== null ? { mode } : {} })} onClick={event => {
+            Need more (pipeline, inputs, stop after, files)? <a class="lnk" href={fullFormHref} onClick={event => {
               event.preventDefault();
               fullForm();
             }}>Open the full Reforge / Patch form</a>, filled in with this.
@@ -193,5 +150,77 @@ export function FixRerunPanel({ runId, subject, onClose }: {
         </div>
       </div>
     </div>
+  );
+}
+
+/**
+ * The Rerun with fixes of a run, as the desktop's panel and the phone's sheet both show it: its state,
+ * loaded, the points to pick from, every reviewed subject's fix list, launching (then `onClose`, and on
+ * to the new run) and going on in the full form with what is filled in here.
+ */
+export function useFixRerun(runId: string, subject: SubjectRef, onClose: () => void) {
+  const view = runView.state.value;
+  const nodes = view?.nodes ?? [];
+  const status = view?.run.status;
+  const choices = pointChoices(nodes);
+  const panel = useMemo(
+    () => new FixRerun(api, runId, subject, defaultPoint(nodes, buddy.fixes.value, status, view?.run.pausedBefore) ?? choices[0]?.point ?? '', undefined, all => defaultPoint(runView.state.value?.nodes ?? [], all, runView.state.value?.run.status, runView.state.value?.run.pausedBefore)),
+    // The subject is parsed on every render: follow its key, not the object.
+    [runId, subjectKey(subject)],
+  );
+  useEffect(() => {
+    void panel.load();
+    return () => panel.dispose();
+  }, [panel]);
+  const load = panel.fixes.value;
+  const lists = load.kind === 'ready'
+    ? [...load.fixes.steps.map(s => ({ key: s.path, name: s.label, fixes: s.fixes })), ...load.fixes.prs.map(r => ({ key: r.pr, name: r.title, fixes: r.fixes }))]
+    : [];
+  const launch = async (): Promise<void> => {
+    const newRun = await panel.launch();
+    if (newRun !== undefined) {
+      onClose();
+      router.navigate({ screen: 'run', runId: newRun });
+    }
+  };
+  const mode = panel.mode.value;
+  const form = { screen: 'rerun', runId, from: panel.point.value, fixes: panel.subjectKey, ...mode !== null ? { mode } : {} } as const;
+  const fullForm = (): void => {
+    panel.handOff(fixNotes);
+    router.navigate(form);
+  };
+  return { panel, choices, status, lists, launch, fullForm, fullFormHref: router.href(form) };
+}
+
+/** Where the point came from: the fixes, or the user. */
+export function pointHint(panel: FixRerun, status: RunStatus | undefined): string {
+  const suggested = panel.suggested;
+  if (suggested === undefined) {
+    return panel.fixes.value.kind === 'loading' ? 'Loading the fix lists…' : 'No fix knows the step that made its code: pick the point.';
+  }
+  if (panel.point.value !== suggested) {
+    return `Changed by you. The suggested point is ${suggested}; fixes in steps before the point are not made again.`;
+  }
+  return status === 'failed' ? 'The earliest of the failed step and the steps the fixes point at, across all steps and PRs.' : 'The earliest step a fix points at, across all steps and PRs.';
+}
+
+/** Reforge and Patch, neither chosen to begin with, and why Patch is off when the fixes change the pipeline. */
+export function FixModes({ panel }: { readonly panel: FixRerun }) {
+  const mode = panel.mode.value;
+  const patchBlocked = panel.patchBlocked;
+  const modeButton = (value: RerunMode, title: string, blocked?: string) => (
+    <button class={`mode${mode === value ? ' on' : ''}`} aria-pressed={mode === value} disabled={blocked !== undefined} title={blocked} onClick={() => panel.chooseMode(value)}>
+      <span class="rad" />
+      <span><b>{value === 'patch' && <Hammer />}{title}</b><small>{MODE_HINTS[value]}</small></span>
+    </button>
+  );
+  return (
+    <>
+      <div class="modes">
+        {modeButton('reforge', 'Reforge')}
+        {modeButton('patch', 'Patch', patchBlocked)}
+      </div>
+      {patchBlocked !== undefined && <div class="fnt" data-patch-blocked style={{ fontSize: '11.5px', marginTop: '4px' }}>Reforge only: {patchBlocked.charAt(0).toLowerCase()}{patchBlocked.slice(1)}</div>}
+    </>
   );
 }

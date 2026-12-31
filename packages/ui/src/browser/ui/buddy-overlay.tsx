@@ -9,7 +9,8 @@ import { TALK_BUTTON_ATTRIBUTE } from '../voice/talk-control';
 import { DiffBlock } from './diff-block';
 import { Markdown } from './markdown';
 
-const PHASE_LABEL = { idle: 'ready', thinking: 'thinking…', streaming: 'answering…', error: 'error', offline: 'offline' } as const;
+/** What the buddy is doing, in the header. */
+export const PHASE_LABEL = { idle: 'ready', thinking: 'thinking…', streaming: 'answering…', error: 'error', offline: 'offline' } as const;
 
 /**
  * The Review Buddy over the review: a floating panel on desktop, a bottom sheet on a phone, a pill
@@ -89,7 +90,8 @@ function Chat({ state }: { readonly state: BuddyState }) {
   );
 }
 
-function Entry({ entry, state }: { readonly entry: BuddyEntry; readonly state: BuddyState }) {
+/** One entry of the conversation: a message, a fix card, a note or the finished review with its fixes. */
+export function Entry({ entry, state }: { readonly entry: BuddyEntry; readonly state: BuddyState }) {
   switch (entry.kind) {
     case 'user':
       return (
@@ -184,10 +186,8 @@ function Composer({ state }: { readonly state: BuddyState }) {
   );
 }
 
-/** The mic (hold to talk, or start/stop hands-free), the level while hearing, the mode, and why voice can't be used. */
-function VoiceControls() {
-  const state = voice.state.value;
-  const phase = voice.phase.value;
+/** Asks what speech the server offers, now and when the page comes back: before the first press on the mic. */
+export function useVoiceCheck(): void {
   useEffect(() => {
     void voice.check();
     const again = (): void => {
@@ -198,6 +198,13 @@ function VoiceControls() {
     document.addEventListener('visibilitychange', again);
     return () => document.removeEventListener('visibilitychange', again);
   }, []);
+}
+
+/** The mic (hold to talk, or start/stop hands-free), the level while hearing, the mode, and why voice can't be used. */
+function VoiceControls() {
+  const state = voice.state.value;
+  const phase = voice.phase.value;
+  useVoiceCheck();
   if (state.speech === null) {
     return null;
   }
@@ -247,7 +254,7 @@ function VoiceControls() {
 }
 
 /** The mic's level as a little waveform. */
-function Level({ level }: { readonly level: number }) {
+export function Level({ level }: { readonly level: number }) {
   return (
     <span class="bdlv" aria-label="hearing you">
       {WAVE.map((shape, index) => <i key={index} style={{ height: `${Math.max(12, Math.round(level * shape * 100))}%` }} />)}
@@ -257,7 +264,7 @@ function Level({ level }: { readonly level: number }) {
 
 const WAVE = [0.35, 0.6, 0.9, 1, 0.75, 0.5, 0.8, 1, 0.65, 0.4, 0.55, 0.3];
 
-function MicGlyph() {
+export function MicGlyph() {
   return (
     <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true">
       <rect x="5.5" y="1.5" width="5" height="8.5" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.4" />
@@ -319,7 +326,6 @@ function highlightSentence(element: HTMLElement | null, sentence: string | null)
 
 function Fixes({ state }: { readonly state: BuddyState }) {
   const fixes = state.view?.fixes ?? [];
-  const decided = declined(state);
   return (
     <div class="bdl bdf">
       {state.view?.done === true && <div class="bdn">The review is done: {fixes.length} {fixes.length === 1 ? 'fix' : 'fixes'}.</div>}
@@ -329,6 +335,17 @@ function Fixes({ state }: { readonly state: BuddyState }) {
           <button class="sec" onClick={() => void finishReview()}>Finish review</button>
         </div>
       )}
+      <FixList state={state} />
+    </div>
+  );
+}
+
+/** The agreed fixes, the pipeline's in a group of their own, and what was decided against. */
+export function FixList({ state }: { readonly state: BuddyState }) {
+  const fixes = state.view?.fixes ?? [];
+  const decided = declined(state);
+  return (
+    <>
       {fixes.length === 0 && <div class="kd">No fixes yet. They appear here as you agree on them with the buddy.</div>}
       {fixes.map((fix, index) => fix.pipeline === undefined && <FixRow key={fix.id} fix={fix} number={index + 1} />)}
       {fixes.some(fix => fix.pipeline !== undefined) && (
@@ -344,12 +361,12 @@ function Fixes({ state }: { readonly state: BuddyState }) {
           {decided.map(entry => <div key={entry.id} class="kd bddec">✓ {where(entry.draft)}: {entry.draft.problem}</div>)}
         </>
       )}
-    </div>
+    </>
   );
 }
 
 /** Finishes the review on the server (pending cards are declined), then shows the whole fix list in the chat. */
-async function finishReview(): Promise<void> {
+export async function finishReview(): Promise<void> {
   if (await buddy.finish()) {
     buddy.setTab('chat');
   }

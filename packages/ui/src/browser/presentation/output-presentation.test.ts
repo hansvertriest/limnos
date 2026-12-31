@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { StepProvenance } from '../../contract/ui-api-contract';
-import { commentableLines, formatSize, inlineSpans, outputPlan, outputState, provenanceSections, STICKY_CONTENTS_FROM, takesComments, tooLargeText } from './output-presentation';
+import { commentableLines, formatSize, inlineSpans, outputPlan, outputState, provenanceSections, STICKY_CONTENTS_FROM, tableGroups, takesComments, tooLargeText } from './output-presentation';
 
 describe('outputPlan: markdown', () => {
   it('maps every row to its source line, joining a paragraph and skipping fences and blank lines', () => {
@@ -31,6 +31,15 @@ describe('outputPlan: markdown', () => {
     expect(plan.rows[2]?.header).toBeUndefined();
     expect(plan.rows[3]?.cells).toEqual(['c.ts', '']);
     expect(commentableLines(plan)).toEqual([1, 2, 4, 5, 7]);
+  });
+
+  it('groups the rows of a table too wide for a phone, and leaves a narrow one among the rest', () => {
+    const wide = '| a | b | c | d |\n|---|---|---|---|\n| 1 | 2 | 3 | 4 |';
+    const plan = outputPlan('md', `# Head\n${wide}\n\n${wide}\n\n| x | y |\n|---|---|\n| 1 | 2 |\n\nafter`);
+    const groups = plan.kind === 'markdown' ? tableGroups(plan.rows) : [];
+    expect(groups.map(group => [group.columns, group.rows.map(row => row.kind).join(' ')])).toEqual([
+      [undefined, 'h1'], [4, 'tr tr'], [4, 'tr tr'], [undefined, 'tr tr p'],
+    ]);
   });
 
   it('keeps pipe lines without a divider on lines of their own', () => {

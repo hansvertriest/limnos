@@ -361,13 +361,13 @@ export function PauseAfterField({ form, draft, number }: { readonly form: RerunF
   );
 }
 
-export function Preview({ state, shown, draft, number = 7 }: { readonly state: PreviewState; readonly shown: RerunPreview | undefined; readonly draft: RerunDraft; readonly number?: number }) {
+export function Preview({ state, shown, draft, number = 7 }: { readonly state: PreviewState; readonly shown: RerunPreview | undefined; readonly draft: RerunDraft; readonly number?: number | null }) {
   const status = state.kind === 'loading'
     ? <span class="ne" style={{ letterSpacing: 0, textTransform: 'none' }}>updating…</span>
     : null;
   return (
     <>
-      <div class="fsec">{number} · Preview {status}</div>
+      <div class="fsec">{number !== null && `${number} · `}Preview {status}</div>
       {state.kind === 'waiting' && <div class="fnt" style={{ fontSize: '12px', padding: '8px 0' }}>{state.reason}</div>}
       {state.kind === 'invalid' && <div class="strip e"><span style={{ color: 'var(--fl)' }}>✗</span><span>The rerun can't start as it is: see the fields marked above.</span></div>}
       {state.kind === 'error' && <div class="strip e"><span style={{ color: 'var(--fl)' }}>✗</span><span>No preview: {state.message}</span></div>}

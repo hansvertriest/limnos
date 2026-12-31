@@ -32,7 +32,7 @@ export function PhoneScreen({ route = router.route.value, title, subtitle, mono 
   readonly notice?: ComponentChildren;
   /** The open `Sheet`, if any. */
   readonly sheet?: ComponentChildren;
-  /** The children fill the space between the bars and scroll by themselves (a frame), instead of in the scroller. */
+  /** The children fill the space between the bars and scroll by themselves (a frame), instead of in the scroller; the bars are slim. */
   readonly fill?: boolean;
   /** Opens at the end of its content (a failed step's log), and stays there while it loads, until the user scrolls. */
   readonly fromEnd?: boolean;
@@ -54,7 +54,7 @@ export function PhoneScreen({ route = router.route.value, title, subtitle, mono 
   const dim = online ? '' : ' dim';
   return (
     <>
-      <header class={`p-top${parent === undefined ? ' root' : ''}`}>
+      <header class={`p-top${parent === undefined ? ' root' : ''}${fill ? ' slim' : ''}`}>
         {parent === undefined
           ? <ForgeIcon />
           : <a class="p-ib" href={router.href(parent)} aria-label="Back">‹</a>}
@@ -75,7 +75,7 @@ export function PhoneScreen({ route = router.route.value, title, subtitle, mono 
         ? <main class={`p-fill${dim}`}>{children}</main>
         : <main class="p-ct" ref={scroller} onScroll={onScroll}><div class={`p-in${dim}`} ref={content}>{children}</div></main>}
       {notice !== undefined && <div class="p-notice" role="alert">{notice}</div>}
-      {actions !== undefined && <div class={`p-bar${dim}`} inert={!online}>{actions}</div>}
+      {actions !== undefined && <div class={`p-bar${fill ? ' slim' : ''}${dim}`} inert={!online}>{actions}</div>}
       {parent === undefined && <PhoneNav current={route.screen} onMore={() => setMore(true)} />}
       {actions === undefined && parent !== undefined && <div class="p-edge" />}
       {sheet}

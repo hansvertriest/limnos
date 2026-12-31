@@ -10,12 +10,14 @@ import { useId, useLayoutEffect, useRef } from 'preact/hooks';
  * Render it in `PhoneScreen`'s `sheet` slot, not in the page or the action bar: those are off while
  * the server is out of reach, and a sheet inside them would be stuck.
  */
-export function Sheet({ title, full = false, flush = false, actions, onClose, children }: {
+export function Sheet({ title, full = false, flush = false, right, actions, onClose, children }: {
   readonly title: ComponentChildren;
   /** Always as tall as fits (a conversation), instead of as tall as its content. */
   readonly full?: boolean;
   /** No padding around the content: it is a list of rows. */
   readonly flush?: boolean;
+  /** Buttons (`p-ib`, `p-lnk`) before the close button. */
+  readonly right?: ComponentChildren;
   /** The buttons in the bar under the content. */
   readonly actions?: ComponentChildren;
   readonly onClose: () => void;
@@ -58,6 +60,7 @@ export function Sheet({ title, full = false, flush = false, actions, onClose, ch
       <div class={`p-sh${full ? ' full' : ''}`}>
         <div class="p-shh">
           <h2 id={heading}>{title}</h2>
+          {right}
           <button type="button" class="p-ib" aria-label="Close" onClick={onClose}>✕</button>
         </div>
         <div class={`p-shb${flush ? ' flush' : ''}`}>{children}</div>

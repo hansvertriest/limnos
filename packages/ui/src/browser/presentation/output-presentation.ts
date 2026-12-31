@@ -2,7 +2,7 @@
  * @mechanic output-presentation
  * @responsibility Decide how one step output is shown, per type, as a plan the output view renders.
  * @hides Pure functions. Hides the view per type (md and summary: rendered markdown with a line gutter mapping each block to its source lines (a table row by row) and a contents row of its headings, sticky from a length on; slices: cards with a Readable | JSON switch; json: a fold tree open two levels deep; untyped: plain text with line numbers), parsing and the fallback to plain text when an output doesn't parse as its type, which lines take comments (md and summary only), the empty-state wording (loading, output missing, step has no outputs, step didn't run), and the How it was made tab's sections and labels.
- * @interface outputPlan(type, text) → render plan (blocks with source line ranges, contents, or cards, or a fold tree); commentableLines(plan); outputState(node, output?) → state and its words; provenanceSections(step provenance) → sections.
+ * @interface outputPlan(type, text) → render plan (blocks with source line ranges, contents, or cards, or a fold tree); tableGroups(rows), for a phone the rows of each wide table together; commentableLines(plan); outputState(node, output?) → state and its words; provenanceSections(step provenance) → sections.
  * @dependsOn ui-api-contract, node-presentation
  * @rejected Deciding this inside the output components: line anchors for comments and the gutter must agree, and only pure functions are tested without a browser.
  */
@@ -27,6 +27,30 @@ export interface MarkdownRow {
   readonly cells?: readonly string[];
   readonly header?: boolean;
   readonly columns?: number;
+}
+
+/** Rows that show together: those of one wide table (`columns` is its width), or any others. */
+export interface RowGroup {
+  readonly columns?: number;
+  readonly rows: readonly MarkdownRow[];
+}
+
+/** From this many columns on a table is wider than a phone, so its rows scroll sideways together. */
+const WIDE_TABLE_COLUMNS = 4;
+
+/** The rows with those of each wide table grouped, in order: a header row starts a table of its own. */
+export function tableGroups(rows: readonly MarkdownRow[]): readonly RowGroup[] {
+  const groups: { columns?: number; rows: MarkdownRow[] }[] = [];
+  for (const row of rows) {
+    const columns = row.kind === 'tr' && (row.columns ?? 0) >= WIDE_TABLE_COLUMNS ? row.columns : undefined;
+    const last = groups.at(-1);
+    if (last === undefined || last.columns !== columns || (columns !== undefined && row.header === true)) {
+      groups.push({ ...columns !== undefined ? { columns } : {}, rows: [row] });
+    } else {
+      last.rows.push(row);
+    }
+  }
+  return groups;
 }
 
 /** One heading of the contents row. */
