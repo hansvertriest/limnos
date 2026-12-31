@@ -263,6 +263,55 @@
 #lm.phone .fld>.l{padding-top:0}
 #lm.phone .pv,#lm.phone .modes{grid-template-columns:1fr}
 
+/* The Buddy: its tabs stay on top of the scroll, the composer in the sheet's bar. */
+#lm.phone .p-is{font-weight:400;font-size:13px;color:var(--dm)}
+#lm.phone .p-bdt{position:sticky;top:0;z-index:4;background:var(--bg)}
+#lm.phone .p-bdt .tabs{position:static;margin:0;align-items:center}
+#lm.phone .p-bdt>.p-pad{border-bottom:1px solid var(--ln)}
+#lm.phone .p-who{min-width:0;margin-left:auto;padding-right:8px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px;color:var(--ft)}
+#lm.phone .p-chat{display:flex;flex-direction:column;gap:12px;padding:14px 16px;font-size:15px;line-height:1.5}
+#lm.phone .p-chat .p-note{margin:0}
+#lm.phone .p-chat .bdm{padding:10px 14px;border-radius:14px}
+#lm.phone .p-chat .bdm .md{font-size:15px;max-width:none}
+#lm.phone .p-chat .bdm .md :is(pre,table){display:block;max-width:100%;overflow-x:auto}
+#lm.phone .p-chat .kd{font-size:12.5px;overflow-wrap:anywhere}
+#lm.phone .p-chat .bdn{font-size:13px}
+#lm.phone .p-chat :is(.bdc,.bdfx){padding:12px 14px;border-radius:12px;gap:8px}
+#lm.phone .p-chat :is(.bdcp,.bdcf){overflow-wrap:anywhere}
+#lm.phone .p-chat .bdch{flex-wrap:wrap;gap:4px 8px}
+#lm.phone .p-chat .bdch .mono{font-size:13px;white-space:normal;overflow-wrap:anywhere;min-width:0}
+#lm.phone .p-chat .bdch button{order:1;min-height:44px;padding:0 14px 0 0;font-size:14px;font-weight:600;color:var(--em)}
+#lm.phone .p-chat .bdch .sp{flex-basis:100%;height:0;order:1}
+#lm.phone .p-chat :is(.bdpr,.bdkd){font-size:11px}
+#lm.phone .p-chat .bdca{gap:8px}
+#lm.phone .p-chat .bdca :is(.pri,.sec){flex:1;min-width:0;min-height:44px;padding:4px 12px;border-radius:10px;font-size:14px;white-space:normal;overflow-wrap:anywhere;text-align:center}
+#lm.phone .p-chat .bdcerr{font-size:13px}
+#lm.phone .p-chat .bdsh{font-size:13px;font-weight:600;letter-spacing:0;text-transform:none}
+#lm.phone .p-chat .bded label{font-size:13px;color:var(--dm);min-width:0}
+#lm.phone .p-chat .bded :is(textarea,input,select){min-height:44px;border-radius:10px;padding:10px 12px;font-size:16px;background:var(--bg)}
+#lm.phone pre.dfb{font-size:12px;max-height:none;overflow-wrap:anywhere;border-radius:8px}
+#lm.phone .p-bar:has(>.p-cmp){padding-top:8px}
+#lm.phone .p-cmp{flex:1;min-width:0;display:flex;flex-direction:column;gap:8px}
+#lm.phone .p-cmp .p-strip{margin:0;min-height:44px;padding-top:4px;padding-bottom:4px}
+#lm.phone .p-reads{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+#lm.phone .p-novoice{display:flex;align-items:center;gap:8px;font-size:12.5px;line-height:1.4;color:var(--dm)}
+#lm.phone .p-about{display:flex;align-items:center;margin:-8px 0 -4px;font-size:12.5px;color:var(--dm)}
+#lm.phone .p-send{display:flex;gap:8px;align-items:flex-end}
+#lm.phone .p-send textarea{flex:1;min-width:0;max-height:min(132px,30dvh);padding:10px 12px;border-radius:12px;font-size:16px;line-height:1.35;resize:none}
+#lm.phone .p-send .bdlv{flex:1;width:auto;height:44px}
+#lm.phone .p-mic{touch-action:none;border-radius:22px;background:var(--pn)}
+#lm.phone .p-mic.on{background:var(--em);border-color:var(--em);color:var(--ink-on-em)}
+/* Holding the microphone must not select text around it or open iOS's callout. */
+#lm.phone .p-send:has(.p-mic),#lm.phone .p-send .p-mic{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+
+/* Rerun with fixes, in its sheet: the sheet pads it. */
+#lm.phone .p-rr{padding:0}
+#lm.phone .p-rr>.fld:first-child{margin-top:0}
+#lm.phone .p-rr .p-fold{margin-top:14px;padding-bottom:10px;border-top:1px solid var(--ln)}
+#lm.phone .p-rr .p-fold+.p-fold{margin-top:0;border-top:0}
+#lm.phone .p-rr .p-fold>.p-row{padding-left:0;padding-right:0}
+#lm.phone .p-rr>.p-lnk{padding:0;margin-top:14px}
+
 /* The review inside this shell, until it has phone screens of its own. */
 #lm.phone .rh{padding:12px 14px 10px}
 #lm.phone .rt{flex-wrap:wrap;gap:8px 10px}

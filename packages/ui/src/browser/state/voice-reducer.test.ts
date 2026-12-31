@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { VOICE_LABEL, VoiceReducer, canSpeak, voiceHint, voicePhase } from './voice-reducer';
+import { VOICE_LABEL, VoiceReducer, canSpeak, voiceHint, voicePhase, voiceProblem } from './voice-reducer';
 import type { VoiceState } from './voice-state';
 
 const reducer = new VoiceReducer();
@@ -67,5 +67,15 @@ describe('voice-reducer transitions', () => {
     const stopped = reducer.reduce(state({ session: 'off' }), { type: 'started' });
     expect(stopped.session).toBe('off');
     expect(reducer.reduce(state({ held: true }), { type: 'mode', mode: 'hands-free' })).toMatchObject({ mode: 'hands-free', held: false });
+  });
+
+  it('says why there is no microphone before anyone presses it', () => {
+    expect(voiceProblem(state(), true)).toBeNull();
+    expect(voiceProblem(state({ speech: null }), true)).toBeNull();
+    expect(voiceProblem(state({ speech: null }), false)).toContain('https or localhost');
+    expect(voiceProblem(state({ speech: { ...FULL, transcribe: false } }), true)).toContain('--whisper-url');
+    expect(voiceProblem(state({ session: 'blocked', failure: 'Allow it.' }), true)).toBe('Allow it.');
+    // Text-only replies don't take the microphone away.
+    expect(voiceProblem(state({ speech: { ...FULL, speak: false } }), true)).toBeNull();
   });
 });

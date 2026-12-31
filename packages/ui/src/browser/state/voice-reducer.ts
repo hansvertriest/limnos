@@ -104,6 +104,18 @@ export function voiceHint(state: VoiceState): string | null {
   return null;
 }
 
+/**
+ * Why a microphone can't be offered, known before the first press on it: a page over plain http has
+ * none (`secure` is the window's `isSecureContext`), the server has no speech to text, or the browser
+ * refused it. Null when it can, or until the server has said what it offers.
+ */
+export function voiceProblem(state: VoiceState, secure: boolean): string | null {
+  if (!secure) {
+    return 'Voice needs https or localhost: over plain http the browser offers no microphone.';
+  }
+  return state.speech?.transcribe === false || state.session === 'blocked' ? voiceHint(state) : null;
+}
+
 /** The phase in words, for the voice bar. */
 export const VOICE_LABEL: Readonly<Record<VoicePhase, string>> = {
   unavailable: 'voice off',
