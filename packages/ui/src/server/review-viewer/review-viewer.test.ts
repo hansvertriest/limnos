@@ -89,11 +89,41 @@ afterEach(async () => {
   await project.remove();
 });
 
-const at = (pr: string, name = ''): string => `http://127.0.0.1:${port}${viewer.paths(runId, pr).classic}${name}`;
+const at = (pr: string, name = ''): string => `http://127.0.0.1:${port}${viewer.paths(runId, pr, 'run').classic}${name}`;
 
 describe('the review viewer', () => {
   it('names the pages of a PR under its token', () => {
-    expect(viewer.paths(runId, 'a:2')).toEqual({ diff: `/review-viewer/t0ken/${runId}/a%3A2/diff`, classic: `/review-viewer/t0ken/${runId}/a%3A2/` });
+    expect(viewer.paths(runId, 'a:2', 'run')).toEqual({ diff: `/review-viewer/t0ken/${runId}/a%3A2/run/diff`, classic: `/review-viewer/t0ken/${runId}/a%3A2/run/` });
+    expect(viewer.paths(runId, 'a:2', 'parent').classic).toBe(`/review-viewer/t0ken/${runId}/a%3A2/parent/`);
+  });
+
+  it('reads the review base from the path: a missing one redirects to the run\'s default, a bad or unoffered one is not found', async () => {
+    const folder = `http://127.0.0.1:${port}/review-viewer/t0ken/${runId}/a%3A2`;
+    for (const missing of [folder, `${folder}/`]) {
+      const redirect = await fetch(`${missing}?x=1`, { redirect: 'manual' });
+      expect(redirect.status).toBe(308);
+      expect(redirect.headers.get('location')).toBe(`/review-viewer/t0ken/${runId}/a%3A2/run/?x=1`);
+    }
+    const slash = await fetch(`${folder}/run`, { redirect: 'manual' });
+    expect(slash.status).toBe(308);
+    expect(slash.headers.get('location')).toBe(`/review-viewer/t0ken/${runId}/a%3A2/run/`);
+    expect((await fetch(`${folder}/main/diff`)).status).toBe(404);
+    expect((await fetch(`${folder}/nope`)).status).toBe(404);
+    // A run without a parent doesn't offer `parent`.
+    expect((await fetch(`http://127.0.0.1:${port}${viewer.paths(runId, 'a:2', 'parent').diff}`)).status).toBe(404);
+    expect((await fetch(`http://127.0.0.1:${port}/review-viewer/t0ken/${runId}/b/`, { redirect: 'manual' })).status).toBe(404);
+  });
+
+  it('follows a PR under a base it offers, not under one it doesn\'t', async () => {
+    const sent: string[] = [];
+    const closes: (() => void)[] = [];
+    const sink = { send: (event: string) => sent.push(event), onClose: (close: () => void) => closes.push(close) };
+    expect(await viewer.follow(runId, 'a:2', 'run', sink)).toBe(true);
+    expect(sent).toEqual(['status']);
+    expect(await viewer.follow(runId, 'a:2', 'parent', sink)).toBe(false);
+    for (const close of closes) {
+      close();
+    }
   });
 
   it('serves dyffle\'s pages in a sandbox that may only reach the PR\'s folder', async () => {
@@ -104,7 +134,7 @@ describe('the review viewer', () => {
     expect(html).not.toContain('fonts.googleapis');
     const csp = diff.headers.get('content-security-policy') ?? '';
     expect(csp).toContain('sandbox allow-scripts allow-forms');
-    expect(csp).toContain(`connect-src http://127.0.0.1:${port}/review-viewer/t0ken/${runId}/a%3A2/;`);
+    expect(csp).toContain(`connect-src http://127.0.0.1:${port}/review-viewer/t0ken/${runId}/a%3A2/run/;`);
     expect(csp).toContain(`frame-ancestors http://127.0.0.1:${port}`);
     expect(diff.headers.get('access-control-allow-origin')).toBe('null');
     const classic = await (await fetch(at('a:2'))).text();
@@ -178,7 +208,7 @@ describe('the review viewer', () => {
     expect((await fetch(at('b', 'diff'))).status).toBe(404);
     expect((await fetch(`http://127.0.0.1:${port}/review-viewer/t0ken/no-run/a/diff`)).status).toBe(404);
     const status = await new Promise<number>((resolve, reject) => {
-      const request = httpRequest({ host: '127.0.0.1', port, path: viewer.paths(runId, 'a:2').diff, headers: { host: 'evil.example' } }, response => {
+      const request = httpRequest({ host: '127.0.0.1', port, path: viewer.paths(runId, 'a:2', 'run').diff, headers: { host: 'evil.example' } }, response => {
         response.resume();
         resolve(response.statusCode ?? 0);
       });

@@ -549,14 +549,14 @@ describe('the UI server', () => {
     const runId = await startDemo();
     await settle(runId);
     buddyAgent.then(says('Hi.'), says('Hi.'), says('Hi.'));
-    const topics: StreamTopic[] = [{ kind: 'runs' }, { kind: 'run', runId }, { kind: 'buddy', runId, pr: 'a' }, { kind: 'viewer', runId, pr: 'a' }];
+    const topics: StreamTopic[] = [{ kind: 'runs' }, { kind: 'run', runId }, { kind: 'buddy', runId, pr: 'a' }, { kind: 'viewer', runId, pr: 'a' }, { kind: 'viewer', runId, pr: 'a', base: 'run' }];
     // A browser's limit: six sockets to the host, kept by streams for as long as they are open.
     const agent = new Agent({ keepAlive: true, maxSockets: 6 });
     const tabs = await Promise.all([0, 1, 2].map(() => SseReader.openWith(agent, server.port, routes.stream(topics))));
     for (const { status, reader: tab } of tabs) {
       expect(status).toBe(200);
       const seen = new Set<string>();
-      while (!['runs', `run:${runId}`, `buddy:${runId}:a`, `viewer:${runId}:a`].every(key => seen.has(key))) {
+      while (!['runs', `run:${runId}`, `buddy:${runId}:a`, `viewer:${runId}:a`, `viewer:${runId}:a:run`].every(key => seen.has(key))) {
         const frame = await tab.next();
         expect(frame).toBeDefined();
         seen.add((frame?.data as StreamFrame).topic);
@@ -605,10 +605,10 @@ describe('the UI server', () => {
     expect(list.body.prs[0]).toMatchObject({ repo: 'a', base: 'main', commits: 0, files: 0, steps: [], checks: { status: 'unsupported' } });
     // dyffle's pages for it, outside /api: the sandboxed page's `Origin: null` passes, a foreign Host does not.
     const viewer = list.body.prs[0]?.viewer;
-    expect(viewer?.diff).toMatch(new RegExp(`^/review-viewer/[0-9a-f]{48}/${runId}/a/diff$`));
+    expect(viewer?.diff).toMatch(new RegExp(`^/review-viewer/[0-9a-f]{48}/${runId}/a/run/diff$`));
     expect(await raw(viewer?.diff ?? '', { host: `127.0.0.1:${server.port}`, origin: 'null' })).toBe(200);
     expect(await raw(viewer?.diff ?? '', { host: `evil.example:${server.port}` })).toBe(404);
-    expect(await raw(`/review-viewer/${'0'.repeat(48)}/${runId}/a/diff`, { host: `127.0.0.1:${server.port}` })).toBe(404);
+    expect(await raw(`/review-viewer/${'0'.repeat(48)}/${runId}/a/run/diff`, { host: `127.0.0.1:${server.port}` })).toBe(404);
     const pr = await call<PrReview>('GET', routes.prReview(runId, 'a'));
     expect(pr.status).toBe(200);
     expect(pr.body.summary.viewer).toEqual(viewer);
@@ -616,6 +616,20 @@ describe('the UI server', () => {
     expect((await call<ApiError>('GET', routes.prReview(runId, 'nope'))).status).toBe(404);
     expect((await call<ApiError>('GET', routes.review('no-such-run'))).status).toBe(404);
     expect((await call<ApiError>('POST', routes.review(runId))).status).toBe(405);
+  });
+
+  it('takes a review base on the review routes: 400 for an unknown one, 422 for parent on a run without a parent', async () => {
+    const runId = await startDemo();
+    await settle(runId);
+    const list = await call<RunReview>('GET', routes.review(runId, 'run'));
+    expect(list.status).toBe(200);
+    expect(list.body.base).toEqual({ offered: false, default: 'run', shown: 'run' });
+    expect(list.body.prs[0]?.resolvedBase).toMatchObject({ asked: 'run', used: 'run' });
+    expect((await call<PrReview>('GET', routes.prReview(runId, 'a', 'run'))).status).toBe(200);
+    expect((await call<ApiError>('GET', `${routes.review(runId)}?base=x`)).status).toBe(400);
+    expect((await call<ApiError>('GET', `${routes.prReview(runId, 'a')}?base=x`)).status).toBe(400);
+    expect((await call<ApiError>('GET', routes.review(runId, 'parent'))).status).toBe(422);
+    expect((await call<ApiError>('GET', routes.prReview(runId, 'a', 'parent'))).status).toBe(422);
   });
 
   it('runs the Review Buddy of a PR: greeting and replies on the stream, fix cards, fix edits, stored under .limnos/reviews', async () => {

@@ -2,13 +2,13 @@
  * @mechanic event-mux
  * @responsibility Give each browser tab one long-lived connection: stream every topic it follows (the run list, a run, a review subject's buddy, a PR's dyffle page changes) as one Server-Sent Events stream.
  * @hides Why there is one: a browser opens at most six HTTP/1.1 connections per host, and every open stream holds one, so three tabs with a stream per topic stalled every API call. Hides parsing and capping the topics of `GET /api/stream`, a sink per topic over the one connection (a topic that ends closes its sink, not the connection), tagging each frame with its topic's key, and reporting a topic that doesn't exist.
- * @interface handle(request, response, url) → whether it was the stream route; closeAll(). A `buddy` topic's `pr` is a subject key: a PR's id (unchanged on the wire) or a step's `~steps/<path>`, whose `comments` frames carry its output review. There is no topic for the Steps list: the browser reloads it on the run topic's `StepFinished`, `StepReused` and `StepFailed` events.
- * @dependsOn run-event-stream, buddy-event-stream, review-viewer, ui-api-contract
+ * @interface handle(request, response, url) → whether it was the stream route; closeAll(). A `buddy` topic's `pr` is a subject key: a PR's id (unchanged on the wire) or a step's `~steps/<path>`, whose `comments` frames carry its output review. A `viewer` topic carries the review base its page shows (`base`, `run` or `parent`; the run's default when absent or not one of them, its key `viewer:<run>:<pr>:<base>` when given), so the checks becoming ready under one base reach only the pages showing that base; a base the run doesn't offer is a topic not found. There is no topic for the Steps list: the browser reloads it on the run topic's `StepFinished`, `StepReused` and `StepFailed` events.
+ * @dependsOn run-event-stream, buddy-event-stream, review-viewer, ui-api-contract, review-base
  * @rejected A topic for the Steps list: the run topic's step events already say when it changes.
  * @rejected A new connection per topic change kept open alongside the old: the point is one. A POST that changes a connection's topics: it needs connection ids and the reconnect costs no more than a snapshot per topic.
  */
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { API_PREFIX, MAX_STREAM_TOPICS, STREAM_TOPIC_PARAM, streamTopicKey } from '../contract/ui-api-contract.js';
+import { API_PREFIX, MAX_STREAM_TOPICS, STREAM_TOPIC_PARAM, isReviewBase, streamTopicKey } from '../contract/ui-api-contract.js';
 import type { StreamFrame, StreamTopic } from '../contract/ui-api-contract.js';
 import type { BuddyEventStream } from './buddy-event-stream.js';
 import { SseConnection } from './run-event-stream.js';
@@ -84,10 +84,14 @@ function parseTopic(raw: string): StreamTopic | undefined {
       return { kind: 'runs' };
     case 'run':
       return runId === undefined ? undefined : { kind: 'run', runId, ...typeof topic.after === 'number' ? { after: topic.after } : {} };
-    case 'buddy':
-    case 'viewer': {
+    case 'buddy': {
       const pr = text('pr');
       return runId === undefined || pr === undefined ? undefined : { kind: topic.kind, runId, pr };
+    }
+    case 'viewer': {
+      const pr = text('pr');
+      const base = topic['base'];
+      return runId === undefined || pr === undefined ? undefined : { kind: topic.kind, runId, pr, ...isReviewBase(base) ? { base } : {} };
     }
     default:
       return undefined;
@@ -150,7 +154,7 @@ export class EventMux {
         return this.buddy.follow(topic.runId, topic.pr, () => new TopicSink(connection, key));
       case 'viewer': {
         const sink = new TopicSink(connection, key);
-        const found = await this.viewer.follow(topic.runId, topic.pr, sink);
+        const found = await this.viewer.follow(topic.runId, topic.pr, topic.base, sink);
         if (!found) {
           sink.discard();
         }

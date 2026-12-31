@@ -3,7 +3,7 @@
  * @responsibility Start and stop the local UI: build one engine, serve the browser bundle and mount the API and event stream on one localhost port.
  * @hides A composition root (Node `http`, no framework). Hides sweeping what an earlier server left (dyffle trees of dead servers, old temp checkouts, runs its killed process left `running`, through the engine's recoverOrphanedRuns) at start, building the engine from the config the CLI hands over, binding to 127.0.0.1 by default or to the opt-in `host` (e.g. 0.0.0.0 for the LAN, which also lets the guard accept the machine's LAN IPv4 addresses, hostname and `<hostname>.local`), port choice and fallback to the next free port, opening the browser, serving the prebuilt static bundle with no CDN (with the web app manifest, the icons and the offline shell's `sw.js` at the root, so the app installs), then the extra static folders it is handed, in order and at the root, before the `index.html` fallback (the app's own files win a name clash, nothing outside a folder is reachable; it knows no package that hands it one), the localhost guard in front of every request (speech routes included) except dyffle's pages, which the review viewer guards with its token and the Host check, building the speech adapters from the speech settings it is given, and shutdown: close() cancels the runs this server owns through live-run-registry, waits for them to end, stops the Review Buddy's turns (its checkouts under `.limnos/review-checkouts` stay, for resume), stops the dyffle worker and removes this server's dyffle trees, then closes the streams and the server.
  * @interface startUiServer({ config, host?, port?, open?, staticDir?, extraStaticDirs?, pollMs?, heartbeatMs?, speech? }) → { url, port, lanUrls?, close() }. Called by the CLI's `ui` command.
- * @dependsOn engine-api, ui-http-api, shown-file, run-event-stream, live-run-registry, pr-review, review-viewer, review-comments, review-buddy, step-review, step-output-review, buddy-pipeline-context, suggested-pipeline, buddy-agent, buddy-log-store, buddy-event-stream, event-mux, speech-adapters, speech-http-api, speech-settings, spoken-rundown
+ * @dependsOn engine-api, ui-http-api, shown-file, run-event-stream, live-run-registry, pr-review, pr-base-selector, review-viewer, review-comments, review-buddy, step-review, step-output-review, buddy-pipeline-context, suggested-pipeline, buddy-agent, buddy-log-store, buddy-event-stream, event-mux, speech-adapters, speech-http-api, speech-settings, spoken-rundown
  * @rejected A dev server (Vite) or Express in production: a second toolchain and dependency tree for a single-user localhost tool that serves one bundle and a dozen routes.
  */
 import { spawn } from 'node:child_process';
@@ -32,6 +32,8 @@ import { sweepTrees } from './review/dyffle-analysis.js';
 import { defaultChangeAnalyzer } from './review/change-analyzer.js';
 import type { ChangeAnalyzer } from './review/change-analyzer.js';
 import { REVIEW_CACHE_DIR, REVIEW_TREES_DIR, ReviewCache } from './review/review-cache.js';
+import { GitRepo } from './review/git-repo.js';
+import { PrBaseSelector } from './review/pr-base-selector.js';
 import { ReviewService } from './review/review-service.js';
 import { StepOutputReview } from './review/step-output-review.js';
 import { StepReview } from './review/step-review.js';
@@ -107,7 +109,7 @@ export async function startUiServer(options: UiServerOptions): Promise<UiServer>
   // A run a live `limnos run` executes is left alone (the engine checks its owner's pid).
   await engine.recoverOrphanedRuns().catch(() => []);
   const jobs = new AnalysisJobs(options.reviewAnalyzer ?? defaultChangeAnalyzer(), cache, Date.now, trees);
-  const reviews = new ReviewService(engine, jobs);
+  const reviews = new ReviewService(engine, jobs, dir => new GitRepo(dir), new PrBaseSelector(engine));
   const comments = new ReviewComments(join(options.config.projectRoot, REVIEWS_DIR));
   const runPipelines = new RunPipelines(engine);
   const logs = new FileBuddyLogStore(join(options.config.projectRoot, REVIEWS_DIR));
