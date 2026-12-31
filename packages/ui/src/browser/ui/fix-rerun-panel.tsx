@@ -11,7 +11,8 @@ import { PauseAfterField, Preview } from './rerun-screen';
 
 /**
  * Rerun with fixes: after the review, a rerun of the whole run from the earliest step a fix points
- * at, with every started subject's fix list as extra context (a section per step, then per PR). It opens
+ * at, with every started subject's fix list as extra context (a section per step, then per PR). A phone
+ * shows the same state in `FixRerunSheet`. It opens
  * from a step's review as from a PR's. Reforge and Patch are an equal choice; nothing
  * previews or launches until one is picked. A fix list with a pipeline change is Reforge only, with the
  * suggested pipeline: its diff is shown, and an error building it blocks launch.

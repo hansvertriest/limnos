@@ -497,7 +497,8 @@ export interface ResolvedReviewBase {
 
 /**
  * The paths (on this server, outside `/api`) of dyffle's pages for one PR: `diff` the GitHub-style
- * "Files changed" view with line comments (the default), `classic` the folder map. They hold a
+ * "Files changed" view (the default; the installed dyffle has no line comments in it), `classic` the
+ * folder map, where a line takes comments. They hold a
  * secret token, so only the UI knows them. Frame one in an `<iframe sandbox="allow-scripts
  * allow-forms">`: the page sends a sandbox CSP itself and talks only to its own folder. The pages
  * link to each other, so the user can switch inside the frame.

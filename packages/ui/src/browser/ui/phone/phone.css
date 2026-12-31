@@ -263,6 +263,85 @@
 #lm.phone .fld>.l{padding-top:0}
 #lm.phone .pv,#lm.phone .modes{grid-template-columns:1fr}
 
+/* The review: the overview's rows, and the slim bars around dyffle's page. */
+#lm.phone .p-prn{font-size:15px;font-weight:600}
+#lm.phone .p-tag{flex:none;font-size:11.5px;line-height:18px;color:var(--dm);border:1px solid var(--ln2);border-radius:5px;padding:0 6px}
+#lm.phone .p-tag.ready{color:var(--ok);border-color:color-mix(in srgb,var(--ok) 50%,transparent)}
+#lm.phone .p-tag.look{color:var(--em);border-color:color-mix(in srgb,var(--em) 50%,transparent)}
+#lm.phone .p-vw{flex:none;width:12px;color:var(--ok)}
+#lm.phone .p-n{min-width:20px;padding:0 6px;border-radius:10px;background:var(--em);color:var(--ink-on-em);font-size:12px;line-height:20px;text-align:center}
+#lm.phone .p-strip.e{background:color-mix(in srgb,var(--fl) 14%,var(--bg))}
+#lm.phone .p-strip:first-child{margin-top:12px}
+#lm.phone p.p-pad{margin:0}
+#lm.phone .p-top.slim{min-height:calc(44px + env(safe-area-inset-top,0px))}
+#lm.phone .p-top.slim h1{font-size:14px}
+#lm.phone .p-bar.slim{padding-top:4px;padding-bottom:max(6px,calc(var(--gut-b) - 12px))}
+#lm.phone .p-pm{flex:none;display:grid;padding:0 8px;font-size:12px;line-height:1.3;text-align:right;font-variant-numeric:tabular-nums}
+#lm.phone .p-fill>.rvf{display:block;width:100%}
+#lm.phone .p-scroll{overflow-y:auto}
+#lm.phone .p-b.p-ok{color:var(--ok);opacity:1}
+/* Pulling down at the top of dyffle's page must not reload the app. */
+html:has(#lm.phone){overscroll-behavior:none}
+
+/* A PR's ⋯. */
+#lm.phone .p-facts section{margin-bottom:18px}
+#lm.phone .p-facts h3{margin:0 0 6px;font-size:14px;font-weight:600}
+#lm.phone .p-facts p{margin:6px 0 0;font-size:13px;overflow-wrap:anywhere}
+#lm.phone .p-facts>.p-em{margin:-10px 0 18px}
+#lm.phone :is(.p-facts,.p-chat,.p-rr) .p-strip{margin:0 0 12px}
+#lm.phone .p-two{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+#lm.phone .p-prog{width:100%;height:5px;margin-top:8px;accent-color:var(--em)}
+
+/* A step output: the desktop's rendering, its lines as tall as a finger needs them. */
+#lm.phone .p-out{padding:12px 16px;overflow-wrap:anywhere}
+#lm.phone .p-out .empty{padding:28px 12px}
+#lm.phone .p-out .ban{margin:0;flex-wrap:wrap}
+#lm.phone .p-out .ban>*{min-width:0}
+#lm.phone .p-out :is(.sec,.pri){min-height:44px;padding:0 14px;border-radius:10px;font-size:14px}
+#lm.phone .p-out .ovl{grid-template-columns:36px minmax(0,1fr);max-width:none;margin:0 -8px;font-size:15px}
+#lm.phone .p-out .ovno{display:flex;align-items:flex-start;justify-content:flex-end;min-height:28px;padding:5px 8px 0 0;font-size:11px;scroll-margin-top:110px}
+#lm.phone .p-out .ovc{min-height:28px;padding-top:2px;padding-bottom:2px}
+#lm.phone .p-out .ovl .ovc{padding-left:8px}
+#lm.phone .p-out .ovl .ovc.k-tr{padding:0}
+#lm.phone .p-out .ovc code{font-size:13px}
+#lm.phone .p-out .ovc .li{margin:0}
+#lm.phone .p-out .ovpre .ovc{font-size:12.5px}
+#lm.phone .p-out .p-table{grid-column:1/-1;margin:0;grid-template-columns:36px minmax(calc(var(--columns)*120px),1fr);overflow-x:auto;overscroll-behavior-x:contain}
+#lm.phone .p-out .ovcm{padding-left:8px}
+#lm.phone .p-cmt{width:100%;min-height:44px;padding:8px 12px;border:1px solid var(--ln2);border-left:3px solid var(--em);border-radius:10px;background:var(--pn);font-size:14px;text-align:left;white-space:pre-wrap;overflow-wrap:anywhere}
+#lm.phone .p-out .ovtoc{flex-wrap:nowrap;margin:0 -16px 6px;padding:0 16px 6px;overflow-x:auto;overscroll-behavior-x:contain;scrollbar-width:none}
+#lm.phone .p-out .ovtoc.st{top:45px}
+#lm.phone .p-out .ovtoc button{flex:none;min-height:44px;padding:0 14px;border-radius:22px;font-size:13px}
+#lm.phone .p-out .segb{display:flex;border-radius:10px}
+#lm.phone .p-out .segb button{flex:1;min-height:44px;font-size:14px;text-align:center}
+#lm.phone .p-out .ovs{padding:12px 14px;border-radius:12px;background:var(--pn)}
+#lm.phone .p-out .ovs h4{font-size:15px}
+#lm.phone .p-out :is(.ovs p,.ovs ul,.ovsf){font-size:13px;overflow-wrap:anywhere}
+#lm.phone .p-out .ovj{font-size:12.5px}
+#lm.phone .p-out .ovj summary{min-height:28px;line-height:28px}
+#lm.phone .p-out .ovj details details,#lm.phone .p-out .ovj details .lf{margin-left:12px}
+#lm.phone .p-out .ovov h3{font-size:14px;font-weight:600;letter-spacing:0;text-transform:none;color:var(--tx)}
+#lm.phone .p-out .ovov h3 .nt{display:block;margin:2px 0 0}
+#lm.phone :is(.p-out textarea,.p-text){display:block;width:100%;border-radius:10px;padding:10px 12px}
+#lm.phone .p-out .tlg{padding:14px;border-radius:12px;font-size:13px}
+#lm.phone .p-out .tlgr{display:inline-flex;align-items:center;min-height:44px}
+#lm.phone .p-out .ovm h3{font-size:13px;letter-spacing:0;text-transform:none;color:var(--tx);font-weight:600}
+#lm.phone .p-out .ovm h3 .nt{display:block;margin:0}
+#lm.phone .p-out .ovm pre{max-height:none;font-size:12px;overflow-wrap:anywhere}
+#lm.phone .p-out .ovm summary{min-height:44px;padding:10px 0}
+#lm.phone .p-out .ovm summary::marker{color:var(--ft)}
+#lm.phone .p-out .ovm .kv{grid-template-columns:minmax(0,1fr);gap:0;font-size:13px}
+#lm.phone .p-out .ovm .kv>:nth-child(odd){color:var(--dm);padding-top:8px}
+#lm.phone .p-out .ovctx{font-size:13px}
+#lm.phone .p-out .ovctx :is(.lb,.pth){min-width:0;font-size:12.5px}
+#lm.phone .p-out .ovctx li{padding:8px 0}
+#lm.phone .p-out .ovctx details{margin:-8px 0}
+#lm.phone .p-out .ovctx summary{display:flex;flex-wrap:wrap;gap:2px 8px}
+#lm.phone .p-out .ovctx li>span{display:block}
+#lm.phone .p-out .ovrd ul{list-style:none;padding:0;font-size:13px}
+#lm.phone .p-out .ovm a{display:inline-flex;align-items:center;min-height:44px;min-width:44px}
+#lm.phone .p-quote{margin-bottom:10px;padding:8px 12px;border-radius:10px;background:var(--rs);max-height:7.2em;overflow-y:auto}
+
 /* The Buddy: its tabs stay on top of the scroll, the composer in the sheet's bar. */
 #lm.phone .p-is{font-weight:400;font-size:13px;color:var(--dm)}
 #lm.phone .p-bdt{position:sticky;top:0;z-index:4;background:var(--bg)}
@@ -311,32 +390,3 @@
 #lm.phone .p-rr .p-fold+.p-fold{margin-top:0;border-top:0}
 #lm.phone .p-rr .p-fold>.p-row{padding-left:0;padding-right:0}
 #lm.phone .p-rr>.p-lnk{padding:0;margin-top:14px}
-
-/* The review inside this shell, until it has phone screens of its own. */
-#lm.phone .rh{padding:12px 14px 10px}
-#lm.phone .rt{flex-wrap:wrap;gap:8px 10px}
-#lm.phone .rt>span:last-child{flex:1 1 100%;flex-wrap:wrap}
-#lm.phone .ban{margin:12px 14px 0}
-#lm.phone .rvx{display:block}
-#lm.phone .rvk{width:auto;border-right:0;border-bottom:1px solid var(--ln);padding:8px 0}
-#lm.phone .rvk .rvkl{display:none}
-#lm.phone .rvk select{display:block}
-#lm.phone .rvm{display:flex}
-#lm.phone .rvf{height:calc(100dvh - 150px);flex:none}
-#lm.phone .rvsum{flex-wrap:wrap}
-
-#lm.phone .bdo{left:0;right:0;bottom:0;width:auto;height:75vh;border-radius:14px 14px 0 0;border-bottom:0}
-#lm.phone .bdp{right:12px;bottom:12px}
-#lm.phone .bdm{max-width:100%}
-#lm.phone .bdmic{padding:11px 18px;font-size:12.5px}
-#lm.phone .bdvc .bdrow{flex-wrap:wrap}
-#lm.phone .ovw{overflow:visible}
-#lm.phone .ovh{padding:10px 14px 0}
-#lm.phone .ovtb{padding:0 14px}
-#lm.phone .ovb{overflow:visible;padding:10px 14px 24px}
-#lm.phone .ovtoc.st{top:0}
-#lm.phone .ovl{grid-template-columns:32px minmax(0,1fr)}
-#lm.phone .ovcm{padding-left:6px}
-#lm.phone .ovov h3 .nt{display:block;margin:2px 0 0}
-#lm.phone .ovctx .lb{min-width:0}
-#lm.phone .ovctx summary,#lm.phone .ovctx li>span{flex-wrap:wrap}

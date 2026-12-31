@@ -352,7 +352,7 @@ function StepsGroup({ state, view }: { readonly state: ReviewState; readonly vie
 }
 
 /** dyffle's page in its sandbox, fed its PR's live events over the tab's one stream, on the topic of the base its path was made for. */
-function ViewerFrame({ runId, pr, base, title, src }: { readonly runId: string; readonly pr: string; readonly base: ReviewBase; readonly title: string; readonly src: string }) {
+export function ViewerFrame({ runId, pr, base, title, src }: { readonly runId: string; readonly pr: string; readonly base: ReviewBase; readonly title: string; readonly src: string }) {
   const frame = useRef<HTMLIFrameElement>(null);
   useEffect(() => viewerBridge.attach(runId, pr, base, () => frame.current?.contentWindow ?? null), [runId, pr, base]);
   return <iframe ref={frame} class="rvf" title={title} sandbox="allow-scripts allow-forms" src={src} />;

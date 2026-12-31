@@ -13,8 +13,8 @@ import { Markdown } from './markdown';
 export const PHASE_LABEL = { idle: 'ready', thinking: 'thinking…', streaming: 'answering…', error: 'error', offline: 'offline' } as const;
 
 /**
- * The Review Buddy over the review: a floating panel on desktop, a bottom sheet on a phone, a pill
- * when collapsed. Chat (replies stream in, fix cards with Log fix / No change) and Fixes (edit,
+ * The Review Buddy over the desktop's review: a floating panel, a pill when collapsed (a phone has
+ * `BuddySheet`). Chat (replies stream in, fix cards with Log fix / No change) and Fixes (edit,
  * remove, decided-no-change).
  */
 export function BuddyOverlay() {
