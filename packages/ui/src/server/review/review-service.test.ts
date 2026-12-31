@@ -366,3 +366,57 @@ describe('a repo dyffle does not support', () => {
     expect(list?.prs[0]).toMatchObject({ commits: 0, files: 0, steps: [] });
   });
 });
+
+describe('a patch rerun under the parent base', () => {
+  it('shows only the patch\'s change against the parent\'s branch, and everything against the run base', async () => {
+    await seedRepo(project, { 'app.py': 'print("a")\nprint("b")\n' });
+    await setUp(new ScriptedExecutor({
+      build: { a: { 'app.py': 'print("a")\nprint("c")\n', 'lib.py': 'x = 1\n' } },
+      polish: { a: { 'notes.txt': 'done\n' } },
+    }));
+    const parentId = await runDemo();
+    // The rerun's build writes lib.py differently; its polish is replayed with a new SHA.
+    await setUp(new ScriptedExecutor({
+      build: { a: { 'app.py': 'print("a")\nprint("c")\n', 'lib.py': 'x = 2\n' } },
+      polish: { a: { 'notes.txt': 'done\n' } },
+    }));
+    const started = await engine.rerun({ parent: parentId, from: { step: 'build' }, mode: 'patch', extraContext: { texts: ['Make x 2.'] } });
+    if (!started.ok) {
+      throw new Error(JSON.stringify(started.errors));
+    }
+    const run = await started.handle.done;
+    expect(run.status, run.error).toBe('succeeded');
+    const parentSha = (await engine.getRefs(parentId, 'a'))?.sha;
+
+    // A patch rerun defaults to its parent.
+    const list = await reviews.list(run.id);
+    expect(list?.base).toEqual({ offered: true, default: 'parent', shown: 'parent', parent: { id: parentId, mode: 'patch' } });
+    expect(list?.prs[0]?.resolvedBase).toEqual({ asked: 'parent', used: 'parent', sha: parentSha, label: 'vs patch branch' });
+    expect(list?.prs[0]).toMatchObject({ id: 'a', base: `limnos/${parentId}/run`, baseSha: parentSha, files: 1 });
+
+    const patched = await reviews.review(run.id, 'a', 'parent');
+    expect(patched?.files.map(file => [file.path, file.steps])).toEqual([['lib.py', ['build']]]);
+    expect(patched?.files[0]?.hunks[0]?.lines.filter(line => line.t !== ' ')).toEqual([{ t: '-', text: 'x = 1', o: 1 }, { t: '+', text: 'x = 2', n: 1 }]);
+    // Only the commit the parent doesn't hold: the patched build; the replayed polish is held.
+    expect(patched?.commits.map(commit => commit.step)).toEqual(['build']);
+
+    // Kept by the base and head SHAs: asking again builds nothing.
+    expect(await reviews.review(run.id, 'a', 'parent')).toBe(patched);
+
+    const whole = await reviews.review(run.id, 'a', 'run');
+    expect(whole).not.toBe(patched);
+    expect(whole?.summary.resolvedBase).toEqual({ asked: 'run', used: 'run', sha: whole?.summary.baseSha, label: 'vs main' });
+    expect(whole?.files.map(file => file.path)).toEqual(['app.py', 'lib.py', 'notes.txt']);
+    // The same PR under both bases: its id and key don't change.
+    expect((await reviews.pr(run.id, 'a', 'parent'))?.key).toBe((await reviews.pr(run.id, 'a', 'run'))?.key);
+    expect((await reviews.list(run.id, 'run'))?.base.shown).toBe('run');
+  });
+
+  it('refuses the parent base for a run without a parent', async () => {
+    await seedRepo(project, { 'app.py': 'print("a")\n' });
+    await setUp(new ScriptedExecutor({}));
+    const runId = await runDemo();
+    expect((await reviews.list(runId))?.base).toEqual({ offered: false, default: 'run', shown: 'run' });
+    await expect(reviews.list(runId, 'parent')).rejects.toThrow(/no parent/);
+  });
+});

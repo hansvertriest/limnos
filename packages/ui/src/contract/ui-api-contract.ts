@@ -1,9 +1,9 @@
 /**
  * @entity ui-api-contract
- * @holds The wire contract shared by server and browser: the routes, and only the shapes that differ from engine types: run view (run + nodes in run order, each with its user-form label + refs + `owned`, and the pending pause request), pipeline entry (path, name, inputs, valid, validation errors), api error, node log, node output (its text, type and hash), node context entry, the extra context entry as shown (its text or too large), the shown-file limit and the too-large state a file over it is answered with (instead of its text), the raw file route, the start-run body (with `pauseAfter` and `bases`: the base override per git input, by repo name), the branch-list route (`GET /api/repos/branches?path=`) answered with the engine's repo-branches type re-exported, the rerun body (with `pauseAfter`), stream frames (snapshot, event with its sequence number, run-list change, end), the one multiplexed stream (its topics, their key and its frames; the buddy topic keyed by subject key), the review subject, the step review list, step provenance, the output review and its bodies, and the Review Buddy's shapes (fix with the steps it concerns, fix draft (code, output or pipeline location) and patch, the fix list as markdown, buddy context (finding, file, symbol, comment, or output and line), conversation entry, buddy view, its bodies and its stream frames, run fixes with a section per PR and per step), and speech (its status, a transcription, the speak body, the rundown body and their limits). Every other shape is the engine's exported type, imported with `import type` and re-exported.
+ * @holds The wire contract shared by server and browser: the routes, and only the shapes that differ from engine types: run view (run + nodes in run order, each with its user-form label + refs + `owned`, and the pending pause request), pipeline entry (path, name, inputs, valid, validation errors), api error, node log, node output (its text, type and hash), node context entry, the extra context entry as shown (its text or too large), the shown-file limit and the too-large state a file over it is answered with (instead of its text), the raw file route, the start-run body (with `pauseAfter` and `bases`: the base override per git input, by repo name), the branch-list route (`GET /api/repos/branches?path=`) answered with the engine's repo-branches type re-exported, the rerun body (with `pauseAfter`), stream frames (snapshot, event with its sequence number, run-list change, end), the one multiplexed stream (its topics, their key and its frames; the buddy topic keyed by subject key), the review subject, the review base (`?base=` on the two PR review routes, the run review's base offer, each PR summary's resolved base, `base` on a viewer topic and on the buddy's start and messages bodies), the step review list, step provenance, the output review and its bodies, and the Review Buddy's shapes (fix with the steps it concerns, fix draft (code, output or pipeline location) and patch, the fix list as markdown, buddy context (finding, file, symbol, comment, or output and line), conversation entry, buddy view, its bodies and its stream frames, run fixes with a section per PR and per step), and speech (its status, a transcription, the speak body, the rundown body and their limits). Every other shape is the engine's exported type, imported with `import type` and re-exported.
  * @invariant The only module browser code imports for types; it holds type-only imports from the engine and no runtime code from it.
  * @invariant A shape is added here only when the wire differs from the engine type.
- * @dependsOn run, step-run, refs, engine-event, validation-error, rerun-preview-result, run-request, extra-context, pipeline, review-subject, repo-branches
+ * @dependsOn run, step-run, refs, engine-event, validation-error, rerun-preview-result, run-request, extra-context, pipeline, review-subject, repo-branches, review-base
  */
 import type {
   EngineEvent,
@@ -72,8 +72,9 @@ export const routes = {
   context: (runId: string, path: string) => `${routes.node(runId, path)}/context`,
   /** A file a view shows, streamed raw as `text/plain` (for a file too large to show): open it in a new tab. */
   raw: (runId: string, path: string, file: RawFile) => `${routes.node(runId, path)}/raw/${rawSegment(file)}`,
-  review: (runId: string) => `${routes.run(runId)}/review`,
-  prReview: (runId: string, pr: string) => `${routes.review(runId)}/${encodeURIComponent(pr)}`,
+  /** The run's PRs; `base` asks for a review base, without it the server's default applies. */
+  review: (runId: string, base?: ReviewBase) => `${routes.run(runId)}/review${baseQuery(base)}`,
+  prReview: (runId: string, pr: string, base?: ReviewBase) => `${routes.run(runId)}/review/${encodeURIComponent(pr)}${baseQuery(base)}`,
   steps: (runId: string) => `${routes.run(runId)}/steps`,
   step: (runId: string, path: string) => `${routes.steps(runId)}/${encodeURIComponent(path)}`,
   stepReview: (runId: string, path: string) => `${routes.step(runId, path)}/review`,
@@ -238,6 +239,11 @@ export type RawFile =
   /** The node's instructions file, as the run's snapshot holds it. */
   | { readonly kind: 'instructions' };
 
+/** `?base=<base>` for a review route, or nothing. */
+function baseQuery(base: ReviewBase | undefined): string {
+  return base === undefined ? '' : `?base=${base}`;
+}
+
 function rawSegment(file: RawFile): string {
   switch (file.kind) {
     case 'output':
@@ -320,7 +326,7 @@ export type StreamTopic =
   | { readonly kind: 'runs' }
   | { readonly kind: 'run'; readonly runId: string; readonly after?: number }
   | { readonly kind: 'buddy'; readonly runId: string; /** The subject key. */ readonly pr: string }
-  | { readonly kind: 'viewer'; readonly runId: string; readonly pr: string };
+  | { readonly kind: 'viewer'; readonly runId: string; readonly pr: string; /** The review base the page shows; the run's default when absent. */ readonly base?: ReviewBase };
 
 /** The query parameter of `GET stream`, once per topic, each a JSON {@link StreamTopic}. */
 export const STREAM_TOPIC_PARAM = 't';
@@ -335,8 +341,10 @@ export function streamTopicKey(topic: StreamTopic): string {
     case 'run':
       return `run:${topic.runId}`;
     case 'buddy':
-    case 'viewer':
       return `${topic.kind}:${topic.runId}:${topic.pr}`;
+    case 'viewer':
+      // The base is part of a viewer topic: "checks ready" under one base reaches only the page showing it.
+      return `${topic.kind}:${topic.runId}:${topic.pr}${topic.base !== undefined ? `:${topic.base}` : ''}`;
   }
 }
 
@@ -427,6 +435,61 @@ export interface PrSummary {
   readonly counts?: ReviewCheckCounts;
   /** Where dyffle's own pages for this PR are: frame one of them (see {@link PrViewerPaths}). */
   readonly viewer?: PrViewerPaths;
+  /** The base this summary was made against: `base` and `baseSha` above are its branch and commit. */
+  readonly resolvedBase: ResolvedReviewBase;
+}
+
+/**
+ * @entity review-base
+ * @holds Which base a run's PRs are compared against in the review, as a view parameter: `run` (the run's own base: a PR against the run's base commit, slice n against slice n−1's head; today's diff, shown as "vs main" with the run's base ref) or `parent` (the parent run's result: each PR against the parent's tip for the same repo, or for a slice PR the parent's slice with the same slice id; shown as "vs patch branch"). Per run it has an offer: whether `parent` is offered (only for a rerun whose parent's refs can be read), the default (`parent` for a patch rerun, `run` otherwise), and the parent's id and mode. Per PR it has a resolved base: the base asked for, the base used, its commit SHA and short label, and a fallback reason when `parent` fell back to the run base (`new-slice`: the parent has no slice with this id; `new-repo`: the parent has no such repo; `parent-gone`: the parent's commit is no longer in the repository).
+ * @invariant Never part of a PR's id, its stable key, a subject key or a review folder: comments, viewed marks, the buddy's conversation and the fix list are one set per PR whichever base is shown.
+ * @invariant The parent base is always the direct parent run, never an ancestor further up the chain.
+ * @invariant A parent base is taken from the SHA the parent's refs recorded, never from its branch name, so a deleted branch doesn't matter while the commit exists.
+ * @invariant A run without a parent offers only `run`, and the review shows no toggle.
+ * @invariant A step subject has no base: the toggle and the base apply only to PRs.
+ * @dependsOn refs, run
+ */
+export type ReviewBase = 'run' | 'parent';
+
+/** @entity review-base */
+export const REVIEW_BASES: readonly ReviewBase[] = ['run', 'parent'];
+
+/** @entity review-base */
+export function isReviewBase(value: unknown): value is ReviewBase {
+  return value === 'run' || value === 'parent';
+}
+
+/**
+ * Why a PR asked for `parent` shows the run base: the slice or the repo is new in this run, or the
+ * parent's commit is no longer in the repository.
+ * @entity review-base
+ */
+export type ReviewBaseFallback = 'new-slice' | 'new-repo' | 'parent-gone';
+
+/**
+ * The bases a run's review offers. `offered` is whether `parent` is (a rerun whose parent's record
+ * and refs can be read); `default` is what a request without a base gets; `parent` is present for a
+ * rerun, with its mode (`reforge` when the run record has none).
+ * @entity review-base
+ */
+export interface ReviewBaseOffer {
+  readonly offered: boolean;
+  readonly default: ReviewBase;
+  readonly parent?: { readonly id: string; readonly mode: RerunMode };
+}
+
+/**
+ * One PR's base under a review base: `asked` the base asked for (the default applied), `used` the
+ * one it got (`run` when `parent` fell back, with the reason in `fallback`), its commit and label
+ * ("vs patch branch", "vs parent run", "vs main").
+ * @entity review-base
+ */
+export interface ResolvedReviewBase {
+  readonly asked: ReviewBase;
+  readonly used: ReviewBase;
+  readonly sha: string;
+  readonly label: string;
+  readonly fallback?: ReviewBaseFallback;
 }
 
 /**
@@ -444,6 +507,8 @@ export interface PrViewerPaths {
 /** `GET runs/:id/review`: the PRs of a run, repo by repo in the run's repo order, slices in stack order. */
 export interface RunReview {
   readonly runId: string;
+  /** The run's base offer and the base these PRs are shown against. */
+  readonly base: ReviewBaseOffer & { readonly shown: ReviewBase };
   readonly runStatus: RunStatus;
   readonly partial: boolean;
   readonly prs: readonly PrSummary[];
@@ -1076,11 +1141,15 @@ export interface BuddyMessageBody {
   readonly context?: BuddyContext;
   /** The user said it: the entry is marked as spoken. */
   readonly voice?: boolean;
+  /** The review base the PR is shown against; ignored for a step subject. */
+  readonly base?: ReviewBase;
 }
 
 /** `POST …/buddy/start`: greets with a summary of the PR, once. */
 export interface BuddyStartBody {
   readonly context?: BuddyContext;
+  /** The review base the PR is shown against; ignored for a step subject. */
+  readonly base?: ReviewBase;
 }
 
 /** `POST …/buddy/proposals/:id`: the user's answer to a fix card. */

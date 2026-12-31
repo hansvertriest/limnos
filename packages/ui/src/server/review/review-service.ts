@@ -1,22 +1,24 @@
 /**
  * @mechanic pr-review
  * @responsibility Turn a run's repos into reviewable PRs, one per slice of a stack (slice n's branch against slice n−1's head, the first against the run's base) or one per repo without slices, each change tied to the node that made it, with dyffle's symbols and checks when the project supports them.
- * @hides Choosing each PR's base and head from the run's refs (slice branches in key order, else the run branch), the PR ids (`<repo>`, `<repo>:<slice index>`) and the stable key each PR's review is stored under (a repo's first PR is `<repo>` before and after its first slice branch exists, and that id keeps finding it), reading git (log, diff, blame), attributing commits and lines to nodes, the background dyffle analysis and its on-disk cache, keeping built reviews in memory by run, repo, head, run and node state and checks status, and the plain-diff fallback for unsupported projects or a failed analysis.
- * @interface list(run id) → run review (a summary per PR) | undefined; prs(run id) / pr(run id, PR id) → the resolved PRs; review(run id, PR id) → PR review | undefined. Both answer at once: checks still indexing are reported as such, with the plain diff.
- * @dependsOn engine-api, ui-api-contract
+ * @hides Choosing each PR's head from the run's refs (slice branches in key order, else the run branch) and asking pr-base-selector for its base under the review base asked (the run's default when none is), the PR ids (`<repo>`, `<repo>:<slice index>`) and the stable key each PR's review is stored under (a repo's first PR is `<repo>` before and after its first slice branch exists, and that id keeps finding it), reading git (log, diff, blame), attributing commits and lines to nodes (against a base outside the head's history, a parent run's tip: the diff of the two trees, the head's commits the base doesn't hold, by change, not SHA, and no reverse blame), the background dyffle analysis and its on-disk cache, keeping built reviews in memory by run, repo, base and head SHA (never the base kind), run and node state and checks status, and the plain-diff fallback for unsupported projects or a failed analysis.
+ * @interface list(run id, base?) → run review (the base offer and the base shown, a summary per PR with its resolved base) | undefined; prs(run id, base?) / pr(run id, PR id, base?) → the resolved PRs; review(run id, PR id, base?) → PR review | undefined; viewerIndex / source / settled (…, base?). A missing base is the run's default; a base the run doesn't offer throws ReviewBaseUnavailable. The PR ids and stable keys are the same under every base. Both answer at once: checks still indexing are reported as such, with the plain diff.
+ * @dependsOn engine-api, ui-api-contract, pr-base-selector, review-base
  * @rejected Reading `runs/` for the branch state: the engine's getRun and getRefs give it (r20). Running dyffle on the run's worktree: a running step changes it; temp worktrees at the commits are stable.
  */
 import { parseUnifiedDiff } from 'dyffle';
 import type { DiffFile } from 'dyffle';
 import { stepPathCodec } from '@limnos/engine';
 import type { Engine, RepoBinding, RepoRefs, Run, StepRun } from '@limnos/engine';
-import type { PrReview, PrSummary, ReviewChecks, ReviewCommit, ReviewStep, RunReview } from '../../contract/ui-api-contract.js';
+import type { PrReview, PrSummary, ResolvedReviewBase, ReviewBase, ReviewChecks, ReviewCommit, ReviewStep, RunReview } from '../../contract/ui-api-contract.js';
 import type { AnalysisJobs } from './analysis-jobs.js';
 import { diffOnlyIndex } from './diff-only-index.js';
 import { GitRepo } from './git-repo.js';
 import type { GitCommit, GitReader } from './git-repo.js';
 import { LineAttribution } from './line-attribution.js';
 import type { FileLines } from './line-attribution.js';
+import { PrBaseSelector } from './pr-base-selector.js';
+import type { RunBases } from './pr-base-selector.js';
 import { PrReviewBuilder } from './pr-review-builder.js';
 import type { StepOrder } from './pr-review-builder.js';
 import { ProjectSupport } from './project-support.js';
@@ -41,9 +43,13 @@ export interface Pr {
   readonly run: Run;
   readonly nodes: readonly StepRun[];
   readonly binding: RepoBinding;
-  /** What the PR is compared with: the previous slice's branch, else the run's base. */
+  /** What the PR is compared with under the review base asked: see {@link resolvedBase}. */
   readonly baseBranch: string;
   readonly baseSha: string;
+  /** The review base asked, the one used and why they differ (pr-base-selector decides). */
+  readonly resolvedBase: ResolvedReviewBase;
+  /** The run base (the previous slice's branch, else the run's base), which the PR's commits are owned from. */
+  readonly runBase: { readonly branch: string; readonly sha: string };
   readonly headBranch: string;
   readonly headSha: string;
   /** The slice whose branch is the head (`02-auth-api` → index 2, id `auth-api`). */
@@ -53,9 +59,18 @@ export interface Pr {
 
 /** What git says about a PR; keyed by commits, so it never goes stale. */
 interface GitData {
+  /** The head's commits the base doesn't hold, oldest first. */
   readonly commits: readonly GitCommit[];
+  /** The diff of the base's tree and the head's (never from their merge-base). */
   readonly diff: readonly DiffFile[];
+  /** The PR's commits from the run base, oldest first: what tells which node made a commit. */
+  readonly history: readonly GitCommit[];
+  /** Whether the base is in the head's history (a parent's tip often isn't, after a patch). */
+  readonly baseIsAncestor: boolean;
 }
+
+/** A review base the run doesn't offer: `parent` for a run without a (readable) parent. */
+export class ReviewBaseUnavailable extends Error {}
 
 /** What dyffle's pages show for one PR (see {@link ReviewService.viewerIndex}). */
 export interface ViewerIndex {
@@ -86,56 +101,72 @@ export class ReviewService {
     private readonly engine: Engine,
     private readonly jobs: AnalysisJobs,
     private readonly gitFor: (dir: string) => GitReader = dir => new GitRepo(dir),
+    private readonly selector: PrBaseSelector = new PrBaseSelector(engine),
   ) {}
 
-  public async list(runId: string): Promise<RunReview | undefined> {
-    const details = await this.engine.getRun(runId);
-    if (details === undefined) {
+  public async list(runId: string, base?: ReviewBase): Promise<RunReview | undefined> {
+    const resolved = await this.resolveRun(runId, base);
+    if (resolved === undefined) {
       return undefined;
     }
-    const refs = await this.engine.getRefs(runId);
+    const { run, bases, shown, prs: all } = resolved;
     const prs: PrSummary[] = [];
-    for (const binding of Object.values(details.run.repos)) {
-      for (const pr of this.prsOf(details.run, details.steps, binding, refs?.[binding.name])) {
-        const data = await this.data(pr);
-        const attribution = new StepAttribution(binding.name, pr.nodes, data.commits);
-        const checks = await this.checks(pr, data);
-        const counts = checks.status === 'ready' ? await this.counts(pr) : undefined;
-        prs.push(await this.summary(pr, data, attribution, checks, counts));
-      }
+    for (const pr of all) {
+      const data = await this.data(pr);
+      const attribution = new StepAttribution(pr.binding.name, pr.nodes, data.history);
+      const checks = await this.checks(pr, data);
+      const counts = checks.status === 'ready' ? await this.counts(pr) : undefined;
+      prs.push(await this.summary(pr, data, attribution, checks, counts));
     }
-    return { runId, runStatus: details.run.status, partial: details.run.status === 'running' || details.run.status === 'paused', prs };
+    return { runId, base: { ...bases.offer, shown }, runStatus: run.status, partial: run.status === 'running' || run.status === 'paused', prs };
   }
 
-  /** The PRs of a run in order (repo by repo, slices in stack order); undefined for an unknown run. */
-  public async prs(runId: string): Promise<readonly Pr[] | undefined> {
+  /**
+   * The PRs of a run in order (repo by repo, slices in stack order), each with its base under
+   * `base` (the run's default when absent); undefined for an unknown run.
+   */
+  public async prs(runId: string, base?: ReviewBase): Promise<readonly Pr[] | undefined> {
+    return (await this.resolveRun(runId, base))?.prs;
+  }
+
+  /** A run's PRs under a review base, with its offer; throws ReviewBaseUnavailable for a base it doesn't offer. */
+  private async resolveRun(runId: string, asked: ReviewBase | undefined): Promise<{ run: Run; bases: RunBases; shown: ReviewBase; prs: Pr[] } | undefined> {
     const details = await this.engine.getRun(runId);
     if (details === undefined) {
       return undefined;
     }
+    const bases = await this.selector.forRun(details.run);
+    const choice = bases.choose(asked);
+    if (!choice.ok) {
+      throw new ReviewBaseUnavailable(choice.message);
+    }
     const refs = await this.engine.getRefs(runId);
-    return Object.values(details.run.repos).flatMap(binding => this.prsOf(details.run, details.steps, binding, refs?.[binding.name]));
+    const prs: Pr[] = [];
+    for (const binding of Object.values(details.run.repos)) {
+      prs.push(...await this.prsOf(details.run, details.steps, binding, refs?.[binding.name], bases, choice.base));
+    }
+    return { run: details.run, bases, shown: choice.base, prs };
   }
 
   /**
    * One PR of a run by its id, or by its key: `<repo>` stays the repo's first PR once its slice
    * branches exist, so a page or buddy opened before then follows it. Undefined for an unknown run or PR.
    */
-  public async pr(runId: string, prId: string): Promise<Pr | undefined> {
-    const prs = await this.prs(runId);
+  public async pr(runId: string, prId: string, base?: ReviewBase): Promise<Pr | undefined> {
+    const prs = await this.prs(runId, base);
     return prs?.find(pr => pr.id === prId) ?? prs?.find(pr => pr.key === prId);
   }
 
-  public async review(runId: string, prId: string): Promise<PrReview | undefined> {
-    const pr = await this.pr(runId, prId);
+  public async review(runId: string, prId: string, base?: ReviewBase): Promise<PrReview | undefined> {
+    const pr = await this.pr(runId, prId, base);
     if (pr === undefined) {
       return undefined;
     }
     const repo = pr.binding.name;
     const data = await this.data(pr);
     const checks = await this.checks(pr, data);
-    // Everything a built review depends on: the run's state, the commits, the checks and the nodes that own commits.
-    const key = [runId, prId, pr.baseSha, pr.headSha, pr.run.status, checks.status, ...pr.nodes.map(n => `${n.path}:${n.status}:${n.commits[repo] ?? ''}`)].join('\0');
+    // Everything a built review depends on: the run's state, the commits (by SHA, never the base kind), the checks and the nodes that own commits.
+    const key = [runId, prId, pr.baseSha, pr.runBase.sha, pr.headSha, pr.run.status, checks.status, ...pr.nodes.map(n => `${n.path}:${n.status}:${n.commits[repo] ?? ''}`)].join('\0');
     let built = this.built.get(key);
     if (built === undefined) {
       built = this.build(pr, data, checks);
@@ -144,8 +175,14 @@ export class ReviewService {
       remember(this.built, key, built, KEEP_REVIEWS);
     }
     const review = await built;
+    // The same commits can be asked as another base (`parent` falling back to `run`): the summary says which.
+    const sameBase = review.summary.base === pr.baseBranch && JSON.stringify(review.summary.resolvedBase) === JSON.stringify(pr.resolvedBase);
     // While indexing, the progress moves on without a rebuild.
-    return checks.status === 'indexing' ? { ...review, summary: { ...review.summary, checks } } : review;
+    if (sameBase && checks.status !== 'indexing') {
+      return review;
+    }
+    const summary = { ...review.summary, base: pr.baseBranch, resolvedBase: pr.resolvedBase };
+    return { ...review, summary: checks.status === 'indexing' ? { ...summary, checks } : summary };
   }
 
   /**
@@ -153,8 +190,8 @@ export class ReviewService {
    * indexing, after a failure, or in a project dyffle doesn't support) a diff-only index, so the
    * diff view opens at once. Undefined for an unknown run or PR.
    */
-  public async viewerIndex(runId: string, prId: string): Promise<ViewerIndex | undefined> {
-    const pr = await this.pr(runId, prId);
+  public async viewerIndex(runId: string, prId: string, base?: ReviewBase): Promise<ViewerIndex | undefined> {
+    const pr = await this.pr(runId, prId, base);
     if (pr === undefined) {
       return undefined;
     }
@@ -181,8 +218,8 @@ export class ReviewService {
    * A file's text at the PR's head, for dyffle's `source.json`: only files of the PR's index (the
    * changed files, and with the checks ready every indexed file), never a removed one.
    */
-  public async source(runId: string, prId: string, path: string): Promise<string | undefined> {
-    const pr = await this.pr(runId, prId);
+  public async source(runId: string, prId: string, path: string, base?: ReviewBase): Promise<string | undefined> {
+    const pr = await this.pr(runId, prId, base);
     if (pr === undefined) {
       return undefined;
     }
@@ -192,8 +229,8 @@ export class ReviewService {
   }
 
   /** Resolves when the PR's dyffle analysis, if one runs, has ended. */
-  public async settled(runId: string, prId: string): Promise<void> {
-    const pr = await this.pr(runId, prId);
+  public async settled(runId: string, prId: string, base?: ReviewBase): Promise<void> {
+    const pr = await this.pr(runId, prId, base);
     if (pr !== undefined) {
       await this.jobs.settled(this.request(pr));
     }
@@ -234,13 +271,13 @@ export class ReviewService {
     const { run, binding } = pr;
     const repo = binding.name;
     const runId = run.id;
-    const attribution = new StepAttribution(repo, pr.nodes, data.commits);
+    const attribution = new StepAttribution(repo, pr.nodes, data.history);
     let checks = ready;
     const index = checks.status === 'ready' && data.diff.length > 0 ? await this.jobs.result(this.request(pr)) : undefined;
     if (checks.status === 'ready' && data.diff.length > 0 && index === undefined) {
       checks = { status: 'failed', message: 'the dyffle analysis is no longer in the cache' };
     }
-    const lineAttribution = new LineAttribution(pr.git, pr.baseSha, pr.headSha, data.commits, attribution);
+    const lineAttribution = new LineAttribution(pr.git, pr.baseSha, pr.headSha, data.commits, attribution, data.baseIsAncestor);
     const lines = new Map<string, FileLines>();
     for (const file of data.diff) {
       lines.set(file.path, await lineAttribution.of(file));
@@ -259,21 +296,27 @@ export class ReviewService {
   }
 
   /**
-   * The PRs of one repo. A repo with slice branches has one per slice, in stack order: slice n's
-   * branch against slice n−1's head, the first one against the run's base. After a stack the repo
-   * stays on its top slice branch, so later steps' commits are in the last PR. A repo without slice
-   * branches has one PR: the run's base to the run branch.
+   * The PRs of one repo. A repo with slice branches has one per slice, in stack order, its head the
+   * slice's branch. After a stack the repo stays on its top slice branch, so later steps' commits
+   * are in the last PR. A repo without slice branches has one PR, its head the run branch. Each
+   * PR's base is pr-base-selector's choice under `base`.
    */
-  private prsOf(run: Run, nodes: readonly StepRun[], binding: RepoBinding, refs: RepoRefs | undefined): Pr[] {
+  private async prsOf(run: Run, nodes: readonly StepRun[], binding: RepoBinding, refs: RepoRefs | undefined, bases: RunBases, base: ReviewBase): Promise<Pr[]> {
     // The source repo shares its objects and branches with the run's worktree; it is never changed.
     const git = this.gitFor(binding.path);
     const common = { run, nodes, binding, git };
+    const exists = (sha: string): Promise<boolean> => git.commitExists(sha);
+    const withBase = async (position: { slice?: { key: string; id: string } }): Promise<Pick<Pr, 'baseBranch' | 'baseSha' | 'resolvedBase' | 'runBase'>> => {
+      const at = { binding, refs, ...position };
+      const chosen = await bases.resolve(at, base, exists);
+      const runBase = base === 'run' ? chosen : await bases.resolve(at, 'run', exists);
+      return { baseBranch: chosen.branch, baseSha: chosen.resolved.sha, resolvedBase: chosen.resolved, runBase: { branch: runBase.branch, sha: runBase.resolved.sha } };
+    };
     const keys = Object.keys(refs?.slices ?? {}).sort();
     if (refs === undefined || keys.length === 0) {
       const head = refs !== undefined ? { branch: refs.branch, sha: refs.sha } : { branch: binding.branch, sha: binding.baseSha };
-      return [{ ...common, id: binding.name, key: binding.name, baseBranch: binding.base, baseSha: binding.baseSha, headBranch: head.branch, headSha: head.sha }];
+      return [{ ...common, id: binding.name, key: binding.name, ...await withBase({}), headBranch: head.branch, headSha: head.sha }];
     }
-    let base = { branch: binding.base, sha: binding.baseSha };
     const prs: Pr[] = [];
     for (const key of keys) {
       const head = refs.slices[key];
@@ -283,20 +326,31 @@ export class ReviewService {
       }
       const index = Number(parsed[1]);
       const id = `${binding.name}:${index}`;
-      prs.push({ ...common, id, key: prs.length === 0 ? binding.name : id, baseBranch: base.branch, baseSha: base.sha, headBranch: head.branch, headSha: head.sha, slice: { key, index, id: parsed[2] ?? '' } });
-      base = head;
+      const slice = { key, index, id: parsed[2] ?? '' };
+      prs.push({ ...common, id, key: prs.length === 0 ? binding.name : id, ...await withBase({ slice }), headBranch: head.branch, headSha: head.sha, slice });
     }
     return prs;
   }
 
   private data(pr: Pr): Promise<GitData> {
-    const key = `${pr.binding.path}\0${pr.baseSha}\0${pr.headSha}`;
+    const key = [pr.binding.path, pr.baseSha, pr.runBase.sha, pr.headSha].join('\0');
     let data = this.gitData.get(key);
     if (data === undefined) {
-      data = (async () => ({
-        commits: await pr.git.commits(pr.baseSha, pr.headSha),
-        diff: parseUnifiedDiff(await pr.git.diff(pr.baseSha, pr.headSha)),
-      }))();
+      data = (async (): Promise<GitData> => {
+        const { git, baseSha, headSha, runBase } = pr;
+        const history = await git.commits(runBase.sha, headSha);
+        const diff = parseUnifiedDiff(await git.diff(baseSha, headSha));
+        if (baseSha === runBase.sha) {
+          return { commits: history, diff, history, baseIsAncestor: true };
+        }
+        // Another base (a parent run's tip): the head's commits it doesn't hold. A patch replays the
+        // parent's commits with new SHAs, so those are told apart by their change, not their SHA.
+        if (await git.isAncestor(baseSha, headSha)) {
+          return { commits: await git.commits(baseSha, headSha), diff, history, baseIsAncestor: true };
+        }
+        const unheld = await git.unheld(baseSha, headSha);
+        return { commits: history.filter(commit => unheld.has(commit.sha)), diff, history, baseIsAncestor: false };
+      })();
       // A failed read is not kept, so the next request tries again.
       data.catch(() => this.gitData.delete(key));
       remember(this.gitData, key, data, KEEP_GIT_DATA);
@@ -341,6 +395,7 @@ export class ReviewService {
       ...pr.slice !== undefined ? { slice: { index: pr.slice.index, key: pr.slice.key, id: pr.slice.id, ...title !== undefined ? { title } : {} } } : {},
       base: pr.baseBranch,
       baseSha: pr.baseSha,
+      resolvedBase: pr.resolvedBase,
       headBranch: pr.headBranch,
       headSha: pr.headSha,
       partial: pr.run.status === 'running' || pr.run.status === 'paused',

@@ -6,6 +6,7 @@ export function summary(overrides: { readonly [K in keyof PrSummary]?: PrSummary
     id: 'backend', repo: 'backend', base: 'main', baseSha: 'b'.repeat(40), headBranch: 'limnos/r/build/02', headSha: 'h'.repeat(40), partial: false,
     commits: 2, files: 2, additions: 10, deletions: 4, steps: ['build/01-a/implement', 'build/02-b/implement'],
     checks: { status: 'ready' },
+    resolvedBase: { asked: 'run', used: 'run', sha: 'b'.repeat(40), label: 'vs main' },
     counts: { symbols: { added: 1, modified: 1, removed: 1 }, brokenReferences: 1, signatureChanges: 0, moduleDependencies: 1, affectedRoutes: 0, untested: 1, needsLook: 2 },
   };
   // `counts: undefined` drops the counts (checks not in yet).
@@ -60,7 +61,7 @@ export function prReview(overrides: Partial<PrReview> = {}): PrReview {
 }
 
 export function runReview(prs: PrSummary[] = [summary()], overrides: Partial<RunReview> = {}): RunReview {
-  return { runId: 'r', runStatus: 'succeeded', partial: false, prs, ...overrides };
+  return { runId: 'r', base: { offered: false, default: 'run', shown: 'run' }, runStatus: 'succeeded', partial: false, prs, ...overrides };
 }
 
 /** Test data: an idle buddy of the backend PR with no entries. */

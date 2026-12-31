@@ -22,7 +22,9 @@ export interface FileLines {
 /**
  * Ties diff lines to nodes through git blame (Strategy over GitReader): `blame` at head for added
  * lines, `blame --reverse` for removed ones. Reverse blame names the last commit that still had a
- * line, so the line's remover is the commit after it on the (linear) PR.
+ * line, so the line's remover is the commit after it on the (linear) PR. Against a base that is not
+ * in the head's history (a parent run's tip, compared as two trees), reverse blame has no path from
+ * the base to the head, so removed lines stay unattributed.
  */
 export class LineAttribution {
   /** Each commit's successor; the base commit's is the PR's first commit. */
@@ -34,6 +36,8 @@ export class LineAttribution {
     private readonly head: string,
     private readonly commits: readonly GitCommit[],
     private readonly steps: StepAttribution,
+    /** Whether `base` is in `head`'s history, which reverse blame needs. */
+    private readonly baseIsAncestor = true,
   ) {
     let previous = base;
     for (const commit of commits) {
@@ -55,7 +59,7 @@ export class LineAttribution {
           }
         }
       }
-      if (file.status !== 'added') {
+      if (file.status !== 'added' && this.baseIsAncestor) {
         for (const [line, sha] of await this.safely(() => this.git.reverseBlame(this.base, this.head, file.oldPath ?? file.path))) {
           const remover = this.successor.get(sha);
           const step = remover === undefined ? undefined : this.steps.stepOf(remover);

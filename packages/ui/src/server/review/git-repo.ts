@@ -27,6 +27,15 @@ export interface GitReader {
   reverseBlame(base: string, head: string, path: string): Promise<Map<number, string>>;
   /** A file's text at a commit; undefined when it isn't there. */
   show(commit: string, path: string): Promise<string | undefined>;
+  /** Whether the repository still has this commit. */
+  commitExists(sha: string): Promise<boolean>;
+  /** Whether `ancestor` is in `head`'s history (a commit is its own ancestor). */
+  isAncestor(ancestor: string, head: string): Promise<boolean>;
+  /**
+   * The commits of `head` that `base` doesn't hold: not reachable from `base`, and no commit of
+   * `base` makes the same change (a replayed commit with a new SHA is held).
+   */
+  unheld(base: string, head: string): Promise<Set<string>>;
 }
 
 /** `git` on one repo, through the CLI (Adapter). Never changes the repo. */
@@ -59,6 +68,28 @@ export class GitRepo implements GitReader {
       return await this.git(['show', `${commit}:${path}`]);
     } catch {
       return undefined;
+    }
+  }
+
+  public async commitExists(sha: string): Promise<boolean> {
+    return this.succeeds(['cat-file', '-e', `${sha}^{commit}`]);
+  }
+
+  public async isAncestor(ancestor: string, head: string): Promise<boolean> {
+    return this.succeeds(['merge-base', '--is-ancestor', ancestor, head]);
+  }
+
+  public async unheld(base: string, head: string): Promise<Set<string>> {
+    const text = await this.git(['log', '--cherry-pick', '--right-only', '--no-merges', '--format=%H', `${base}...${head}`]);
+    return new Set(text.split('\n').filter(line => line !== ''));
+  }
+
+  private async succeeds(args: readonly string[]): Promise<boolean> {
+    try {
+      await this.git(args);
+      return true;
+    } catch {
+      return false;
     }
   }
 
