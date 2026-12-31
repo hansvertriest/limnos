@@ -30,11 +30,12 @@ const STATES: Record<string, NotchViewState> = {
   one: { ...idle, activity: 'erupt', runs: [run('a')], ticker: { kind: 'message', runId: 'a', doc: null, pipeline: 'scope-to-pr', text: 'Reading packages/ui/src/server/ui-server.ts to see how static files are served', ageMs: 4000 } },
   three: {
     ...idle, activity: 'erupt', overflow: 2, ticker: { kind: 'foreign' },
-    runs: [run('a', { mode: 'patch' }), run('b', { status: 'paused', owned: false }), run('c', { mode: 'reforge', progress: 0.9 })],
+    runs: [run('a', { mode: 'patch', doc: 'Checkout v2 with a much longer name' }), run('b', { status: 'paused', owned: false }), run('c', { mode: 'reforge', progress: 0.9, doc: 'Auth api' })],
   },
   stack: {
     ...idle, activity: 'erupt', ticker: { kind: 'waiting' },
     runs: [run('s', {
+      doc: 'Billing export',
       stack: { step: 'build', current: 1, slices: [{ label: '01-schema', status: 'done' }, { label: '02-auth-api', status: 'running' }, { label: '03-ui', status: 'pending' }] },
     })],
   },
@@ -140,6 +141,39 @@ describe('notch-scene', () => {
       .slice(80, 90).flatMap(texts).join(' ');
     expect(ticker).toContain('scope-to-pr ▸');
     expect(ticker).toContain('build · erupting');
+  });
+
+  it('names a run by its scoping doc, with the pipeline smaller and in ash below it', () => {
+    for (const state of [STATES['stack'], STATES['three']]) {
+      const panel = (play(DEFAULT_GEOMETRY, state ?? idle)[80]?.primitives ?? []).filter(p => p.kind === 'text');
+      const doc = panel.find(p => p.text.startsWith('Billing export') || p.text.startsWith('Auth api'));
+      expect(doc?.tone).toBe('ink');
+      const below = panel.find(p => p.text === 'scope-to-pr' && p.x === doc?.x);
+      expect(below?.tone).toBe('ash');
+      expect(below?.size).toBeLessThan(doc?.size ?? 0);
+      expect(below?.y).toBeGreaterThan(doc?.y ?? Infinity);
+    }
+  });
+
+  it('names a run without a scoping doc by its pipeline alone', () => {
+    const panel = (play(DEFAULT_GEOMETRY, STATES['one'] ?? idle)[80]?.primitives ?? []).filter(p => p.kind === 'text');
+    const names = panel.filter(p => p.text === 'scope-to-pr');
+    expect(names.map(p => p.tone)).toEqual(['ink']);
+    expect(panel.some(p => p.tone === 'ash')).toBe(false);
+  });
+
+  it('names ended runs and the ticker speaker by the doc, falling back to the pipeline', () => {
+    const recent = [{ ...idle.recent[0], id: 'r1', doc: 'Checkout v2' }, { ...idle.recent[0], id: 'r2', pipeline: 'fix-bug' }] as NotchViewState['recent'];
+    const ended = play(DEFAULT_GEOMETRY, { ...idle, recent })[80]?.primitives.filter(p => p.kind === 'text').map(p => p.text) ?? [];
+    expect(ended).toContain('Checkout v2');
+    expect(ended).toContain('fix-bug');
+    expect(ended).not.toContain('scope-to-pr');
+    const runs = [run('a', { doc: 'Auth api' }), run('b', { pipeline: 'fix-bug' })];
+    const waiting = play(DEFAULT_GEOMETRY, { ...idle, activity: 'erupt', ticker: { kind: 'waiting' }, runs }).slice(80, 90).flatMap(texts).join(' ');
+    expect(waiting).toContain('Auth api ▸');
+    const message = { kind: 'message', runId: 'b', doc: 'Billing export', pipeline: 'fix-bug', text: 'hi', ageMs: 0 } as const;
+    const spoken = play(DEFAULT_GEOMETRY, { ...idle, activity: 'erupt', ticker: message, runs }).slice(80, 90).flatMap(texts).join(' ');
+    expect(spoken).toContain('Billing export ▸');
   });
 
   it('keeps falling lava just under the lip while collapsed', () => {

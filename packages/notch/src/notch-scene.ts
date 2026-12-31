@@ -1,7 +1,7 @@
 /**
  * @mechanic notch-scene
  * @responsibility Turn notch-view-state, the notch's geometry, the expanded flag and a tick into one pixel-art notch-frame.
- * @hides A pure, seeded simulation and layout at 1 art pixel per pt. Collapsed: the lava lip below the notch with drifting crust, bubble pops when a run's message count rises, lava bombs over the menu bar and drifting ash on each burst of eruption-rhythm, drips over the rim (falling lava stays within a few pt under the lip, off the window below), a faint breathing crust when banked or dormant, the strata ear (one column per run, one layer per step: lava, obsidian or basalt) and the +n (legible, in lava) or banner word in the right ear. Panel: the header (the mark, LIMNOS, the status word, obsidian shards with a fissure for failed runs, the ash pile and today's cost) kept clear of a real notch; per run the magma cone, numbered vents, lava tubes, the stats and the PATCH/REFORGE stamp; a +n strip beside the columns when more runs are in the fire; the ticker typing in lava and cooling to ash, or a forge line (`run ▸ step · erupting`) while no run has spoken. States: the offline and idle panels, the FORGED/CRACKED finale, the eruption on expand and the collapse back.
+ * @hides A pure, seeded simulation and layout at 1 art pixel per pt. Collapsed: the lava lip below the notch with drifting crust, bubble pops when a run's message count rises, lava bombs over the menu bar and drifting ash on each burst of eruption-rhythm, drips over the rim (falling lava stays within a few pt under the lip, off the window below), a faint breathing crust when banked or dormant, the strata ear (one column per run, one layer per step: lava, obsidian or basalt) and the +n (legible, in lava) or banner word in the right ear. Panel: the header (the mark, LIMNOS, the status word, obsidian shards with a fissure for failed runs, the ash pile and today's cost) kept clear of a real notch; per run its name (the scoping doc, with the pipeline smaller in ash below it; the pipeline alone without a doc, as in the ended list and the ticker's speaker), the magma cone, numbered vents, lava tubes, the stats and the PATCH/REFORGE stamp; a +n strip beside the columns when more runs are in the fire; the ticker typing in lava and cooling to ash, or a forge line (`run ▸ step · erupting`) while no run has spoken. States: the offline and idle panels, the FORGED/CRACKED finale, the eruption on expand and the collapse back.
  * @interface new NotchScene(geometry, random); step(state, expanded) advances one tick (12 per second); frame() → notch-frame. bounds is the window the shell sizes once.
  * @dependsOn ui-browser-kit, eruption-rhythm, notch-view-state, notch-frame, notch-shell-protocol
  * @rejected Drawing straight from state in the page: it can't be unit-tested or seeded, and the renderer would have to know what a run is.
@@ -277,7 +277,7 @@ export class NotchScene {
     }
     const ticker = state.ticker;
     const forge = ticker.kind === 'waiting' ? forgeLine(state) : null;
-    const tickerKey = ticker.kind === 'message' ? `${ticker.runId}:${ticker.text}` : forge === null ? null : `forge:${forge.pipeline}:${forge.text}`;
+    const tickerKey = ticker.kind === 'message' ? `${ticker.runId}:${ticker.text}` : forge === null ? null : `forge:${forge.speaker}:${forge.text}`;
     if (tickerKey !== this.tickerKey) {
       this.tickerKey = tickerKey;
       // A message heard a while ago (the page just opened) shows cooled, not typed again.
@@ -844,8 +844,11 @@ export class NotchScene {
         p.mono(fitText(step.label, cw + gap, 8), x + cw / 2, 100, tone, 8, { bold: step.status === 'running', align: 'center' });
       });
     }
-    p.mono(fitText(run.pipeline, 200, 12), mx, 43, 'ink', 12, { bold: true });
-    this.meta(p, run, mx, 61, 9, 250);
+    p.mono(fitText(runName(run), 200, 12), mx, 40, 'ink', 12, { bold: true });
+    if (run.doc !== null) {
+      p.mono(fitText(run.pipeline, 200, 8), mx, 53, 'ash', 8);
+    }
+    this.meta(p, run, mx, 64, 9, 250);
     this.stamps(p, run, 418, 46);
     if (run.stack !== null) {
       let x = mx;
@@ -944,14 +947,17 @@ export class NotchScene {
       cone(p, x0 + 4, 50, 30, 24, Math.max(0.08, run.progress), 'run', t, this.bubblesOf(run.id));
       const tx = x0 + 40;
       const tw = width - 42;
-      p.mono(fitText(run.pipeline, tw, 10), tx, 46, 'ink', 10, { bold: true });
-      this.meta(p, run, tx, 60, 8, tw);
+      p.mono(fitText(runName(run), tw, 10), tx, 44, 'ink', 10, { bold: true });
+      if (run.doc !== null) {
+        p.mono(fitText(run.pipeline, tw, 8), tx, 55, 'ash', 8);
+      }
+      this.meta(p, run, tx, 64, 8, tw);
       let sx = tx;
       if (run.mode !== null) {
-        sx += this.stamp(p, run.mode === 'patch' ? WORDS.patch : WORDS.reforge, sx, 71, run.mode === 'patch' ? 'lava' : 'ink-soft') + 4;
+        sx += this.stamp(p, run.mode === 'patch' ? WORDS.patch : WORDS.reforge, sx, 74, run.mode === 'patch' ? 'lava' : 'ink-soft') + 4;
       }
       if (run.warnings > 0) {
-        this.warn(p, sx, 71, run.warnings);
+        this.warn(p, sx, 74, run.warnings);
       }
       const steps = run.steps.length;
       if (steps > 0) {
@@ -973,7 +979,7 @@ export class NotchScene {
       }
     });
     const ticker = state.ticker;
-    const speaker = ticker.kind === 'message' ? ticker.pipeline : ticker.kind === 'waiting' ? forgeLine(state)?.pipeline ?? null : null;
+    const speaker = ticker.kind === 'message' ? runName(ticker) : ticker.kind === 'waiting' ? forgeLine(state)?.speaker ?? null : null;
     this.ticker(p, state, 12, 138, 406, speaker === null ? null : `${fitText(speaker, 90, 9)} ▸`);
   }
 
@@ -990,7 +996,7 @@ export class NotchScene {
     list.forEach((run, i) => {
       const y = 76 + i * 15;
       slab(p, 84, y + 2, run.ok, Math.round(run.agoMs / (1000 / NOTCH_FPS)));
-      p.mono(fitText(run.pipeline, 90, 9), 118, y, 'ink', 9, { bold: true });
+      p.mono(fitText(runName(run), 90, 9), 118, y, 'ink', 9, { bold: true });
       p.mono(run.ok ? WORDS.ok : WORDS.bad, 214, y, run.ok ? 'obsidian' : 'fissure', 9, { bold: true });
       p.mono(duration(run.durationMs), 262, y, 'ink-dim', 9);
       p.mono(ago(run.agoMs), 318, y, 'ink-dim', 9);
@@ -1175,22 +1181,27 @@ export class NotchScene {
   }
 }
 
+/** What names a run on the panel: its scoping doc, or its pipeline when it has none. */
+function runName(run: { readonly doc: string | null; readonly pipeline: string }): string {
+  return run.doc ?? run.pipeline;
+}
+
 /**
  * The ticker of runs that have said nothing yet (command steps, or before the first message): the
  * newest run and what it is doing, as a forge line, e.g. `build · 02-auth-api erupting`.
  */
-function forgeLine(state: NotchViewState): { readonly pipeline: string; readonly text: string } | null {
+function forgeLine(state: NotchViewState): { readonly speaker: string; readonly text: string } | null {
   const run = state.runs[0];
   if (run === undefined) {
     return null;
   }
   const step = run.steps[Math.min(run.current, run.steps.length - 1)]?.label;
   if (step === undefined) {
-    return { pipeline: run.pipeline, text: WORDS.heating };
+    return { speaker: runName(run), text: WORDS.heating };
   }
   const slice = run.stack?.slices[run.stack.current]?.label;
   const verb = run.status === 'paused' ? WORDS.banked : WORDS.erupting;
-  return { pipeline: run.pipeline, text: slice === undefined ? `${step} · ${verb}` : `${step} · ${slice} ${verb}` };
+  return { speaker: runName(run), text: slice === undefined ? `${step} · ${verb}` : `${step} · ${slice} ${verb}` };
 }
 
 /** A ticker character's tone by its age in ticks: white hot, lava, ember, cooling, then ash. */

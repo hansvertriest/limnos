@@ -2,9 +2,10 @@
 
 A show-only pixel-art volcano over the MacBook notch. Collapsed, a lava lip and two ears sit around
 the notch: the strata of each run's steps, `+n` for more runs, and the FORGED / CRACKED word when a
-run ends. On hover the shell expands it into a 440 × 176 panel that shows a magma cone per run, the
-vents and lava tubes of its steps and slices, cost and commits, and a ticker of the newest agent
-message. Design: a4 "Design: Notch model" (v2) and a3 "Design: Forge notch" (v5, section 2).
+run ends. On hover the shell expands it into a 440 × 176 panel that shows a magma cone per run, named
+by its scoping doc (the pipeline smaller below it; the pipeline alone for a run without a doc), the
+vents and lava tubes of its steps and slices, cost and commits, a ticker of the newest agent
+message under its run's doc name, and the recently ended runs by doc name. Design: a4 "Design: Notch model" (v2) and a3 "Design: Forge notch" (v5, section 2).
 
 ## How it fits
 
@@ -40,7 +41,7 @@ message. Design: a4 "Design: Notch model" (v2) and a3 "Design: Forge notch" (v5,
 
 | file | what |
 | --- | --- |
-| `notch-view-state.ts` | what the notch shows at one moment |
+| `notch-view-state.ts` | what the notch shows at one moment: per run its scoping doc's name (null without one) and its pipeline |
 | `notch-fold.ts` | run list + run frames → model → `NotchViewState` (pure; frames go through the kit's `RunViewReducer`) |
 | `notch-view-store.ts` | follows the runs topic and up to 3 run topics, re-projects every 500 ms |
 | `notch-frame.ts`, `notch-art.ts`, `notch-scene.ts` | state + geometry + tick → one frame of toned primitives (pure, seeded, stepping the shared `EruptionRhythm`) |
