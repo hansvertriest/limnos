@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { BuddyContext, BuddyFrame, BuddyView, SavedFix } from '../../contract/ui-api-contract';
+import type { BuddyContext, BuddyFrame, BuddyView, ReviewBase, SavedFix } from '../../contract/ui-api-contract';
 import { BuddyStore } from './buddy-store';
 import type { BuddyApi } from './buddy-store';
 import { buddyView } from './review-fixtures.test-support';
@@ -7,7 +7,8 @@ import { buddyView } from './review-fixtures.test-support';
 /** A fake server: records calls, lets the test push frames and hold answers back. */
 class FakeBuddyApi implements BuddyApi {
   public readonly starts: string[] = [];
-  public readonly sent: { text: string; context?: BuddyContext; voice?: boolean }[] = [];
+  public readonly sent: { text: string; context?: BuddyContext; voice?: boolean; base?: ReviewBase }[] = [];
+  public readonly startBases: (ReviewBase | undefined)[] = [];
   public readonly streams = new Map<string, (frame: BuddyFrame) => void>();
   public readonly unsubscribed: string[] = [];
   public failSend: string | null = null;
@@ -18,8 +19,9 @@ class FakeBuddyApi implements BuddyApi {
     return () => this.unsubscribed.push(repo);
   }
 
-  public startBuddy(_runId: string, repo: string): Promise<BuddyView> {
+  public startBuddy(_runId: string, repo: string, base?: ReviewBase): Promise<BuddyView> {
     this.starts.push(repo);
+    this.startBases.push(base);
     if (this.hold !== null) {
       return new Promise(resolve => {
         this.hold = resolve;
@@ -28,11 +30,11 @@ class FakeBuddyApi implements BuddyApi {
     return Promise.resolve(buddyView({ repo }));
   }
 
-  public sendBuddy(_runId: string, repo: string, text: string, context?: BuddyContext, voice = false): Promise<BuddyView> {
+  public sendBuddy(_runId: string, repo: string, text: string, context?: BuddyContext, voice = false, base?: ReviewBase): Promise<BuddyView> {
     if (this.failSend !== null) {
       return Promise.reject(new Error(this.failSend));
     }
-    this.sent.push({ text, ...context !== undefined ? { context } : {}, ...voice ? { voice } : {} });
+    this.sent.push({ text, ...context !== undefined ? { context } : {}, ...voice ? { voice } : {}, ...base !== undefined ? { base } : {} });
     return Promise.resolve(buddyView({ repo, status: 'thinking' }));
   }
 
@@ -183,5 +185,22 @@ describe('buddy-store', () => {
     expect(await store.saveFixToProject('f1')).toBe('context/rules.md');
     expect(await store.saveFixToProject('f2')).toBeUndefined();
     expect(store.state.value?.failure).toBe('it does not apply');
+  });
+
+  it('sends the review base shown with a PR\'s start and messages, follows a switch without restarting, and none for a step', async () => {
+    const api = new FakeBuddyApi();
+    const store = new BuddyStore(api, () => true);
+    store.open('r', 'backend', 'parent');
+    await store.send('first');
+    store.setBase('run');
+    store.open('r', 'backend', 'run');
+    await store.send('second');
+    expect(api.starts).toEqual(['backend']);
+    expect(api.startBases).toEqual(['parent']);
+    expect(api.sent.map(m => m.base)).toEqual(['parent', 'run']);
+    store.open('r', '~steps/build');
+    await store.send('a step');
+    expect(api.startBases.at(-1)).toBeUndefined();
+    expect(api.sent.at(-1)?.base).toBeUndefined();
   });
 });

@@ -10,7 +10,7 @@ import { signal } from '@preact/signals';
 import type { ReadonlySignal } from '@preact/signals';
 import { StreamMux } from './stream-mux';
 import { RERUN_FILES_FIELD, RERUN_REQUEST_FIELD, routes } from '../../contract/ui-api-contract';
-import type { ApiError, BuddyContext, BuddyFrame, BuddyView, CancelBody, CancelResult, FixesMarkdown, FixPatch, LogStream, NodeContextEntry, NodeLog, NodeOutput, NodeTranscript, OutputCommentBody, OutputCommentPatch, OutputOverallBody, OutputReview, OutputViewedBody, PauseAnswer, PipelineEntry, RawFile, RepoBranches, RerunBody, RerunPreview, RunFixes, RunListFrame, RunPipeline, RunReview, RunStreamFrame, RunSummary, RunView, RundownBody, SavedFix, ShownExtraContextItem, SpeechStatus, StartedRun, StartRunBody, StepProvenance, StepReviewList, TranscriptionResult, ValidationError } from '../../contract/ui-api-contract';
+import type { ApiError, BuddyContext, BuddyFrame, BuddyView, CancelBody, CancelResult, FixesMarkdown, FixPatch, LogStream, NodeContextEntry, NodeLog, NodeOutput, NodeTranscript, OutputCommentBody, OutputCommentPatch, OutputOverallBody, OutputReview, OutputViewedBody, PauseAnswer, PipelineEntry, RawFile, RepoBranches, RerunBody, RerunPreview, ReviewBase, RunFixes, RunListFrame, RunPipeline, RunReview, RunStreamFrame, RunSummary, RunView, RundownBody, SavedFix, ShownExtraContextItem, SpeechStatus, StartedRun, StartRunBody, StepProvenance, StepReviewList, TranscriptionResult, ValidationError } from '../../contract/ui-api-contract';
 
 /** A call the server answered with a non-2xx status, or that never reached it (`status` 0). */
 export class ApiFailure extends Error {
@@ -128,9 +128,9 @@ export class UiApiClient {
     return this.json('GET', routes.context(runId, path));
   }
 
-  /** The PRs of a run, one per repo; asking starts the dyffle checks in the background. */
-  public getReview(runId: string): Promise<RunReview> {
-    return this.json('GET', routes.review(runId));
+  /** The PRs of a run against `base` (the run's default without one); asking starts the dyffle checks in the background. A base the run doesn't offer fails with 422. */
+  public getReview(runId: string, base?: ReviewBase): Promise<RunReview> {
+    return this.json('GET', routes.review(runId, base));
   }
 
   /** The run's Steps group: every listed node and its outputs, with viewed marks, comment and fix counts. */
@@ -174,13 +174,14 @@ export class UiApiClient {
   }
 
   /** Greets with a summary of the subject (a PR or a step), once; the server ignores it when the conversation has started. */
-  public startBuddy(runId: string, subject: string): Promise<BuddyView> {
-    return this.json('POST', routes.buddyStart(runId, subject));
+  /** `base`: the review base the PR is shown against (none for a step, or the run's default). */
+  public startBuddy(runId: string, subject: string, base?: ReviewBase): Promise<BuddyView> {
+    return this.json('POST', routes.buddyStart(runId, subject), base !== undefined ? { base } : undefined);
   }
 
-  /** Sends a message; the reply arrives on {@link streamBuddy}. */
-  public sendBuddy(runId: string, subject: string, text: string, context?: BuddyContext, voice = false): Promise<BuddyView> {
-    return this.json('POST', routes.buddyMessages(runId, subject), { text, ...context !== undefined ? { context } : {}, ...voice ? { voice: true } : {} });
+  /** Sends a message; the reply arrives on {@link streamBuddy}. `base`: the review base the PR is shown against. */
+  public sendBuddy(runId: string, subject: string, text: string, context?: BuddyContext, voice = false, base?: ReviewBase): Promise<BuddyView> {
+    return this.json('POST', routes.buddyMessages(runId, subject), { text, ...context !== undefined ? { context } : {}, ...voice ? { voice: true } : {}, ...base !== undefined ? { base } : {} });
   }
 
   public stopBuddy(runId: string, subject: string): Promise<BuddyView> {
@@ -233,11 +234,12 @@ export class UiApiClient {
 
   /**
    * Follows what changes for a PR's dyffle page (its live events: `status`, `views`, `review`),
-   * for the frame that shows it; `open` again after the stream dropped and came back.
+   * for the frame that shows it under `base` (the base its viewer path was made for); `open` again
+   * after the stream dropped and came back.
    */
-  public streamViewer(runId: string, pr: string, onEvent: (event: string, data: unknown) => void): Unsubscribe {
+  public streamViewer(runId: string, pr: string, base: ReviewBase | undefined, onEvent: (event: string, data: unknown) => void): Unsubscribe {
     return this.mux.subscribe({
-      topic: () => ({ kind: 'viewer', runId, pr }),
+      topic: () => ({ kind: 'viewer', runId, pr, ...base !== undefined ? { base } : {} }),
       onFrame: (event, data) => {
         onEvent(event, data);
         return false;

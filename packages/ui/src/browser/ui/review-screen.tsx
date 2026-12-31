@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'preact/hooks';
 import { parseSubjectKey } from '../../contract/ui-api-contract';
-import type { PrSummary } from '../../contract/ui-api-contract';
+import type { PrSummary, ReviewBase } from '../../contract/ui-api-contract';
 import { displayNode, displayRun, runName } from '../presentation/node-presentation';
 import { checksView, noChangesReason, outputsProgress, plural, prCounts, prName, prState, stepGroups, stepOutputName } from '../presentation/review-presentation';
 import type { Route } from '../router/ui-router';
@@ -344,10 +344,10 @@ function StepsGroup({ state, view }: { readonly state: ReviewState; readonly vie
   );
 }
 
-/** dyffle's page in its sandbox, fed its PR's live events over the tab's one stream. */
-function ViewerFrame({ runId, pr, title, src }: { readonly runId: string; readonly pr: string; readonly title: string; readonly src: string }) {
+/** dyffle's page in its sandbox, fed its PR's live events over the tab's one stream, on the topic of the base its path was made for. */
+function ViewerFrame({ runId, pr, base, title, src }: { readonly runId: string; readonly pr: string; readonly base: ReviewBase; readonly title: string; readonly src: string }) {
   const frame = useRef<HTMLIFrameElement>(null);
-  useEffect(() => viewerBridge.attach(runId, pr, () => frame.current?.contentWindow ?? null), [runId, pr]);
+  useEffect(() => viewerBridge.attach(runId, pr, base, () => frame.current?.contentWindow ?? null), [runId, pr, base]);
   return <iframe ref={frame} class="rvf" title={title} sandbox="allow-scripts allow-forms" src={src} />;
 }
 
@@ -378,9 +378,10 @@ function PrFrame({ state, view }: { readonly state: ReviewState; readonly view: 
           ? <Empty title="No dyffle view">The server has no dyffle page for this PR.</Empty>
           : (
             <ViewerFrame
-              key={`${pr.id}:${view}`}
+              key={`${pr.id}:${view}:${pr.resolvedBase.asked}`}
               runId={state.runId}
               pr={pr.id}
+              base={pr.resolvedBase.asked}
               title={`dyffle ${view === 'diff' ? 'diff view' : 'map'} of ${pr.repo} · ${prName(pr, total)}`}
               src={view === 'diff' ? pr.viewer.diff : pr.viewer.classic}
             />

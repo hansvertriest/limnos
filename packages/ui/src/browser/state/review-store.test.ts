@@ -1,6 +1,7 @@
 import { effect, signal } from '@preact/signals';
 import { describe, expect, it } from 'vitest';
-import type { RunReview, RunStreamFrame, RunView, StepReviewList } from '../../contract/ui-api-contract';
+import type { ReviewBase, RunReview, RunStreamFrame, RunView, StepReviewList } from '../../contract/ui-api-contract';
+import { ApiFailure } from '../api/ui-api-client';
 import { ReviewStore } from './review-store';
 import type { PollTimer } from './review-store';
 import { runReview, stepList, stepNode, summary } from './review-fixtures.test-support';
@@ -31,13 +32,21 @@ class FakeApi {
   public list: RunReview = runReview();
   public steps: StepReviewList = stepList();
   public calls = 0;
+  public bases: (ReviewBase | undefined)[] = [];
+  /** Bases the run doesn't offer: asking for one fails with 422. */
+  public unoffered = new Set<ReviewBase>();
   public stepCalls = 0;
   public streams = 0;
   private onFrame: ((frame: RunStreamFrame) => void) | undefined;
 
-  public getReview(): Promise<RunReview> {
+  public getReview(_runId: string, base?: ReviewBase): Promise<RunReview> {
     this.calls += 1;
-    return Promise.resolve(this.list);
+    this.bases.push(base);
+    if (base !== undefined && this.unoffered.has(base)) {
+      return Promise.reject(new ApiFailure(422, `run r doesn't offer the ${base} base`));
+    }
+    const shown = base ?? this.list.base.default;
+    return Promise.resolve({ ...this.list, base: { ...this.list.base, shown }, prs: this.list.prs.map(pr => ({ ...pr, resolvedBase: { ...pr.resolvedBase, asked: shown, used: shown } })) });
   }
 
   public getSteps(): Promise<StepReviewList> {
@@ -168,5 +177,65 @@ describe('review-store', () => {
     api.send(snapshot(false));
     await settle();
     expect(api.stepCalls).toBe(2);
+  });
+
+  describe('review base', () => {
+    const offered = (): RunReview => runReview([summary()], { base: { offered: true, default: 'parent', parent: { id: 'p', mode: 'patch' }, shown: 'parent' } });
+
+    it('asks for no base by default and shows the one the server answered', async () => {
+      const api = new FakeApi();
+      api.list = offered();
+      const store = new ReviewStore(api, new ManualTimer());
+      store.open('r');
+      await settle();
+      expect(api.bases).toEqual([undefined]);
+      expect(store.state.value?.base).toBeNull();
+      expect(store.state.value?.list?.base.shown).toBe('parent');
+    });
+
+    it('setBase loads the PR list again for the new base, keeping the subject shown, and polls with it', async () => {
+      const api = new FakeApi();
+      api.list = offered();
+      const timer = new ManualTimer();
+      const store = new ReviewStore(api, timer);
+      store.open('r', 'backend');
+      await settle();
+      store.setBase('run');
+      await settle();
+      expect(api.bases).toEqual([undefined, 'run']);
+      expect(store.state.value).toMatchObject({ base: 'run', shown: { kind: 'pr', pr: 'backend' } });
+      expect(store.state.value?.list?.base.shown).toBe('run');
+      expect(store.state.value?.list?.prs[0]?.resolvedBase.asked).toBe('run');
+      store.setBase('run');
+      await settle();
+      expect(api.calls).toBe(2);
+      // Opening the same run with another base (the URL changed) switches too.
+      store.open('r', 'backend', undefined, 'parent');
+      await settle();
+      expect(api.bases.at(-1)).toBe('parent');
+    });
+
+    it('falls back to the run\'s default when the base asked for isn\'t offered (422), e.g. a stale link', async () => {
+      const api = new FakeApi();
+      api.unoffered.add('parent');
+      const store = new ReviewStore(api, new ManualTimer());
+      store.open('r', undefined, undefined, 'parent');
+      await settle();
+      await settle();
+      expect(api.bases).toEqual(['parent', undefined]);
+      expect(store.state.value?.base).toBeNull();
+      expect(store.state.value?.listError).toBeNull();
+      expect(store.state.value?.list?.base.shown).toBe('run');
+    });
+
+    it('drops the answer of a base switched away from', async () => {
+      const api = new FakeApi();
+      api.list = offered();
+      const store = new ReviewStore(api, new ManualTimer());
+      store.open('r');
+      store.setBase('run');
+      await settle();
+      expect(store.state.value?.list?.base.shown).toBe('run');
+    });
   });
 });

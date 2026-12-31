@@ -118,6 +118,17 @@ describe('the stream mux', () => {
     expect(last().topics.map(topic => topic.kind)).toEqual(['runs', 'buddy']);
   });
 
+  it('keys a viewer topic by its review base, so a frame of the other base doesn\'t reach it', () => {
+    const onFrame = vi.fn(() => false);
+    mux.subscribe({ topic: () => ({ kind: 'viewer', runId: 'r', pr: 'x', base: 'parent' }), onFrame });
+    flush();
+    expect(last().topics).toEqual([{ kind: 'viewer', runId: 'r', pr: 'x', base: 'parent' }]);
+    last().emit('frame', { type: 'frame', topic: 'viewer:r:x:run', event: 'status', data: null });
+    expect(onFrame).not.toHaveBeenCalled();
+    last().emit('frame', { type: 'frame', topic: 'viewer:r:x:parent', event: 'status', data: null });
+    expect(onFrame).toHaveBeenCalledOnce();
+  });
+
   it('reports a missing topic to its follower and stops following it', () => {
     const missing = vi.fn();
     const onFrame = vi.fn(() => false);

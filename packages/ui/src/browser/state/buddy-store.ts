@@ -2,13 +2,14 @@
  * @mechanic buddy-view-store
  * @responsibility Hold one review subject's Review Buddy in the browser (a PR's or a step's): follow its stream, start it when the subject opens, send messages (the subject is the context), answer fix cards, edit and remove fixes, and expose whether the review is done.
  * @hides A reducer behind a small reactive store (Preact signals). Hides the buddy stream by subject key (snapshot, entries, reply deltas, status, fixes), asking the server to greet once per subject, building the context of a message (the finding asked about for a PR; the output, line or output comment asked about for a step), the overlay's open/collapsed state (open by default only on a screen of at least 1280 px, then as the user left it) and tab, and turning failed calls into one message the overlay shows.
- * @interface open(runId, subject key), close(); send(), stop(), finish(), decide(proposal, decision), updateFix(id, patch), removeFix(id), saveFixToProject(id) → the project file written; setOpen, setTab, compose(text), ask(finding or output context?); onStepReview(listener) hears a step's output review from its stream's `comments` frames; the `state`, `done` and `fixes` signals.
- * @dependsOn ui-api-client, ui-api-contract, buddy-view-state, review-subject
+ * @interface open(runId, subject key, base?), close(); setBase(base) (the review base shown, sent with every start and message of a PR subject; the stream and the conversation stay); send(), stop(), finish(), decide(proposal, decision), updateFix(id, patch), removeFix(id), saveFixToProject(id) → the project file written; setOpen, setTab, compose(text), ask(finding or output context?); onStepReview(listener) hears a step's output review from its stream's `comments` frames; the `state`, `done` and `fixes` signals.
+ * @dependsOn ui-api-client, ui-api-contract, buddy-view-state, review-subject, review-base
  * @rejected Reply text in component state: the review head (fix count, done) and the voice conversation read the same conversation.
  */
 import { computed, signal } from '@preact/signals';
 import type { ReadonlySignal } from '@preact/signals';
-import type { BuddyContext, BuddyFrame, BuddyView, FixPatch, OutputReview, ReviewFix } from '../../contract/ui-api-contract';
+import { parseSubjectKey } from '../../contract/ui-api-contract';
+import type { BuddyContext, BuddyFrame, BuddyView, FixPatch, OutputReview, ReviewBase, ReviewFix } from '../../contract/ui-api-contract';
 import type { UiApiClient } from '../api/ui-api-client';
 import { BuddyReducer, buddyContext, fixesOf, reviewDone } from './buddy-reducer';
 import type { BuddyAction } from './buddy-reducer';
@@ -39,6 +40,8 @@ export class BuddyStore {
    * doesn't pop it open again. Until they choose, it opens only on a wide screen.
    */
   private collapsed: boolean | undefined;
+  /** The review base the PR is shown against; undefined until the review knows it. */
+  private base: ReviewBase | undefined;
 
   constructor(
     private readonly api: BuddyApi,
@@ -59,8 +62,14 @@ export class BuddyStore {
     return this.fixesState;
   }
 
-  /** Follows a subject's buddy by its key and asks it to greet (once per subject, the server decides); a no-op when it is already open. */
-  public open(runId: string, subject: string): void {
+  /**
+   * Follows a subject's buddy by its key and asks it to greet (once per subject, the server decides);
+   * a no-op when it is already open, but for a new `base` (the review base the PR is shown against).
+   */
+  public open(runId: string, subject: string, base?: ReviewBase): void {
+    if (base !== undefined) {
+      this.setBase(base);
+    }
     const state = this.current.value;
     if (state?.runId === runId && state.subject === subject) {
       return;
@@ -68,7 +77,17 @@ export class BuddyStore {
     this.close();
     this.current.value = this.reducer.initial(runId, subject, this.collapsed === undefined ? this.wide() : !this.collapsed);
     this.unsubscribe = this.api.streamBuddy(runId, subject, frame => this.onFrame(runId, subject, frame));
-    void this.call(runId, subject, () => this.api.startBuddy(runId, subject));
+    void this.call(runId, subject, () => this.api.startBuddy(runId, subject, this.baseOf(subject)));
+  }
+
+  /** The review base the PR is shown against: sent with its next message; the stream and the conversation stay. */
+  public setBase(base: ReviewBase): void {
+    this.base = base;
+  }
+
+  /** The base to send for a subject: a PR's, none for a step (it has no base). */
+  private baseOf(subject: string): ReviewBase | undefined {
+    return parseSubjectKey(subject)?.kind === 'pr' ? this.base : undefined;
   }
 
   /** Hears every step output review a `comments` frame of the open step buddy carries; returns the unsubscribe. */
@@ -114,7 +133,7 @@ export class BuddyStore {
       return false;
     }
     const context = buddyContext(state);
-    const sent = await this.call(state.runId, state.subject, () => this.api.sendBuddy(state.runId, state.subject, message, context, options.voice === true));
+    const sent = await this.call(state.runId, state.subject, () => this.api.sendBuddy(state.runId, state.subject, message, context, options.voice === true, this.baseOf(state.subject)));
     if (sent) {
       this.dispatchFor(state.runId, state.subject, { type: 'sent' });
     }

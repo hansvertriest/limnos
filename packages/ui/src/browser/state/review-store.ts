@@ -1,9 +1,9 @@
 /**
  * @mechanic review-store
  * @responsibility Hold one run's review in the browser: its Steps group and its PRs, and the subject shown (a step's output or a PR), the one the Review Buddy and the content pane follow.
- * @hides A reducer behind a small reactive store (Preact signals). Hides loading the PR list and the step list, polling the PR list while checks index or the run still commits, reloading the step list when the run's stream reports a node finished, reused or failed, and resolving the subject asked for (a bare `<repo>` finds the repo's first PR, a step-path with an output name finds that output, an unknown one falls back to the first PR with changes, else the first step output).
- * @interface open(runId, subject?) → the `state` signal; select(subject, output?); applyStepReview(review); applyStepFixes(runId, path, count); reload(); close().
- * @dependsOn ui-api-client, ui-api-contract, review-state, review-subject
+ * @hides A reducer behind a small reactive store (Preact signals). Hides loading the PR list for the review base asked for (none: the server's default, then the base it answered; a base the run no longer offers, a 422, falls back to the default) and the step list, reloading the PR list when the base is switched while keeping the subject shown, polling the PR list while checks index or the run still commits, reloading the step list when the run's stream reports a node finished, reused or failed, and resolving the subject asked for (a bare `<repo>` finds the repo's first PR, a step-path with an output name finds that output, an unknown one falls back to the first PR with changes, else the first step output).
+ * @interface open(runId, subject?, output?, base?) → the `state` signal; select(subject, output?); setBase(base); applyStepReview(review); applyStepFixes(runId, path, count); reload(); close().
+ * @dependsOn ui-api-client, ui-api-contract, review-state, review-subject, review-base
  * @rejected The review screen loading and polling with useResource: the buddy and the run header read the same PR list.
  * @rejected Loading each PR's review data in the browser: dyffle's own pages in the frame show the PR, so the browser needs only the list.
  */
@@ -13,7 +13,7 @@ import { ApiFailure } from '../api/ui-api-client';
 import type { UiApiClient } from '../api/ui-api-client';
 import { ReviewReducer, nextPollMs, shownFromUrl, shownToUrl } from './review-reducer';
 import type { ReviewAction } from './review-reducer';
-import type { OutputReview, RunStreamFrame } from '../../contract/ui-api-contract';
+import type { OutputReview, ReviewBase, RunStreamFrame } from '../../contract/ui-api-contract';
 import type { ReviewState } from './review-state';
 
 /** The engine events after which a node's outputs may have changed. */
@@ -36,6 +36,8 @@ export class ReviewStore {
   private readonly reducer = new ReviewReducer();
   private poll: unknown;
   private generation = 0;
+  /** Counts PR list requests, so the answer of one made for a base switched away from is dropped. */
+  private listRequest = 0;
   private unsubscribe: (() => void) | undefined;
   /** The step list is being loaded; `stepsStale`: asked again meanwhile, so load once more after. */
   private stepsLoading = false;
@@ -52,14 +54,16 @@ export class ReviewStore {
 
   /**
    * Opens a run's review (a no-op when it is already open), showing the subject the URL names: a
-   * subject key (a PR's id, or `~steps/<path>`) and, for a step, the output.
+   * subject key (a PR's id, or `~steps/<path>`) and, for a step, the output; against `base` (none:
+   * the run's default). Open already, a different base switches to it.
    */
-  public open(runId: string, subject?: string, output?: string): void {
+  public open(runId: string, subject?: string, output?: string, base?: ReviewBase): void {
     if (this.current.value?.runId === runId) {
+      this.setBase(base ?? null);
       return;
     }
     this.close();
-    this.current.value = this.reducer.initial(runId, shownFromUrl(subject, output));
+    this.current.value = this.reducer.initial(runId, shownFromUrl(subject, output), base);
     const generation = this.generation;
     void this.refresh(generation);
     void this.loadSteps(generation);
@@ -91,7 +95,24 @@ export class ReviewStore {
     }
     const url = state.shown === null ? undefined : shownToUrl(state.shown);
     this.close();
-    this.open(state.runId, url?.subject, url?.output);
+    this.open(state.runId, url?.subject, url?.output, state.base ?? undefined);
+  }
+
+  /**
+   * Shows every PR against `base` (null: the run's default): loads the PR list again for it, keeping
+   * the subject shown; the frames' viewer paths and topics follow the new list. A no-op for the base asked already.
+   */
+  public setBase(base: ReviewBase | null): void {
+    const state = this.current.peek();
+    if (state === null || state.base === base) {
+      return;
+    }
+    this.dispatch({ type: 'base', base });
+    if (this.poll !== undefined) {
+      this.timer.clear(this.poll);
+      this.poll = undefined;
+    }
+    void this.refresh(this.generation);
   }
 
   /** Shows a subject by its key (a step's: that output, else its first); undefined for the default one. */
@@ -165,26 +186,34 @@ export class ReviewStore {
     }
   }
 
-  /** The PR list, then the next poll. */
+  /** The PR list for the base asked for, then the next poll. A base the run doesn't offer (422) falls back to the default. */
   private async refresh(generation: number): Promise<void> {
-    const runId = this.current.value?.runId;
-    if (runId === undefined) {
+    const state = this.current.value;
+    if (state === null) {
       return;
     }
+    const request = ++this.listRequest;
+    const stale = (): boolean => generation !== this.generation || request !== this.listRequest;
     try {
-      const review = await this.api.getReview(runId);
-      if (generation !== this.generation) {
+      const review = await this.api.getReview(state.runId, state.base ?? undefined);
+      if (stale()) {
         return;
       }
       this.dispatch({ type: 'list', review });
     } catch (error) {
-      if (generation !== this.generation) {
+      if (stale()) {
+        return;
+      }
+      if (error instanceof ApiFailure && error.status === 422 && state.base !== null) {
+        // A stale `?base=parent` (the run offers no parent): show the run's default instead.
+        this.dispatch({ type: 'base', base: null });
+        void this.refresh(generation);
         return;
       }
       this.dispatch({ type: 'list-failed', message: error instanceof Error ? error.message : String(error), missing: error instanceof ApiFailure && error.status === 404 });
     }
-    const state = this.current.value;
-    const delay = state === null || state.listError !== null ? null : nextPollMs(state);
+    const after = this.current.value;
+    const delay = after === null || after.listError !== null ? null : nextPollMs(after);
     if (delay !== null) {
       this.poll = this.timer.set(() => void this.refresh(generation), delay);
     }

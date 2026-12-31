@@ -5,11 +5,13 @@
  * @mechanic review-store
  */
 import { parseSubjectKey, subjectKey } from '../../contract/ui-api-contract';
-import type { OutputReview, PrSummary, RunReview, StepOutputEntry, StepReviewList, StepReviewNode } from '../../contract/ui-api-contract';
+import type { OutputReview, PrSummary, ReviewBase, RunReview, StepOutputEntry, StepReviewList, StepReviewNode } from '../../contract/ui-api-contract';
 import type { ReviewShown, ReviewState } from './review-state';
 
 export type ReviewAction =
   | { readonly type: 'list'; readonly review: RunReview }
+  /** The review base asked for changed (null: the run's default); the PR list of the new base follows. */
+  | { readonly type: 'base'; readonly base: ReviewBase | null }
   | { readonly type: 'list-failed'; readonly message: string; readonly missing: boolean }
   | { readonly type: 'steps'; readonly steps: StepReviewList }
   | { readonly type: 'steps-failed'; readonly message: string }
@@ -22,14 +24,16 @@ export type ReviewAction =
 
 /** Folds the lists and picks into review-state (a Reducer: state in, new state out). */
 export class ReviewReducer {
-  public initial(runId: string, shown?: ReviewShown): ReviewState {
-    return { runId, list: null, listError: null, steps: null, stepsError: null, shown: shown ?? null };
+  public initial(runId: string, shown?: ReviewShown, base?: ReviewBase): ReviewState {
+    return { runId, list: null, base: base ?? null, listError: null, steps: null, stepsError: null, shown: shown ?? null };
   }
 
   public reduce(state: ReviewState, action: ReviewAction): ReviewState {
     switch (action.type) {
       case 'list':
         return resolved({ ...state, list: action.review, listError: null });
+      case 'base':
+        return { ...state, base: action.base };
       case 'list-failed':
         return resolved({ ...state, listError: { message: action.message, missing: action.missing } });
       case 'steps':
