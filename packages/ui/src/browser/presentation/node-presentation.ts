@@ -499,6 +499,17 @@ export function formatTime(iso: string | undefined): string {
   return date.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false });
 }
 
+/** When a run started, as short as it reads: `14:02` today, else `Dec 30`, both in the browser's time zone. */
+export function formatWhen(iso: string, now: number): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) {
+    return iso;
+  }
+  return date.toDateString() === new Date(now).toDateString()
+    ? date.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', hour12: false })
+    : date.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+}
+
 function compact(value: number): string {
   if (value >= 1e6) {
     return `${(value / 1e6).toFixed(1)}M`;

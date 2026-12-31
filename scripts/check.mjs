@@ -459,6 +459,19 @@ async function chooseBase(page) {
   await baseField.locator('input').focus();
 }
 
+/** On a phone, a failed run's row reads the run once it is in view and names the step that failed and its error. */
+async function whyCracked(page) {
+  if (await page.locator('#lm.phone').count() === 0) {
+    return;
+  }
+  const row = page.locator('.p-row', { hasText: 'check-crack' });
+  await row.scrollIntoViewIfNeeded();
+  await row.locator('.p-why', { hasText: /temper.*exited with code 1/ }).waitFor({ timeout: 10000 }).catch(async () => {
+    throw new Error(`the cracked run's row says "${await row.locator('.p-why').textContent()}", not its step and error`);
+  });
+  await page.locator('.p-ct').evaluate(scroller => scroller.scrollTo(0, 0));
+}
+
 async function featureBaseInHeader(page) {
   await page.locator('.facts', { hasText: 'feature-x@' }).first().waitFor({ timeout: 10000 }).catch(async () => {
     throw new Error(`the run header doesn't show feature-x@…: ${await page.locator('.facts').first().textContent()}`);
@@ -625,8 +638,8 @@ function screens(runs) {
   const run = `#/run/${runs.rerun}`;
   const slice = 'build/01-auth-api/implement';
   return [
-    { name: 'home', hash: '#/', ready: '.home .fcard', act: sameWidthRows },
-    { name: 'runs', hash: '#/runs' },
+    { name: 'home', hash: '#/', ready: ':is(.home .fcard, .p-card)', act: sameWidthRows },
+    { name: 'runs', hash: '#/runs', act: whyCracked },
     { name: 'run-outputs', hash: `${run}?node=slice&tab=out` },
     { name: 'run-transcript', hash: `${run}?node=slice&tab=tx` },
     { name: 'run-logs', hash: `#/run/${runs.parent}?node=${encodeURIComponent('build/02-session-store/verify')}&tab=logs` },
@@ -811,7 +824,7 @@ function patchBaseScreens(patchId, grownId, pr = 'app:2', added = 'app:3') {
 }
 
 /** The screens of the project with no runs. */
-const EMPTY_SCREENS = [{ name: 'home-empty', hash: '#/', ready: '.home .cold', act: sameWidthRows }];
+const EMPTY_SCREENS = [{ name: 'home-empty', hash: '#/', ready: ':is(.home .cold, .p-empty)', act: sameWidthRows }];
 
 /**
  * Home's volcano is a centred `<pre>` of monospace rows, so a row only renders right when it is
@@ -1483,7 +1496,7 @@ const THEMES = [{ name: 'dark', stored: 'basalt' }, { name: 'light', stored: 'as
 const PHONE_SIZES = [{ width: 320, height: 700 }, { width: 360, height: 740 }, { width: 430, height: 932 }, { width: 844, height: 390 }];
 
 /** The screens built for the phone, whose buttons, links and fields are held to 44 px. Add a screen when it gets its phone version. */
-const TAP_SCREENS = new Set([]);
+const TAP_SCREENS = new Set(['home', 'home-empty', 'runs']);
 
 /**
  * What sticks out sideways. The page itself is held to the viewport's configured width, because a

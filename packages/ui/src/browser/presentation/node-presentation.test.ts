@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Pipeline, Run, StepRun } from '../../contract/ui-api-contract';
 import {
-  axisTicks, cancelAction, crackTarget, displayNode, displayRun, displaySummary, formatDuration, formatTokens, formatUsd, pauseAction, pauseTargetText, previewActionDisplay, repoContextRows, runName, runProgress, scopingDoc, sliceDisplay, slicesOf, stackDisplay, STALE_AFTER_MS, stepWarningRows,
+  axisTicks, cancelAction, crackTarget, displayNode, displayRun, displaySummary, formatDuration, formatTokens, formatUsd, formatWhen, pauseAction, pauseTargetText, previewActionDisplay, repoContextRows, runName, runProgress, scopingDoc, sliceDisplay, slicesOf, stackDisplay, STALE_AFTER_MS, stepWarningRows,
   tabsFor, timelineRows, transcriptLine,
 } from './node-presentation';
 
@@ -55,6 +55,13 @@ describe('node-presentation', () => {
     expect(sliceDisplay([node('a', { status: 'reused' }), node('b', { status: 'succeeded' })]).status).toBe('succeeded');
     expect(sliceDisplay([node('a', { status: 'pending' })]).status).toBe('pending');
     expect(sliceDisplay([]).status).toBe('pending');
+  });
+
+  it('says when a run started: the time today, the day before that', () => {
+    const at = new Date(2026, 11, 31, 14, 2);
+    expect(formatWhen(at.toISOString(), new Date(2026, 11, 31, 23, 0).getTime())).toMatch(/14:02/);
+    expect(formatWhen(at.toISOString(), new Date(2027, 0, 1, 1, 0).getTime())).not.toMatch(/14:02/);
+    expect(formatWhen('soon', 0)).toBe('soon');
   });
 
   it('counts a run\'s progress over the nodes that work, and names the last one running', () => {

@@ -71,14 +71,66 @@
 #lm.phone .p-shb:last-child{padding-bottom:calc(28px + var(--gut-b))}
 #lm.phone .p-shb.flush{padding-left:var(--gut-l);padding-right:var(--gut-r);padding-top:0}
 
+/* Runs: the cards and rows of the Forge and Runs. */
+#lm.phone .p-em{color:var(--em)}
+#lm.phone .p-ok{color:var(--ok)}
+#lm.phone .p-fl{color:var(--fl)}
+#lm.phone .p-ft{color:var(--ft)}
+#lm.phone .p-count{font-size:12px;color:var(--dm);flex:none}
+#lm.phone .p-gh{display:flex;gap:8px;align-items:center;min-height:44px;padding:6px 16px 0;font-size:11px;font-weight:600}
+#lm.phone .p-gh h2{margin:0;font-size:11px;font-weight:600;letter-spacing:.12em;text-transform:uppercase}
+#lm.phone .p-gh .p-r{margin-left:auto;font-weight:400;color:var(--ft);font-size:12px}
+#lm.phone .p-gh .p-lnk{padding-right:0;font-weight:400;color:var(--ft);font-size:12px}
+#lm.phone .p-card{display:block;margin:0 12px 10px;border:1px solid var(--ln2);border-radius:12px;padding:12px 14px;background:var(--pn);text-decoration:none;color:inherit}
+#lm.phone .p-card.hot{border-color:color-mix(in srgb,var(--em) 38%,var(--ln));background:linear-gradient(100deg,color-mix(in srgb,var(--em) 10%,var(--pn)),var(--pn) 60%)}
+#lm.phone .p-card.bad{border-color:color-mix(in srgb,var(--fl) 50%,var(--ln));background:color-mix(in srgb,var(--fl) 8%,var(--pn))}
+#lm.phone .p-card .g{width:11px;height:11px}
+#lm.phone .p-r1{display:flex;gap:9px;align-items:baseline}
+#lm.phone .p-r1>.g{align-self:flex-start;margin-top:5px}
+#lm.phone .p-nm{flex:1;min-width:0;font-family:var(--mono);font-size:14px;font-weight:500;letter-spacing:-.02em;line-height:1.35;overflow-wrap:anywhere}
+#lm.phone .p-nm i{font-style:normal;font-weight:400;color:var(--ft);white-space:nowrap}
+#lm.phone .p-under{padding-left:20px}
+#lm.phone .p-mt{display:flex;gap:4px 12px;flex-wrap:wrap;align-items:center;font-size:12.5px;color:var(--dm);margin-top:3px;font-variant-numeric:tabular-nums}
+#lm.phone .p-mt>*{min-width:0;overflow-wrap:anywhere}
+#lm.phone .p-mt.p-em,#lm.phone .p-mt .p-em{color:var(--em)}
+#lm.phone .p-mt .mono{font-size:12.5px}
+#lm.phone .p-mt .wm{margin-left:0;font-size:12px}
+#lm.phone .p-bars{display:flex;gap:2px;margin:9px 0 7px;min-height:5px}
+#lm.phone .p-bars i{flex:1;height:5px;border-radius:1px;background:var(--ln2)}
+#lm.phone .p-bars .S{background:var(--ok)}
+#lm.phone .p-bars .U{background:var(--tm);opacity:.6}
+#lm.phone .p-bars .L{background:var(--em);animation:lmh 2.8s infinite}
+#lm.phone .p-bars .F,#lm.phone .p-bars .C{background:var(--fl)}
+#lm.phone .p-bars .H{background:color-mix(in srgb,var(--em) 55%,var(--pn))}
+#lm.phone .p-step{color:var(--em);margin-top:3px}
+#lm.phone .p-row.tall{align-items:flex-start}
+#lm.phone .p-row.tall>.g{margin-top:5px}
+#lm.phone .p-row.tall>.p-chev{align-self:center}
+#lm.phone .p-row.forged{padding-right:8px}
+#lm.phone .p-row.forged>.p-m{min-height:44px;text-decoration:none;color:inherit}
+#lm.phone .p-row.forged>.p-b{align-self:center;flex:none;color:var(--ok);border-color:color-mix(in srgb,var(--ok) 50%,transparent)}
+#lm.phone .p-when{flex:none;font-size:12px;color:var(--ft)}
+#lm.phone .p-why{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere;margin-top:2px;font-size:13px;color:var(--fl)}
+#lm.phone .p-chips{display:flex;gap:8px;overflow-x:auto;overscroll-behavior-x:contain;padding:10px 16px;scrollbar-width:none}
+#lm.phone .p-chips::-webkit-scrollbar{display:none}
+#lm.phone .p-chip{flex:none;min-height:44px;padding:0 14px;border:1px solid var(--ln2);border-radius:22px;display:inline-flex;align-items:center;font-size:13px;color:var(--dm);white-space:nowrap}
+#lm.phone .p-chip.on{background:var(--rs);color:var(--tx);border-color:var(--dm)}
+#lm.phone .p-none{margin:0;padding:4px 16px 10px;font-size:13px;font-style:italic;color:var(--ft);overflow-wrap:anywhere}
+#lm.phone .p-empty{padding:28px 28px 32px;text-align:center;line-height:1.6;color:var(--dm)}
+#lm.phone .p-empty>b{display:block;font-family:Georgia,"Iowan Old Style",serif;font-style:italic;font-weight:400;font-size:19px;color:var(--tx)}
+#lm.phone .p-empty p{margin:4px 0 18px}
+
+/* The Forge's volcano: as large as the screen allows, 50 characters wide, and never cut. */
+#lm.phone .p-forge{padding:14px 0 0;overflow:hidden}
+#lm.phone .p-forge pre.vol{font-size:min(9px,(100vw - 32px)/31)}
+#lm.phone .p-forge .tagl{font-size:22px;margin:10px 0 0}
+#lm.phone .p-forge .tally{font-size:12.5px;color:var(--dm)}
+#lm.phone .p-forge pre.chan{margin:6px auto 0}
+
 /* The desktop's screens inside this shell, until each has a phone screen of its own. */
 #lm.phone .rr2,#lm.phone .rrl,#lm.phone .rrr,#lm.phone .val,#lm.phone .vl,#lm.phone .vr{display:block;overflow:visible;min-height:0;flex:none}
 #lm.phone .tl{padding:10px 12px 14px}
 #lm.phone .ph{padding:14px 14px 10px;flex-wrap:wrap}
-#lm.phone .chips{padding:0 14px 12px;flex-wrap:wrap}
-#lm.phone .live{margin:0 14px 14px}
-#lm.phone table.runs th:nth-child(n+3):nth-child(-n+5),#lm.phone table.runs td:nth-child(n+3):nth-child(-n+5){display:none}
-#lm.phone table.runs .pill .fnt{display:none}
 #lm.phone th,#lm.phone td{padding:8px 6px}
 #lm.phone .rh{padding:12px 14px 10px}
 #lm.phone .rt{flex-wrap:wrap;gap:8px 10px}
@@ -105,7 +157,6 @@
 #lm.phone .pv,#lm.phone .modes{grid-template-columns:1fr}
 #lm.phone .act{flex-wrap:wrap}
 #lm.phone .ban{margin:12px 14px 0}
-#lm.phone .ft{flex-wrap:wrap}
 #lm.phone .rvx{display:block}
 #lm.phone .rvk{width:auto;border-right:0;border-bottom:1px solid var(--ln);padding:8px 0}
 #lm.phone .rvk .rvkl{display:none}
@@ -113,20 +164,6 @@
 #lm.phone .rvm{display:flex}
 #lm.phone .rvf{height:calc(100dvh - 150px);flex:none}
 #lm.phone .rvsum{flex-wrap:wrap}
-#lm.phone .home{padding:16px 14px 28px}
-#lm.phone .home pre.vol{font-size:7.2px}
-#lm.phone .home .tagl{font-size:19px}
-#lm.phone .home .two{grid-template-columns:1fr;gap:20px}
-#lm.phone .home .hrow{grid-template-columns:10px 1fr auto}
-#lm.phone .home .hrow .rp,#lm.phone .home .hrow .rd{display:none}
-#lm.phone .home .cr{flex-wrap:wrap}
-#lm.phone .home .cid{overflow:hidden}
-#lm.phone .home .cid .rn{max-width:none}
-#lm.phone .home .fcard .cr{flex-wrap:nowrap}
-#lm.phone .home .cr .cid{flex:0 1 auto}
-#lm.phone .home .cr a.pri{flex:none}
-#lm.phone table.runs .cid{max-width:150px}
-#lm.phone .home .ban{margin:0 0 12px}
 
 /* The review inside this shell: the Review Buddy as a bottom sheet and the step output view. */
 #lm.phone .bdo{left:0;right:0;bottom:0;width:auto;height:75vh;border-radius:14px 14px 0 0;border-bottom:0}

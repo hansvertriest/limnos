@@ -1,13 +1,13 @@
 import type { Route } from '../../router/ui-router';
 import { runName } from '../../presentation/node-presentation';
-import { HomeScreen } from '../home-screen';
 import { NewRunScreen } from '../new-run-screen';
 import { RerunScreen } from '../rerun-screen';
 import { ReviewScreen } from '../review-screen';
 import { RunScreen } from '../run-screen';
-import { RunsScreen } from '../runs-screen';
 import { ValidateScreen } from '../validate-screen';
+import { PhoneForge } from './forge';
 import { PhoneScreen } from './phone-screen';
+import { PhoneRuns } from './runs';
 
 /** The phone's app: the screen the route names, each filling a {@link PhoneScreen}. */
 export function PhoneShell({ route }: { readonly route: Route }) {
@@ -29,9 +29,9 @@ export function PhoneShell({ route }: { readonly route: Route }) {
     case 'validate':
       return <PhoneScreen title="Validate"><ValidateScreen path={route.path} /></PhoneScreen>;
     case 'runs':
-      return <PhoneScreen title="Runs"><RunsScreen pipeline={route.pipeline} /></PhoneScreen>;
+      return <PhoneRuns pipeline={route.pipeline} />;
     case 'home':
-      return <PhoneScreen title="Forge"><HomeScreen /></PhoneScreen>;
+      return <PhoneForge />;
   }
 }
 

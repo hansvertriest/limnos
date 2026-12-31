@@ -31,9 +31,7 @@ export function HomeScreen() {
   const running = runs?.filter(run => run.status === 'running') ?? [];
   const forged = runs?.filter(run => run.status === 'succeeded') ?? [];
   const cracked = runs?.filter(run => run.status === 'failed') ?? [];
-  const activity: VolcanoActivity = !online
-    ? 'cold'
-    : runs === null ? 'smoulder' : runs.length === 0 ? 'dormant' : running.length > 0 ? 'erupt' : 'smoulder';
+  const activity = forgeActivity(runs, online);
   const frame = useVolcano(activity);
   const dim = online ? '' : ' off-dim';
   return (
@@ -76,6 +74,17 @@ export function HomeScreen() {
       )}
     </div>
   );
+}
+
+/** How busy the volcano is for these runs (none loaded yet: it smoulders). */
+export function forgeActivity(runs: readonly RunSummary[] | null, online: boolean): VolcanoActivity {
+  if (!online) {
+    return 'cold';
+  }
+  if (runs?.length === 0) {
+    return 'dormant';
+  }
+  return runs?.some(run => run.status === 'running') === true ? 'erupt' : 'smoulder';
 }
 
 function Group({ tone, title, count, aside, children }: {
