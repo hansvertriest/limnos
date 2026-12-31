@@ -27,6 +27,18 @@ describe('phone scroll memory', () => {
     expect(memory.enter(run)).toBe(0);
   });
 
+  it('knows a page that was never scrolled, so it may open elsewhere than at the top', () => {
+    const memory = new ScrollMemory();
+    memory.enter(run);
+    memory.remember(120);
+    expect(memory.untouched).toBe(false);
+    memory.enter(step);
+    expect(memory.untouched).toBe(true);
+    memory.remember(0);
+    memory.enter({ ...step, tab: 'logs' });
+    expect(memory.untouched).toBe(false);
+  });
+
   it('keeps its place for a tab on the same step, and between root screens', () => {
     const memory = new ScrollMemory();
     memory.enter(runs);

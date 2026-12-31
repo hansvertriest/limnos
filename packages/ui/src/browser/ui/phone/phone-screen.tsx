@@ -16,7 +16,7 @@ const scrolled = new ScrollMemory();
  * bar above its tabs. While the server is out of reach the content stays, dimmed, and the actions
  * are off.
  */
-export function PhoneScreen({ route = router.route.value, title, subtitle, mono = false, right, actions, sheet, fill = false, onRetry, children }: {
+export function PhoneScreen({ route = router.route.value, title, subtitle, mono = false, right, actions, notice, sheet, fill = false, fromEnd = false, onRetry, children }: {
   /** The level shown, when it isn't the URL's: ‹ and the scroll follow it. */
   readonly route?: Route;
   readonly title: ComponentChildren;
@@ -28,10 +28,14 @@ export function PhoneScreen({ route = router.route.value, title, subtitle, mono 
   readonly right?: ComponentChildren;
   /** The screen's own buttons (`p-b`), in the bottom bar. */
   readonly actions?: ComponentChildren;
+  /** What went wrong with an action: a strip above the bottom bar. */
+  readonly notice?: ComponentChildren;
   /** The open `Sheet`, if any. */
   readonly sheet?: ComponentChildren;
   /** The children fill the space between the bars and scroll by themselves (a frame), instead of in the scroller. */
   readonly fill?: boolean;
+  /** Opens at the end of its content (a failed step's log), and stays there while it loads, until the user scrolls. */
+  readonly fromEnd?: boolean;
   /** What Retry does besides reconnecting. */
   readonly onRetry?: () => void;
   readonly children: ComponentChildren;
@@ -41,7 +45,7 @@ export function PhoneScreen({ route = router.route.value, title, subtitle, mono 
   const [more, setMore] = useState(false);
   const scroller = useRef<HTMLElement>(null);
   const content = useRef<HTMLDivElement>(null);
-  const onScroll = useLevelScroll(route, scroller, content);
+  const onScroll = useLevelScroll(route, scroller, content, fromEnd);
   const retry = (): void => {
     runsList.stop();
     runsList.start();
@@ -70,6 +74,7 @@ export function PhoneScreen({ route = router.route.value, title, subtitle, mono 
       {fill
         ? <main class={`p-fill${dim}`}>{children}</main>
         : <main class="p-ct" ref={scroller} onScroll={onScroll}><div class={`p-in${dim}`} ref={content}>{children}</div></main>}
+      {notice !== undefined && <div class="p-notice" role="alert">{notice}</div>}
       {actions !== undefined && <div class={`p-bar${dim}`} inert={!online}>{actions}</div>}
       {parent === undefined && <PhoneNav current={route.screen} onMore={() => setMore(true)} />}
       {actions === undefined && parent !== undefined && <div class="p-edge" />}
@@ -80,10 +85,10 @@ export function PhoneScreen({ route = router.route.value, title, subtitle, mono 
 }
 
 /**
- * Opens each level at the top, and one gone back to where it was left. Its content may still be
+ * Opens each level at the top (or, `fromEnd`, at its end), and one gone back to where it was left. Its content may still be
  * loading then, so the place is put back as the page grows, until the user scrolls themselves.
  */
-function useLevelScroll(route: Route, scroller: RefObject<HTMLElement | null>, content: RefObject<HTMLElement | null>): () => void {
+function useLevelScroll(route: Route, scroller: RefObject<HTMLElement | null>, content: RefObject<HTMLElement | null>, fromEnd: boolean): () => void {
   const waiting = useRef(false);
   useLayoutEffect(() => {
     const top = scrolled.enter(route);
@@ -91,9 +96,10 @@ function useLevelScroll(route: Route, scroller: RefObject<HTMLElement | null>, c
     if (element === null || content.current === null) {
       return undefined;
     }
+    const toEnd = fromEnd && scrolled.untouched;
     const place = (): boolean => {
-      element.scrollTop = top;
-      return element.scrollTop >= top - 1;
+      element.scrollTop = toEnd ? element.scrollHeight : top;
+      return !toEnd && element.scrollTop >= top - 1;
     };
     if (place()) {
       return undefined;
@@ -113,7 +119,7 @@ function useLevelScroll(route: Route, scroller: RefObject<HTMLElement | null>, c
     gestures.forEach(type => element.addEventListener(type, stop, { passive: true }));
     observer.observe(content.current);
     return stop;
-  }, [levelKey(route)]);
+  }, [levelKey(route), fromEnd]);
   return () => {
     if (!waiting.current && scroller.current !== null) {
       scrolled.remember(scroller.current.scrollTop);

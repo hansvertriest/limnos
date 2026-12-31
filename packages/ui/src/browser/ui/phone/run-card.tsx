@@ -56,7 +56,7 @@ function LiveCard({ run }: { readonly run: RunSummary }) {
           {pausing && <span class="p-em">pausing after this step</span>}
           {target !== undefined && <span class="p-em">{pauseTargetText('')}<span class="mono">{target}</span></span>}
         </Meta>
-        <Progress view={view} />
+        <StatusBars nodes={view?.nodes ?? []} />
         {current !== undefined && <div class="p-step mono">▸ {current.label}</div>}
         <Figures run={run} view={view} />
       </div>
@@ -73,7 +73,7 @@ function PausedCard({ run }: { readonly run: RunSummary }) {
       <div class="p-r1"><Glyph display={displaySummary(run, run.mode)} mark={false} /><RunNameText id={run.id} /><Chevron /></div>
       <div class="p-under">
         <Meta run={run} />
-        <Progress view={view} />
+        <StatusBars nodes={view?.nodes ?? []} />
         <div class="p-mt p-em"><span>Paused{before !== undefined && <> before <span class="mono">{before}</span></>}</span></div>
         <Figures run={run} view={view} />
       </div>
@@ -129,9 +129,8 @@ function Meta({ run, children }: { readonly run: RunSummary; readonly children?:
 }
 
 /** One bar per node that works, in its status's metal. */
-function Progress({ view }: { readonly view: RunView | undefined }) {
-  const leaves = view?.nodes.filter(node => node.kind !== 'stack') ?? [];
-  return <div class="p-bars" aria-hidden="true">{leaves.map(node => <i key={node.path} class={displayNode(node).tone} />)}</div>;
+export function StatusBars({ nodes }: { readonly nodes: RunView['nodes'] }) {
+  return <div class="p-bars" aria-hidden="true">{nodes.filter(node => node.kind !== 'stack').map(node => <i key={node.path} class={displayNode(node).tone} />)}</div>;
 }
 
 function Figures({ run, view }: { readonly run: RunSummary; readonly view: RunView | undefined }) {
@@ -145,7 +144,7 @@ function Figures({ run, view }: { readonly run: RunSummary; readonly view: RunVi
   );
 }
 
-function Chevron() {
+export function Chevron() {
   return <span class="p-chev" aria-hidden="true">›</span>;
 }
 
